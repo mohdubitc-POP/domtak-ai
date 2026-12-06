@@ -976,13 +976,10 @@ export default function App() {
                 ))}
               </div>
 
-              {/* Videos Tab -> YouTube 16:9 Video Cards with Hover Preview & Centered Play | Home Tab -> Spotify 1:1 Audio Cards */}
-              <div>
-                <h2 className="text-lg font-bold text-white mb-4">
-                  {tab === 'videos' ? t.videosTitle : t.trendingTitle}
-                </h2>
-
-                {tab === 'videos' ? (
+              {/* Videos Tab -> YouTube 16:9 Video Cards | Home Tab -> Separated Video Row (16:9) + Audio Row (1:1) */}
+              {tab === 'videos' ? (
+                <div>
+                  <h2 className="text-lg font-bold text-white mb-4">{t.videosTitle}</h2>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
                     {tracks.map((track) => (
                       <VideoCard
@@ -1006,156 +1003,201 @@ export default function App() {
                       />
                     ))}
                   </div>
-                ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 md:gap-5">
-                  {tracks.map((track) => {
-                    const active = currentTrack?.id === track.id;
-                    const menuOpen = openMenuTrackId === track.id;
-                    return (
-                      <div
-                        key={track.id}
-                        className={`group relative rounded-2xl bg-zinc-900/60 hover:bg-zinc-900 border transition p-3.5 flex flex-col ${
-                          active ? 'border-violet-500/70 bg-zinc-900' : 'border-zinc-800/70 hover:border-zinc-700'
-                        }`}
+                </div>
+              ) : (
+                <div className="space-y-10">
+                  {/* Section 1: Featured Videos (16:9 YouTube Cards — ALWAYS opens Video Watch Page!) */}
+                  <div>
+                    <div className="flex items-center justify-between mb-4">
+                      <h2 className="text-lg font-bold text-white">
+                        {lang === 'ar' ? 'فيديوهات مميزة' : 'Featured Videos'}
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => handleNavChange('videos')}
+                        className="text-xs font-semibold text-violet-400 hover:text-violet-300 cursor-pointer"
                       >
-                        {/* Clean 1:1 Square Cover Art + Floating Hover Play Button */}
-                        <div
-                          onClick={() => handlePlayTrack(track)}
-                          className={`relative aspect-square rounded-xl bg-gradient-to-br ${track.coverGradient} overflow-hidden cursor-pointer shadow-lg`}
-                        >
-                          {track.coverUrl && (
-                            <img
-                              src={track.coverUrl}
-                              alt={track.title}
-                              className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
-                            />
-                          )}
-                          {track.hasVideo && (
-                            <span className="absolute top-2 start-2 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-md text-[10px] font-semibold text-cyan-300 inline-flex items-center gap-1">
-                              <Video className="w-3 h-3" /> {lang === 'ar' ? 'فيديو' : 'HD'}
-                            </span>
-                          )}
+                        {lang === 'ar' ? 'عرض الكل' : 'See All'}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                      {tracks
+                        .filter((tr) => tr.hasVideo)
+                        .map((track) => (
+                          <VideoCard
+                            key={`vid-${track.id}`}
+                            track={track}
+                            lang={lang}
+                            isActive={currentTrack?.id === track.id && playMode === 'video'}
+                            isPlaying={isPlaying}
+                            menuOpen={openMenuTrackId === `vid-${track.id}`}
+                            artistAvatar={ARTIST_AVATARS[track.artistId]}
+                            onOpenVideo={handleOpenVideo}
+                            onSelectArtist={openArtistProfile}
+                            onToggleMenu={() =>
+                              setOpenMenuTrackId(openMenuTrackId === `vid-${track.id}` ? null : `vid-${track.id}`)
+                            }
+                            onCloseMenu={() => setOpenMenuTrackId(null)}
+                            onLike={handleLike}
+                            onAddToPlaylist={handleAddToFirstPlaylist}
+                            onOpenComments={openCommentsModal}
+                            onOpenTip={(tr) => setTipModalTrack(tr)}
+                            onOpenLicense={(tr) => setLicenseModalTrack(tr)}
+                            onOpenReport={(tr) => setReportModalTrack(tr)}
+                          />
+                        ))}
+                    </div>
+                  </div>
+
+                  {/* Section 2: Audio Tracks (1:1 Spotify Cards — Pure Audio, NO "Video" badge!) */}
+                  <div>
+                    <h2 className="text-lg font-bold text-white mb-4">
+                      {lang === 'ar' ? 'أغاني للاستماع (صوت)' : 'Listen • Audio Releases'}
+                    </h2>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 md:gap-5">
+                      {tracks.map((track) => {
+                        const active = currentTrack?.id === track.id && playMode === 'audio';
+                        const menuOpen = openMenuTrackId === track.id;
+                        return (
                           <div
-                            className={`absolute bottom-2.5 end-2.5 w-11 h-11 rounded-full bg-emerald-500 hover:bg-emerald-400 text-black flex items-center justify-center shadow-2xl transition duration-200 ${
-                              active ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0'
+                            key={track.id}
+                            className={`group relative rounded-2xl bg-zinc-900/60 hover:bg-zinc-900 border transition p-3.5 flex flex-col ${
+                              active ? 'border-violet-500/70 bg-zinc-900' : 'border-zinc-800/70 hover:border-zinc-700'
                             }`}
                           >
-                            {active && isPlaying ? (
-                              <Pause className="w-5 h-5 fill-current" />
-                            ) : (
-                              <Play className="w-5 h-5 fill-current ms-0.5" />
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Minimalist Title + Artist + Compact Actions Menu */}
-                        <div className="pt-3 flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <h3 className="font-bold text-white text-sm truncate">{track.title}</h3>
-                              {track.explicit && (
-                                <span className="px-1 py-0.5 rounded bg-zinc-700 text-[9px] font-bold text-zinc-200 shrink-0">
-                                  E
-                                </span>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => openArtistProfile(track.artistId)}
-                              className="text-xs text-zinc-400 hover:text-white hover:underline mt-0.5 cursor-pointer truncate block text-start"
+                            <div
+                              onClick={() => handlePlayAudio(track)}
+                              className={`relative aspect-square rounded-xl bg-gradient-to-br ${track.coverGradient} overflow-hidden cursor-pointer shadow-lg`}
                             >
-                              {track.artistName}
-                            </button>
-                          </div>
-
-                          <div className="relative shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setOpenMenuTrackId(menuOpen ? null : track.id)}
-                              className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer"
-                              title={lang === 'ar' ? 'المزيد' : 'More'}
-                            >
-                              <MoreHorizontal className="w-4 h-4" />
-                            </button>
-
-                            {menuOpen && (
-                              <>
-                                <div
-                                  className="fixed inset-0 z-20"
-                                  onClick={() => setOpenMenuTrackId(null)}
+                              {track.coverUrl && (
+                                <img
+                                  src={track.coverUrl}
+                                  alt={track.title}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
                                 />
-                                <div className="absolute end-0 bottom-10 z-30 w-48 rounded-2xl bg-zinc-900/95 backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 text-xs space-y-0.5">
+                              )}
+                              <div
+                                className={`absolute bottom-2.5 end-2.5 w-11 h-11 rounded-full bg-emerald-500 hover:bg-emerald-400 text-black flex items-center justify-center shadow-2xl transition duration-200 ${
+                                  active
+                                    ? 'opacity-100 translate-y-0'
+                                    : 'opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0'
+                                }`}
+                              >
+                                {active && isPlaying ? (
+                                  <Pause className="w-5 h-5 fill-current" />
+                                ) : (
+                                  <Play className="w-5 h-5 fill-current ms-0.5" />
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="pt-3 flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <h3 className="font-bold text-white text-sm truncate">{track.title}</h3>
+                                  {track.explicit && (
+                                    <span className="px-1 py-0.5 rounded bg-zinc-700 text-[9px] font-bold text-zinc-200 shrink-0">
+                                      E
+                                    </span>
+                                  )}
+                                </div>
                                 <button
-                                  onClick={() => {
-                                    handleLike(track);
-                                    setOpenMenuTrackId(null);
-                                  }}
-                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 cursor-pointer"
+                                  type="button"
+                                  onClick={() => openArtistProfile(track.artistId)}
+                                  className="text-xs text-zinc-400 hover:text-white hover:underline mt-0.5 cursor-pointer truncate block text-start"
                                 >
-                                  <Heart className="w-3.5 h-3.5 text-rose-400" />
-                                  {lang === 'ar' ? `إعجاب (${track.likes})` : `Like (${track.likes})`}
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    handleAddToFirstPlaylist(track);
-                                    setOpenMenuTrackId(null);
-                                  }}
-                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 cursor-pointer"
-                                >
-                                  <Plus className="w-3.5 h-3.5 text-emerald-400" />
-                                  {lang === 'ar' ? 'إضافة لقائمة تشغيل' : 'Add to Playlist'}
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    openCommentsModal(track);
-                                    setOpenMenuTrackId(null);
-                                  }}
-                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 cursor-pointer"
-                                >
-                                  <MessageSquare className="w-3.5 h-3.5 text-violet-400" />
-                                  {lang === 'ar' ? 'التعليقات' : 'Comments'}
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    setTipModalTrack(track);
-                                    setOpenMenuTrackId(null);
-                                  }}
-                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-amber-300 cursor-pointer"
-                                >
-                                  <DollarSign className="w-3.5 h-3.5" />
-                                  {lang === 'ar' ? 'دعم الفنان' : 'Support Artist'}
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    setLicenseModalTrack(track);
-                                    setOpenMenuTrackId(null);
-                                  }}
-                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-emerald-300 cursor-pointer"
-                                >
-                                  <FileCheck2 className="w-3.5 h-3.5" />
-                                  {lang === 'ar' ? `ترخيص تجاري ($${track.licensePriceUsd})` : `Sync License ($${track.licensePriceUsd})`}
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    setReportModalTrack(track);
-                                    setOpenMenuTrackId(null);
-                                  }}
-                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-rose-400 cursor-pointer"
-                                >
-                                  <Flag className="w-3.5 h-3.5" />
-                                  {lang === 'ar' ? 'تبليغ (48 ساعة)' : 'Report (48h SLA)'}
+                                  {track.artistName}
                                 </button>
                               </div>
-                              </>
-                            )}
+
+                              <div className="relative shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setOpenMenuTrackId(menuOpen ? null : track.id)}
+                                  className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer"
+                                  title={lang === 'ar' ? 'المزيد' : 'More'}
+                                >
+                                  <MoreHorizontal className="w-4 h-4" />
+                                </button>
+
+                                {menuOpen && (
+                                  <>
+                                    <div className="fixed inset-0 z-20" onClick={() => setOpenMenuTrackId(null)} />
+                                    <div className="absolute end-0 bottom-10 z-30 w-48 rounded-2xl bg-zinc-900/95 backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 text-xs space-y-0.5">
+                                      <button
+                                        onClick={() => {
+                                          handleLike(track);
+                                          setOpenMenuTrackId(null);
+                                        }}
+                                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 cursor-pointer"
+                                      >
+                                        <Heart className="w-3.5 h-3.5 text-rose-400" />
+                                        {lang === 'ar' ? `إعجاب (${track.likes})` : `Like (${track.likes})`}
+                                      </button>
+                                      <button
+                                        onClick={() => {
+                                          handleAddToFirstPlaylist(track);
+                                          setOpenMenuTrackId(null);
+                                        }}
+                                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 cursor-pointer"
+                                      >
+                                        <Plus className="w-3.5 h-3.5 text-emerald-400" />
+                                        {lang === 'ar' ? 'إضافة للمكتبة' : 'Save to Library'}
+                                      </button>
+                                      <button
+                                        onClick={() => {
+                                          openCommentsModal(track);
+                                          setOpenMenuTrackId(null);
+                                        }}
+                                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 cursor-pointer"
+                                      >
+                                        <MessageSquare className="w-3.5 h-3.5 text-violet-400" />
+                                        {lang === 'ar' ? 'التعليقات' : 'Comments'}
+                                      </button>
+                                      <button
+                                        onClick={() => {
+                                          setTipModalTrack(track);
+                                          setOpenMenuTrackId(null);
+                                        }}
+                                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-amber-300 cursor-pointer"
+                                      >
+                                        <DollarSign className="w-3.5 h-3.5" />
+                                        {lang === 'ar' ? 'دعم الفنان' : 'Support Artist'}
+                                      </button>
+                                      <button
+                                        onClick={() => {
+                                          setLicenseModalTrack(track);
+                                          setOpenMenuTrackId(null);
+                                        }}
+                                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-emerald-300 cursor-pointer"
+                                      >
+                                        <FileCheck2 className="w-3.5 h-3.5" />
+                                        {lang === 'ar'
+                                          ? `ترخيص تجاري ($${track.licensePriceUsd})`
+                                          : `Sync License ($${track.licensePriceUsd})`}
+                                      </button>
+                                      <button
+                                        onClick={() => {
+                                          setReportModalTrack(track);
+                                          setOpenMenuTrackId(null);
+                                        }}
+                                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-rose-400 cursor-pointer"
+                                      >
+                                        <Flag className="w-3.5 h-3.5" />
+                                        {lang === 'ar' ? 'تبليغ (48 ساعة)' : 'Report (48h SLA)'}
+                                      </button>
+                                    </div>
+                                  </>
+                                )}
+                              </div>
+                            </div>
                           </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
-                )}
-              </div>
+              )}
             </div>
           )}
 
