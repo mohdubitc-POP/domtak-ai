@@ -1,0 +1,1669 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Compass,
+  Video,
+  Users,
+  UploadCloud,
+  Search,
+  Play,
+  Pause,
+  Heart,
+  DollarSign,
+  FileCheck2,
+  Headphones,
+  ShieldCheck,
+  Building2,
+  Sparkles,
+  X,
+  CheckCircle2,
+  ArrowLeft,
+  Disc3,
+  LogOut,
+  ListMusic,
+  MessageSquare,
+  Flag,
+  Crown,
+  Plus,
+  UserPlus,
+  UserCheck,
+  Globe2,
+  Megaphone,
+  Briefcase,
+  MoreHorizontal
+} from 'lucide-react';
+import type { Artist, AuthUser, DashboardData, Playlist, Track, TrackComment } from './types';
+import { TRANSLATIONS, type Lang } from './i18n';
+import {
+  addTrackToPlaylist,
+  buySyncLicense,
+  createPlaylist,
+  fetchArtists,
+  fetchComments,
+  fetchDashboard,
+  fetchMe,
+  fetchPlaylists,
+  fetchTracks,
+  likeTrack,
+  postComment,
+  recordPlay,
+  reportTrackTakedown,
+  sendTip,
+  testServeAdApi,
+  toggleFollowArtist,
+  trackAdClick,
+  upgradeToDomTakPlan
+} from './api';
+import { HybridPlayer } from './components/HybridPlayer';
+import { CreatorStudio } from './components/CreatorStudio';
+import { AuthOnboardingPage } from './components/AuthOnboardingPage';
+import { DomTakLogo } from './components/DomTakLogo';
+import { ConsumerPricing } from './components/ConsumerPricing';
+import { ConsumerAuthModal } from './components/ConsumerAuthModal';
+import { AdvertisersPortal } from './components/AdvertisersPortal';
+
+type PortalMode = 'consumer' | 'pro' | 'ads';
+type ConsumerTab = 'discover' | 'videos' | 'playlists' | 'personas' | 'pricing';
+
+const GENRES = [
+  { id: 'All', en: 'All', ar: 'الكل' },
+  { id: 'Pop', en: 'Pop', ar: 'بوب حديث' },
+  { id: 'Arabic Electronic', en: 'Arabic Electronic', ar: 'إلكتروني عربي' },
+  { id: 'Lo-Fi / Chill', en: 'Lo-Fi / Chill', ar: 'لو-فاي / هادئ' },
+  { id: 'Pop / Vocal AI', en: 'Pop / Vocal', ar: 'بوب / غناء' }
+];
+
+const ARTIST_AVATARS: Record<string, string> = {
+  'artist-nova': '/images/nova-cover.jpg',
+  'artist-layla': '/images/layla-cover.jpg',
+  'artist-kairo': '/images/kairo-cover.jpg',
+  'label-mirage': '/images/hero-stage.jpg'
+};
+
+export default function App() {
+  const [lang, setLang] = useState<Lang>('ar');
+  const [portal, setPortal] = useState<PortalMode>('consumer');
+  const [authChecked, setAuthChecked] = useState(false);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [showConsumerAuth, setShowConsumerAuth] = useState(false);
+
+  const [tab, setTab] = useState<ConsumerTab>('discover');
+  const [openMenuTrackId, setOpenMenuTrackId] = useState<string | null>(null);
+  const [selectedArtistId, setSelectedArtistId] = useState<string | null>(null);
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [allTracks, setAllTracks] = useState<Track[]>([]);
+  const [artists, setArtists] = useState<Artist[]>([]);
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const [search, setSearch] = useState('');
+  const [selectedGenre, setSelectedGenre] = useState('All');
+
+  // Listener interactive states (Playlists, Comments, 48h Report)
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [commentModalTrack, setCommentModalTrack] = useState<Track | null>(null);
+  const [comments, setComments] = useState<TrackComment[]>([]);
+  const [commentText, setCommentText] = useState('');
+  const [reportModalTrack, setReportModalTrack] = useState<Track | null>(null);
+  const [reportReason, setReportReason] = useState('Unauthorized Voice/Likeness (Deepfake)');
+  const [reportEmail, setReportEmail] = useState('');
+  const [reportDetails, setReportDetails] = useState('');
+
+  // Player state
+  const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+
+  // Free-Tier Live Ad Insertion State (0 ads for DomTak+ subscribers!)
+  const [playCountSinceAd, setPlayCountSinceAd] = useState(0);
+  const [activeAd, setActiveAd] = useState<{
+    campaignId: string;
+    advertiser: string;
+    format: string;
+    headline: string;
+    creativeMediaUrl: string | null;
+    clickUrl: string;
+    pendingTrack: Track;
+    isMidRoll?: boolean;
+  } | null>(null);
+  const [adCountdown, setAdCountdown] = useState(5);
+
+  useEffect(() => {
+    if (!activeAd || adCountdown <= 0) return;
+    const timer = setTimeout(() => setAdCountdown((c) => c - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [activeAd, adCountdown]);
+
+  // Payment Modal State (Web Platform Monetization)
+  const [tipModalTrack, setTipModalTrack] = useState<Track | null>(null);
+  const [licenseModalTrack, setLicenseModalTrack] = useState<Track | null>(null);
+  const [tipAmount, setTipAmount] = useState(5);
+  const [buyerName, setBuyerName] = useState('');
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 4000);
+  };
+
+  const loadAll = async () => {
+    const [t, all, a, p, d] = await Promise.all([
+      fetchTracks({ q: search, genre: selectedGenre, videoOnly: tab === 'videos' }),
+      fetchTracks(),
+      fetchArtists(),
+      fetchPlaylists(),
+      fetchDashboard()
+    ]);
+    setTracks(t);
+    setAllTracks(all);
+    setArtists(a);
+    setPlaylists(p);
+    setDashboard(d);
+  };
+
+  const openArtistProfile = (artistId: string) => {
+    setSelectedArtistId(artistId);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleNavChange = (nextTab: ConsumerTab) => {
+    setSelectedArtistId(null);
+    setTab(nextTab);
+  };
+
+  const t = TRANSLATIONS[lang];
+  const toggleLang = () => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'));
+
+  const selectedArtist = selectedArtistId ? artists.find((a) => a.id === selectedArtistId) || null : null;
+  const labelRoster = selectedArtist?.accountType === 'ai_label'
+    ? artists.filter((a) => a.labelId === selectedArtist.id)
+    : [];
+  const selectedArtistTracks = selectedArtist
+    ? selectedArtist.accountType === 'ai_label'
+      ? allTracks.filter((t) => labelRoster.some((r) => r.id === t.artistId) || t.artistId === selectedArtist.id)
+      : allTracks.filter((t) => t.artistId === selectedArtist.id)
+    : [];
+  const parentLabel = selectedArtist?.labelId
+    ? artists.find((a) => a.id === selectedArtist.labelId) || null
+    : null;
+
+  useEffect(() => {
+    const token = localStorage.getItem('domtak_token');
+    if (!token) {
+      setAuthChecked(true);
+      return;
+    }
+    fetchMe(token)
+      .then((user) => {
+        if (user) setCurrentUser(user);
+        else localStorage.removeItem('domtak_token');
+      })
+      .finally(() => setAuthChecked(true));
+  }, []);
+
+  useEffect(() => {
+    loadAll();
+  }, [search, selectedGenre, tab, currentUser, portal]);
+
+  const handleAuthenticated = (user: AuthUser, token: string) => {
+    localStorage.setItem('domtak_token', token);
+    setCurrentUser(user);
+    showToast(lang === 'ar' ? `أهلاً بك في دُم تَك، ${user.displayName}!` : `Welcome to DomTak.ai, ${user.displayName}!`);
+  };
+
+  const handleSignOut = () => {
+    localStorage.removeItem('domtak_token');
+    setCurrentUser(null);
+    setSelectedArtistId(null);
+  };
+
+  const handleSelectPlan = async (tier: 'domtak_audio' | 'domtak_full') => {
+    try {
+      const res = await upgradeToDomTakPlan(tier);
+      setCurrentUser(res.user);
+      showToast(res.message);
+      loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Please sign in first');
+    }
+  };
+
+  const handleFollowToggle = async (artistId: string) => {
+    const res = await toggleFollowArtist(artistId);
+    setArtists((prev) =>
+      prev.map((a) => (a.id === artistId ? { ...a, followers: res.followers, isFollowing: res.isFollowing } : a))
+    );
+    showToast(res.isFollowing ? 'Following!' : 'Unfollowed');
+  };
+
+  const handleCreatePlaylist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPlaylistName.trim()) return;
+    try {
+      await createPlaylist(newPlaylistName);
+      setNewPlaylistName('');
+      showToast('Playlist created!');
+      loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Sign in to create playlists');
+    }
+  };
+
+  const handleAddToFirstPlaylist = async (track: Track) => {
+    const target = playlists[0];
+    if (!target) {
+      showToast('Create a playlist in the Playlists tab first!');
+      return;
+    }
+    await addTrackToPlaylist(target.id, track.id);
+    showToast(`Added "${track.title}" to ${target.name}`);
+    loadAll();
+  };
+
+  const openCommentsModal = async (track: Track) => {
+    setCommentModalTrack(track);
+    const list = await fetchComments(track.id);
+    setComments(list);
+  };
+
+  const handlePostComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commentModalTrack || !commentText.trim()) return;
+    await postComment(commentModalTrack.id, commentText, 0);
+    setCommentText('');
+    const list = await fetchComments(commentModalTrack.id);
+    setComments(list);
+  };
+
+  const handleSubmitReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reportModalTrack) return;
+    const res = await reportTrackTakedown(
+      reportModalTrack.id,
+      reportEmail || currentUser?.email || 'reporter@domtak.ai',
+      reportReason,
+      reportDetails
+    );
+    setReportModalTrack(null);
+    setReportDetails('');
+    showToast(res.message);
+  };
+
+  const startTrackImmediately = (track: Track) => {
+    setCurrentTrack(track);
+    setIsPlaying(true);
+    recordPlay(track.id).then(() => {
+      setTracks((prev) => prev.map((t) => (t.id === track.id ? { ...t, plays: t.plays + 1 } : t)));
+    });
+  };
+
+  const handlePlayTrack = async (track: Track) => {
+    if (currentTrack?.id === track.id) {
+      setIsPlaying(!isPlaying);
+      return;
+    }
+
+    const isPaidSubscriber =
+      currentUser &&
+      (currentUser.subscriptionTier === 'domtak_audio' ||
+        currentUser.subscriptionTier === 'domtak_full' ||
+        currentUser.subscriptionTier === 'domtak_plus');
+
+    // Free-tier listeners hear/see a brief skippable Audio/Video Ad every 3rd track (starting on 1st play)
+    if (!isPaidSubscriber && playCountSinceAd % 3 === 0) {
+      setPlayCountSinceAd((c) => c + 1);
+      try {
+        const format = tab === 'videos' ? 'video_preroll' : 'audio_car';
+        const ad = await testServeAdApi({ format, genre: track.genre, country: 'Global' });
+        if (ad && ad.campaignId) {
+          setIsPlaying(false);
+          setAdCountdown(5);
+          setActiveAd({
+            campaignId: ad.campaignId,
+            advertiser: ad.advertiser,
+            format: ad.format,
+            headline: ad.headline,
+            creativeMediaUrl: ad.creativeMediaUrl || null,
+            clickUrl: ad.clickUrl || 'https://domtak.ai',
+            pendingTrack: track
+          });
+          return;
+        }
+      } catch {
+        // Fallback to immediate playback if ad server unavailable
+      }
+    } else {
+      setPlayCountSinceAd((c) => c + 1);
+    }
+
+    startTrackImmediately(track);
+  };
+
+  const finishActiveAd = () => {
+    if (!activeAd) return;
+    const { pendingTrack, isMidRoll } = activeAd;
+    setActiveAd(null);
+    if (isMidRoll) {
+      // Resume video seamlessly from where it paused!
+      setIsPlaying(true);
+    } else {
+      startTrackImmediately(pendingTrack);
+    }
+  };
+
+  const handleMidRollVideoAd = async (track: Track) => {
+    setIsPlaying(false);
+    try {
+      const ad = await testServeAdApi({ format: 'video_preroll', genre: track.genre, country: 'Global' });
+      if (ad?.campaignId) {
+        setAdCountdown(5);
+        setActiveAd({
+          campaignId: ad.campaignId,
+          advertiser: ad.advertiser,
+          format: ad.format,
+          headline: ad.headline,
+          creativeMediaUrl: ad.creativeMediaUrl || '/api/stream/ads/demo-video-ad.mp4',
+          clickUrl: ad.clickUrl || 'https://domtak.ai',
+          pendingTrack: track,
+          isMidRoll: true
+        });
+        return;
+      }
+    } catch {}
+    setIsPlaying(true);
+  };
+
+  const handleNext = () => {
+    if (!tracks.length || !currentTrack) return;
+    const idx = tracks.findIndex((t) => t.id === currentTrack.id);
+    const next = tracks[(idx + 1) % tracks.length];
+    handlePlayTrack(next);
+  };
+
+  const handlePrev = () => {
+    if (!tracks.length || !currentTrack) return;
+    const idx = tracks.findIndex((t) => t.id === currentTrack.id);
+    const prev = tracks[(idx - 1 + tracks.length) % tracks.length];
+    handlePlayTrack(prev);
+  };
+
+  const handleLike = async (track: Track) => {
+    const res = await likeTrack(track.id);
+    setTracks((prev) => prev.map((t) => (t.id === track.id ? { ...t, likes: res.likes } : t)));
+  };
+
+  const handleConfirmTip = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tipModalTrack) return;
+    const res = await sendTip(tipModalTrack.id, tipAmount, buyerName || 'Web Fan');
+    setTipModalTrack(null);
+    setBuyerName('');
+    showToast(res.message);
+    loadAll();
+  };
+
+  const handleConfirmLicense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!licenseModalTrack) return;
+    const res = await buySyncLicense(licenseModalTrack.id, buyerName || 'Commercial Studio');
+    setLicenseModalTrack(null);
+    setBuyerName('');
+    showToast(`${res.message} Cert: ${res.transaction.licenseCertificateId}`);
+    loadAll();
+  };
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-zinc-950 flex items-center justify-center text-zinc-400 text-sm">
+        Loading DomTak.ai...
+      </div>
+    );
+  }
+
+  // PORTAL 3: Dedicated Advertisers Portal & Ad-Serving API
+  if (portal === 'ads') {
+    return (
+      <AdvertisersPortal
+        lang={lang}
+        onToggleLang={toggleLang}
+        onBackToConsumer={() => setPortal('consumer')}
+      />
+    );
+  }
+
+  // PORTAL 2: Dedicated Professional Portal (Artists & Record Labels Registration + Pro Studio)
+  if (portal === 'pro') {
+    const isProUser = currentUser && (currentUser.role === 'artist' || currentUser.role === 'label');
+    if (!isProUser) {
+      return (
+        <AuthOnboardingPage
+          lang={lang}
+          onToggleLang={toggleLang}
+          onAuthenticated={(user, token) => {
+            handleAuthenticated(user, token);
+            if (user.role === 'listener') setPortal('consumer');
+          }}
+          onContinueAsGuest={() => setPortal('consumer')}
+        />
+      );
+    }
+
+    return (
+      <div dir={t.dir} className="min-h-screen bg-zinc-950 text-zinc-100">
+        <header className="sticky top-0 z-30 bg-zinc-950/90 backdrop-blur-xl border-b border-zinc-800 px-4 md:px-8 py-4 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <DomTakLogo size="sm" lang={lang} />
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-violet-500/20 border border-violet-500/30 text-violet-300 text-xs font-semibold">
+              <Briefcase className="w-3.5 h-3.5" /> {t.portalPro}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={toggleLang}
+              className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-200 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Globe2 className="w-3.5 h-3.5 text-cyan-400" /> {lang === 'ar' ? 'English' : 'العربية'}
+            </button>
+            <button
+              onClick={() => setPortal('consumer')}
+              className="px-3.5 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> {t.proPortalBack}
+            </button>
+            <button
+              onClick={handleSignOut}
+              className="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 cursor-pointer"
+              title={t.signOut}
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
+        <div className="max-w-7xl mx-auto p-4 md:p-8">
+          <CreatorStudio
+            lang={lang}
+            artists={artists}
+            dashboard={dashboard}
+            onTrackUploaded={(newTrack) => {
+              loadAll();
+              handlePlayTrack(newTrack);
+            }}
+            onArtistCreated={loadAll}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  // PORTAL 1: Dedicated Consumer Streaming Website (Full-Width Main Header + Mobile + Laptop + Car Mode)
+  return (
+    <div dir={t.dir} className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
+      {/* FULL-WIDTH MAIN WEBSITE HEADER */}
+      <header className="sticky top-0 z-40 w-full bg-zinc-950/90 backdrop-blur-xl border-b border-zinc-800/80">
+        <div className="max-w-7xl mx-auto px-4 md:px-6 h-16 flex items-center justify-between gap-4">
+          {/* Brand Logo */}
+          <button
+            type="button"
+            onClick={() => handleNavChange('discover')}
+            className="shrink-0 cursor-pointer text-start"
+          >
+            <DomTakLogo size="sm" lang={lang} />
+          </button>
+
+          {/* Main Navigation Links (Desktop) */}
+          <nav className="hidden lg:flex items-center gap-1">
+            <button
+              onClick={() => handleNavChange('discover')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                !selectedArtist && tab === 'discover'
+                  ? 'bg-zinc-800 text-white'
+                  : 'text-zinc-400 hover:text-white hover:bg-zinc-900'
+              }`}
+            >
+              {t.navDiscover}
+            </button>
+            <button
+              onClick={() => handleNavChange('videos')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                !selectedArtist && tab === 'videos'
+                  ? 'bg-zinc-800 text-white'
+                  : 'text-zinc-400 hover:text-white hover:bg-zinc-900'
+              }`}
+            >
+              {t.navVideos}
+            </button>
+            <button
+              onClick={() => handleNavChange('playlists')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                !selectedArtist && tab === 'playlists'
+                  ? 'bg-zinc-800 text-white'
+                  : 'text-zinc-400 hover:text-white hover:bg-zinc-900'
+              }`}
+            >
+              {t.navPlaylists}
+            </button>
+            <button
+              onClick={() => handleNavChange('personas')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                !selectedArtist && tab === 'personas'
+                  ? 'bg-zinc-800 text-white'
+                  : 'text-zinc-400 hover:text-white hover:bg-zinc-900'
+              }`}
+            >
+              {t.navPersonas}
+            </button>
+          </nav>
+
+          {/* Compact Search Bar */}
+          <div className="relative flex-1 max-w-xs hidden sm:block">
+            <Search className="w-4 h-4 text-zinc-500 absolute start-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={t.searchPlaceholder}
+              className="w-full rounded-full bg-zinc-900 border border-zinc-800 ps-9 pe-3.5 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-violet-500"
+            />
+          </div>
+
+          {/* Right/End Actions: Subtle Spotify-style Premium Pill + Portals + Language + Auth */}
+          <div className="flex items-center gap-2 shrink-0">
+            {(!currentUser || currentUser.subscriptionTier === 'free') && (
+              <button
+                onClick={() => handleNavChange('pricing')}
+                className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white hover:bg-zinc-200 text-black text-xs font-extrabold transition cursor-pointer"
+              >
+                <Crown className="w-3.5 h-3.5" /> {lang === 'ar' ? 'دُم تَك+' : 'Explore Plus'}
+              </button>
+            )}
+            <button
+              onClick={() => setPortal('pro')}
+              className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-violet-600/15 hover:bg-violet-600/25 border border-violet-500/30 text-violet-300 text-xs font-semibold transition cursor-pointer"
+            >
+              <UploadCloud className="w-3.5 h-3.5" /> {t.portalPro}
+            </button>
+
+            <button
+              onClick={() => setPortal('ads')}
+              className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-cyan-600/15 hover:bg-cyan-600/25 border border-cyan-500/30 text-cyan-300 text-xs font-semibold transition cursor-pointer"
+            >
+              <Megaphone className="w-3.5 h-3.5" /> {t.portalAds}
+            </button>
+
+            <button
+              onClick={toggleLang}
+              className="px-2.5 py-1.5 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-200 flex items-center gap-1 cursor-pointer"
+              title="Switch Language"
+            >
+              <Globe2 className="w-3.5 h-3.5 text-cyan-400" />
+              <span>{lang === 'ar' ? 'EN' : 'عربي'}</span>
+            </button>
+
+            {currentUser ? (
+              <div className="flex items-center gap-2 ps-1">
+                <div className="hidden md:block text-end leading-tight">
+                  <div className="text-xs font-bold text-white max-w-[110px] truncate">{currentUser.displayName}</div>
+                  <div className="text-[10px] text-emerald-400 font-semibold">
+                    {currentUser.subscriptionTier === 'domtak_full'
+                      ? 'DomTak+ HD'
+                      : currentUser.subscriptionTier === 'domtak_audio'
+                      ? 'DomTak+ Audio'
+                      : t.guestMode}
+                  </div>
+                </div>
+                <button
+                  onClick={handleSignOut}
+                  className="p-2 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 cursor-pointer"
+                  title={t.signOut}
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => setShowConsumerAuth(true)}
+                className="px-4 py-1.5 rounded-full bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white text-xs font-bold shadow-lg shadow-violet-600/20 transition cursor-pointer"
+              >
+                {t.signInSignUp}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Secondary Compact Strip for Mobile / Tablet & Quick Portal Links */}
+        <div className="xl:hidden border-t border-zinc-800/60 bg-zinc-950/95">
+          <div className="max-w-7xl mx-auto px-4 py-2 flex items-center gap-2 overflow-x-auto text-xs">
+            <button
+              onClick={() => handleNavChange('discover')}
+              className={`lg:hidden px-3 py-1 rounded-full whitespace-nowrap ${
+                !selectedArtist && tab === 'discover' ? 'bg-white text-black font-bold' : 'bg-zinc-900 text-zinc-300'
+              }`}
+            >
+              {t.navDiscover}
+            </button>
+            <button
+              onClick={() => handleNavChange('videos')}
+              className={`lg:hidden px-3 py-1 rounded-full whitespace-nowrap ${
+                !selectedArtist && tab === 'videos' ? 'bg-white text-black font-bold' : 'bg-zinc-900 text-zinc-300'
+              }`}
+            >
+              {t.navVideos}
+            </button>
+            <button
+              onClick={() => handleNavChange('playlists')}
+              className={`lg:hidden px-3 py-1 rounded-full whitespace-nowrap ${
+                !selectedArtist && tab === 'playlists' ? 'bg-white text-black font-bold' : 'bg-zinc-900 text-zinc-300'
+              }`}
+            >
+              {t.navPlaylists}
+            </button>
+            <button
+              onClick={() => handleNavChange('personas')}
+              className={`lg:hidden px-3 py-1 rounded-full whitespace-nowrap ${
+                !selectedArtist && tab === 'personas' ? 'bg-white text-black font-bold' : 'bg-zinc-900 text-zinc-300'
+              }`}
+            >
+              {t.navPersonas}
+            </button>
+            <button
+              onClick={() => handleNavChange('pricing')}
+              className={`lg:hidden px-3 py-1 rounded-full whitespace-nowrap ${
+                !selectedArtist && tab === 'pricing' ? 'bg-amber-500 text-black font-bold' : 'bg-zinc-900 text-amber-300'
+              }`}
+            >
+              {t.navPricing}
+            </button>
+            <button
+              onClick={() => setPortal('pro')}
+              className="px-3 py-1 rounded-full whitespace-nowrap bg-violet-600/20 text-violet-300 border border-violet-500/30 font-semibold cursor-pointer"
+            >
+              {t.portalPro}
+            </button>
+            <button
+              onClick={() => setPortal('ads')}
+              className="px-3 py-1 rounded-full whitespace-nowrap bg-cyan-600/20 text-cyan-300 border border-cyan-500/30 font-semibold cursor-pointer"
+            >
+              {t.portalAds}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      <main className="flex-1 min-w-0 pb-28">
+        <div className="p-4 md:p-8 max-w-7xl mx-auto">
+          {/* Toast Notification */}
+          {toast && (
+            <div className="fixed top-20 right-6 z-50 flex items-center gap-2 px-4 py-3 rounded-xl bg-emerald-600 text-white text-sm font-medium shadow-2xl">
+              <CheckCircle2 className="w-4 h-4" /> {toast}
+            </div>
+          )}
+
+          {/* ARTIST / LABEL PROFILE VIEW */}
+          {selectedArtist && (
+            <div className="space-y-8">
+              <button
+                onClick={() => setSelectedArtistId(null)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-200 transition cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" /> Back
+              </button>
+
+              {/* Profile Header */}
+              <div className="rounded-3xl bg-zinc-900/90 border border-zinc-800 p-6 md:p-8 flex flex-col md:flex-row items-start md:items-center gap-6">
+                <div
+                  className={`w-24 h-24 md:w-28 md:h-28 rounded-3xl bg-gradient-to-br ${selectedArtist.avatarGradient} shrink-0 flex items-center justify-center shadow-2xl overflow-hidden border border-white/10`}
+                >
+                  {ARTIST_AVATARS[selectedArtist.id] ? (
+                    <img
+                      src={ARTIST_AVATARS[selectedArtist.id]}
+                      alt={selectedArtist.name}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : selectedArtist.accountType === 'ai_label' ? (
+                    <Building2 className="w-12 h-12 text-white" />
+                  ) : (
+                    <Sparkles className="w-12 h-12 text-white" />
+                  )}
+                </div>
+
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-violet-500/20 text-violet-300 uppercase">
+                      {selectedArtist.accountType === 'ai_label' ? 'AI Record Label' : 'AI Persona'}
+                    </span>
+                    <span className="text-xs text-zinc-400">{selectedArtist.handle}</span>
+                    {parentLabel && (
+                      <button
+                        onClick={() => openArtistProfile(parentLabel.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-[11px] text-cyan-300 transition cursor-pointer"
+                      >
+                        <Building2 className="w-3 h-3" /> {parentLabel.name}
+                      </button>
+                    )}
+                  </div>
+                  <h1 className="text-3xl md:text-4xl font-extrabold text-white mt-2">{selectedArtist.name}</h1>
+                  <p className="text-sm text-zinc-300 mt-2 max-w-2xl leading-relaxed">{selectedArtist.bio}</p>
+                  <div className="flex flex-wrap items-center gap-4 mt-4 text-xs text-zinc-400">
+                    <span><strong className="text-white">{selectedArtistTracks.length}</strong> releases</span>
+                    <span>•</span>
+                    <span><strong className="text-white">{selectedArtist.followers.toLocaleString()}</strong> followers</span>
+                    <span>•</span>
+                    <span><strong className="text-white">{selectedArtist.monthlyListeners.toLocaleString()}</strong> monthly listeners</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => handleFollowToggle(selectedArtist.id)}
+                    className={`flex items-center gap-1.5 px-4 py-3 rounded-2xl font-bold text-xs border transition cursor-pointer ${
+                      selectedArtist.isFollowing
+                        ? 'bg-zinc-800 border-zinc-700 text-emerald-300'
+                        : 'bg-violet-600 hover:bg-violet-500 border-violet-500 text-white'
+                    }`}
+                  >
+                    {selectedArtist.isFollowing ? (
+                      <>
+                        <UserCheck className="w-4 h-4" /> Following
+                      </>
+                    ) : (
+                      <>
+                        <UserPlus className="w-4 h-4" /> Follow
+                      </>
+                    )}
+                  </button>
+                  {selectedArtistTracks[0] && (
+                    <button
+                      onClick={() => handlePlayTrack(selectedArtistTracks[0])}
+                      className="flex items-center gap-2 px-6 py-3 rounded-2xl bg-white hover:bg-zinc-200 text-black font-bold text-sm shadow-xl transition cursor-pointer"
+                    >
+                      <Play className="w-4 h-4 fill-current" /> Play All
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* If AI Label: Show Roster of Personas */}
+              {selectedArtist.accountType === 'ai_label' && labelRoster.length > 0 && (
+                <div className="space-y-3">
+                  <h2 className="text-lg font-bold text-white">Artists Under {selectedArtist.name}</h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {labelRoster.map((persona) => (
+                      <button
+                        key={persona.id}
+                        onClick={() => openArtistProfile(persona.id)}
+                        className="text-left rounded-2xl bg-zinc-900/80 hover:bg-zinc-900 border border-zinc-800 hover:border-violet-500/50 p-4 flex items-center gap-3.5 transition cursor-pointer"
+                      >
+                        <div
+                          className={`w-12 h-12 rounded-xl bg-gradient-to-br ${persona.avatarGradient} shrink-0 flex items-center justify-center`}
+                        >
+                          <Sparkles className="w-5 h-5 text-white" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-bold text-white text-sm truncate">{persona.name}</div>
+                          <div className="text-xs text-zinc-400 truncate">{persona.genre} • {persona.handle}</div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* All Tracks by this Artist or Label */}
+              <div className="space-y-4">
+                <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                  <Disc3 className="w-5 h-5 text-violet-400" />
+                  All Releases ({selectedArtistTracks.length})
+                </h2>
+
+                {selectedArtistTracks.length === 0 ? (
+                  <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-8 text-center text-sm text-zinc-400">
+                    No tracks published yet for {selectedArtist.name}. Upload one from Creator Studio!
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                    {selectedArtistTracks.map((track) => {
+                      const active = currentTrack?.id === track.id;
+                      return (
+                        <div
+                          key={track.id}
+                          className={`group rounded-2xl bg-zinc-900/80 border transition overflow-hidden flex flex-col ${
+                            active ? 'border-violet-500 shadow-lg shadow-violet-500/10' : 'border-zinc-800 hover:border-zinc-700'
+                          }`}
+                        >
+                          <div
+                            onClick={() => handlePlayTrack(track)}
+                            className={`relative h-40 bg-gradient-to-br ${track.coverGradient} p-4 flex flex-col justify-between cursor-pointer overflow-hidden`}
+                          >
+                            {track.coverUrl && (
+                              <img
+                                src={track.coverUrl}
+                                alt={track.title}
+                                className="absolute inset-0 w-full h-full object-cover opacity-85 group-hover:scale-105 transition duration-500"
+                              />
+                            )}
+                            <div className="relative z-10 flex items-center justify-between">
+                              <span className="px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md text-[11px] font-medium text-white">
+                                {track.releaseType || 'Single'} • {track.genre}
+                              </span>
+                              {track.hasVideo && (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md text-[11px] font-semibold text-cyan-300">
+                                  <Video className="w-3 h-3" /> Full Video
+                                </span>
+                              )}
+                            </div>
+                            <div className="relative z-10 flex items-end justify-between">
+                              <div className="text-xs font-medium text-white/90 bg-black/45 backdrop-blur-md px-2.5 py-1 rounded-lg">
+                                {track.plays.toLocaleString()} plays
+                              </div>
+                              <div className="w-11 h-11 rounded-full bg-white text-black flex items-center justify-center shadow-xl group-hover:scale-105 transition">
+                                {active && isPlaying ? (
+                                  <Pause className="w-5 h-5 fill-current" />
+                                ) : (
+                                  <Play className="w-5 h-5 fill-current ml-0.5" />
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                            <div>
+                              <div className="flex items-center gap-1.5">
+                                <h3 className="font-bold text-white text-base truncate">{track.title}</h3>
+                                {track.explicit && (
+                                  <span className="px-1.5 py-0.5 rounded bg-zinc-700 text-[10px] font-bold text-zinc-200 shrink-0">
+                                    E
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => openArtistProfile(track.artistId)}
+                                className="text-xs text-zinc-400 hover:text-violet-300 hover:underline mt-0.5 cursor-pointer"
+                              >
+                                {track.artistName}
+                              </button>
+                            </div>
+                            <div className="flex items-center justify-between pt-3 border-t border-zinc-800/80 gap-2">
+                              <button
+                                onClick={() => handleLike(track)}
+                                className="flex items-center gap-1 text-xs text-zinc-400 hover:text-rose-400 transition cursor-pointer"
+                              >
+                                <Heart className="w-3.5 h-3.5" /> {track.likes.toLocaleString()}
+                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  onClick={() => setTipModalTrack(track)}
+                                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-xs font-medium transition cursor-pointer"
+                                >
+                                  <DollarSign className="w-3.5 h-3.5" /> Tip
+                                </button>
+                                <button
+                                  onClick={() => setLicenseModalTrack(track)}
+                                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-medium transition cursor-pointer"
+                                >
+                                  <FileCheck2 className="w-3.5 h-3.5" /> License ${track.licensePriceUsd}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* DISCOVER & VIDEOS TABS */}
+          {!selectedArtist && (tab === 'discover' || tab === 'videos') && (
+            <div className="space-y-8">
+              {/* COLORFUL MULTI-PHOTO MOSAIC HERO HEADER */}
+              {tab === 'discover' && (
+                <div className="space-y-8">
+                  <div className="relative rounded-3xl overflow-hidden border border-white/10 min-h-[340px] md:min-h-[400px] flex items-center shadow-2xl bg-zinc-950">
+                    {/* Artistic Angled Photo Collage Background */}
+                    <div className="absolute -inset-6 grid grid-cols-4 gap-3 -rotate-3 scale-105 opacity-75 pointer-events-none select-none">
+                      <div className="space-y-3 -mt-6">
+                        <img src="/images/nova-cover.jpg" alt="" className="w-full h-48 object-cover rounded-2xl shadow-lg" />
+                        <img src="/images/hero-stage.jpg" alt="" className="w-full h-48 object-cover rounded-2xl shadow-lg" />
+                      </div>
+                      <div className="space-y-3 mt-4">
+                        <img src="/images/layla-cover.jpg" alt="" className="w-full h-52 object-cover rounded-2xl shadow-lg" />
+                        <img src="/images/kairo-cover.jpg" alt="" className="w-full h-44 object-cover rounded-2xl shadow-lg" />
+                      </div>
+                      <div className="space-y-3 -mt-4">
+                        <img src="/images/kairo-cover.jpg" alt="" className="w-full h-44 object-cover rounded-2xl shadow-lg" />
+                        <img src="/images/nova-cover.jpg" alt="" className="w-full h-52 object-cover rounded-2xl shadow-lg" />
+                      </div>
+                      <div className="space-y-3 mt-2">
+                        <img src="/images/hero-stage.jpg" alt="" className="w-full h-48 object-cover rounded-2xl shadow-lg" />
+                        <img src="/images/layla-cover.jpg" alt="" className="w-full h-48 object-cover rounded-2xl shadow-lg" />
+                      </div>
+                    </div>
+
+                    {/* Rich Colorful Gradient Overlay (Violet / Fuchsia / Cyan / Deep Dark) */}
+                    <div className="absolute inset-0 bg-gradient-to-br from-violet-950/90 via-zinc-950/75 to-fuchsia-950/80" />
+                    <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/40 to-transparent" />
+                    <div className="absolute -top-24 -start-24 w-96 h-96 bg-violet-600/30 rounded-full blur-3xl pointer-events-none" />
+                    <div className="absolute -bottom-24 -end-24 w-96 h-96 bg-cyan-500/25 rounded-full blur-3xl pointer-events-none" />
+
+                    {/* Foreground Typography, Glass Icons & CTA Buttons */}
+                    <div className="relative z-10 w-full p-7 md:p-12 flex flex-col items-start justify-center gap-6 max-w-3xl">
+                      <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 backdrop-blur-md border border-white/15 text-xs font-semibold text-white">
+                        <Sparkles className="w-3.5 h-3.5 text-fuchsia-300" />
+                        <span>
+                          {lang === 'ar'
+                            ? 'منصة دُم تَك العالمية لموسيقى وفيديو الذكاء الاصطناعي'
+                            : 'DomTak.ai — Global AI Music & Video Platform'}
+                        </span>
+                      </div>
+
+                      <h1 className="text-3xl sm:text-4xl md:text-5xl font-extrabold text-white tracking-tight leading-[1.15] drop-shadow-lg">
+                        {lang === 'ar'
+                          ? 'اكتشف نجوم الغناء الافتراضيين، بالصوت والفيديو الكامل.'
+                          : 'Discover Virtual Music Stars in Pure Audio & Full HD Video.'}
+                      </h1>
+
+                      <p className="text-sm md:text-base text-zinc-200/90 leading-relaxed max-w-2xl">
+                        {lang === 'ar'
+                          ? 'استمع بسلاسة على الموبايل واللابتوب ووضع السيارة، ادعم فنانيك مباشرة، أو انشر أغانيك كفنان أو شركة إنتاج.'
+                          : 'Stream seamlessly across mobile, laptop, and Car Mode, support creators directly, or publish as a Pro Artist or Record Label.'}
+                      </p>
+
+                      {/* Feature Glass Pills with Icons */}
+                      <div className="flex flex-wrap items-center gap-2.5 text-xs font-medium text-zinc-100">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/40 backdrop-blur-md border border-white/10">
+                          <Headphones className="w-3.5 h-3.5 text-emerald-400" />
+                          {lang === 'ar' ? 'وضع السيارة الصوتي' : 'Car Mode Audio'}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/40 backdrop-blur-md border border-white/10">
+                          <Video className="w-3.5 h-3.5 text-cyan-400" />
+                          {lang === 'ar' ? 'فيديو كليبات Full HD' : 'Full HD Videos'}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/40 backdrop-blur-md border border-white/10">
+                          <ShieldCheck className="w-3.5 h-3.5 text-violet-400" />
+                          {lang === 'ar' ? 'محتوى موثق وقانوني' : 'Verified & Copyright-Clean'}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/40 backdrop-blur-md border border-white/10">
+                          <Crown className="w-3.5 h-3.5 text-amber-400" />
+                          {lang === 'ar' ? 'باقات من $2.99' : 'Plans from $2.99'}
+                        </span>
+                      </div>
+
+                      {/* Action Buttons */}
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                        {tracks[0] && (
+                          <button
+                            onClick={() => handlePlayTrack(tracks[0])}
+                            className="flex items-center gap-2 px-6 py-3 rounded-full bg-gradient-to-r from-violet-500 via-fuchsia-500 to-cyan-500 hover:opacity-95 text-white font-extrabold text-sm shadow-xl shadow-fuchsia-600/25 transition cursor-pointer"
+                          >
+                            <Play className="w-4 h-4 fill-current" />
+                            {lang === 'ar' ? 'ابدأ الاستماع الآن' : 'Start Listening'}
+                          </button>
+                        )}
+                        <button
+                          onClick={() => setPortal('pro')}
+                          className="px-5 py-3 rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/20 text-white font-bold text-sm transition cursor-pointer"
+                        >
+                          {t.portalPro}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Circular Featured Virtual Stars Row (Spotify / Anghami Style) */}
+                  <div>
+                    <div className="flex items-center justify-between mb-4">
+                      <h2 className="text-lg font-bold text-white">
+                        {lang === 'ar' ? 'نجوم دُم تَك الافتراضيين والليبلز' : 'Featured Virtual Stars & Labels'}
+                      </h2>
+                      <button
+                        onClick={() => handleNavChange('personas')}
+                        className="text-xs font-semibold text-violet-400 hover:text-violet-300 cursor-pointer"
+                      >
+                        {lang === 'ar' ? 'عرض الكل' : 'See All'}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                      {artists.slice(0, 4).map((artist) => (
+                        <button
+                          key={artist.id}
+                          type="button"
+                          onClick={() => openArtistProfile(artist.id)}
+                          className="group rounded-2xl bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800/80 hover:border-violet-500/50 p-4 flex flex-col items-center text-center transition cursor-pointer"
+                        >
+                          <div className="w-24 h-24 md:w-28 md:h-28 rounded-full overflow-hidden border-2 border-white/10 group-hover:border-violet-400 transition shadow-xl">
+                            {ARTIST_AVATARS[artist.id] ? (
+                              <img
+                                src={ARTIST_AVATARS[artist.id]}
+                                alt={artist.name}
+                                className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+                              />
+                            ) : (
+                              <div className={`w-full h-full bg-gradient-to-br ${artist.avatarGradient} flex items-center justify-center`}>
+                                <Sparkles className="w-8 h-8 text-white" />
+                              </div>
+                            )}
+                          </div>
+                          <div className="font-bold text-sm text-white mt-3 truncate w-full">{artist.name}</div>
+                          <div className="text-[11px] text-zinc-400 mt-0.5">
+                            {artist.accountType === 'ai_label'
+                              ? lang === 'ar'
+                                ? 'شركة إنتاج'
+                                : 'Record Label'
+                              : artist.genre}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Genre Chips (100% AR/EN) */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                {GENRES.map((g) => (
+                  <button
+                    key={g.id}
+                    onClick={() => setSelectedGenre(g.id)}
+                    className={`px-4 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+                      selectedGenre === g.id
+                        ? 'bg-white text-black'
+                        : 'bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800'
+                    }`}
+                  >
+                    {lang === 'ar' ? g.ar : g.en}
+                  </button>
+                ))}
+              </div>
+
+              {/* Clean Spotify-Style Track Cards Grid */}
+              <div>
+                <h2 className="text-lg font-bold text-white mb-4">
+                  {tab === 'videos' ? t.videosTitle : t.trendingTitle}
+                </h2>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 md:gap-5">
+                  {tracks.map((track) => {
+                    const active = currentTrack?.id === track.id;
+                    const menuOpen = openMenuTrackId === track.id;
+                    return (
+                      <div
+                        key={track.id}
+                        className={`group relative rounded-2xl bg-zinc-900/60 hover:bg-zinc-900 border transition p-3.5 flex flex-col ${
+                          active ? 'border-violet-500/70 bg-zinc-900' : 'border-zinc-800/70 hover:border-zinc-700'
+                        }`}
+                      >
+                        {/* Clean 1:1 Square Cover Art + Floating Hover Play Button */}
+                        <div
+                          onClick={() => handlePlayTrack(track)}
+                          className={`relative aspect-square rounded-xl bg-gradient-to-br ${track.coverGradient} overflow-hidden cursor-pointer shadow-lg`}
+                        >
+                          {track.coverUrl && (
+                            <img
+                              src={track.coverUrl}
+                              alt={track.title}
+                              className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+                            />
+                          )}
+                          {track.hasVideo && (
+                            <span className="absolute top-2 start-2 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-md text-[10px] font-semibold text-cyan-300 inline-flex items-center gap-1">
+                              <Video className="w-3 h-3" /> {lang === 'ar' ? 'فيديو' : 'HD'}
+                            </span>
+                          )}
+                          <div
+                            className={`absolute bottom-2.5 end-2.5 w-11 h-11 rounded-full bg-emerald-500 hover:bg-emerald-400 text-black flex items-center justify-center shadow-2xl transition duration-200 ${
+                              active ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0'
+                            }`}
+                          >
+                            {active && isPlaying ? (
+                              <Pause className="w-5 h-5 fill-current" />
+                            ) : (
+                              <Play className="w-5 h-5 fill-current ms-0.5" />
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Minimalist Title + Artist + Compact Actions Menu */}
+                        <div className="pt-3 flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <h3 className="font-bold text-white text-sm truncate">{track.title}</h3>
+                              {track.explicit && (
+                                <span className="px-1 py-0.5 rounded bg-zinc-700 text-[9px] font-bold text-zinc-200 shrink-0">
+                                  E
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openArtistProfile(track.artistId)}
+                              className="text-xs text-zinc-400 hover:text-white hover:underline mt-0.5 cursor-pointer truncate block text-start"
+                            >
+                              {track.artistName}
+                            </button>
+                          </div>
+
+                          <div className="relative shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setOpenMenuTrackId(menuOpen ? null : track.id)}
+                              className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer"
+                              title={lang === 'ar' ? 'المزيد' : 'More'}
+                            >
+                              <MoreHorizontal className="w-4 h-4" />
+                            </button>
+
+                            {menuOpen && (
+                              <div className="absolute end-0 bottom-9 z-30 w-44 rounded-xl bg-zinc-900 border border-zinc-700 shadow-2xl p-1.5 text-xs space-y-0.5">
+                                <button
+                                  onClick={() => {
+                                    handleLike(track);
+                                    setOpenMenuTrackId(null);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 cursor-pointer"
+                                >
+                                  <Heart className="w-3.5 h-3.5 text-rose-400" />
+                                  {lang === 'ar' ? `إعجاب (${track.likes})` : `Like (${track.likes})`}
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    handleAddToFirstPlaylist(track);
+                                    setOpenMenuTrackId(null);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5 text-emerald-400" />
+                                  {lang === 'ar' ? 'إضافة لقائمة تشغيل' : 'Add to Playlist'}
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    openCommentsModal(track);
+                                    setOpenMenuTrackId(null);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-zinc-200 cursor-pointer"
+                                >
+                                  <MessageSquare className="w-3.5 h-3.5 text-violet-400" />
+                                  {lang === 'ar' ? 'التعليقات' : 'Comments'}
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setTipModalTrack(track);
+                                    setOpenMenuTrackId(null);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-amber-300 cursor-pointer"
+                                >
+                                  <DollarSign className="w-3.5 h-3.5" />
+                                  {lang === 'ar' ? 'دعم الفنان' : 'Support Artist'}
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setLicenseModalTrack(track);
+                                    setOpenMenuTrackId(null);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-emerald-300 cursor-pointer"
+                                >
+                                  <FileCheck2 className="w-3.5 h-3.5" />
+                                  {lang === 'ar' ? `ترخيص تجاري ($${track.licensePriceUsd})` : `Sync License ($${track.licensePriceUsd})`}
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setReportModalTrack(track);
+                                    setOpenMenuTrackId(null);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-zinc-800 text-rose-400 cursor-pointer"
+                                >
+                                  <Flag className="w-3.5 h-3.5" />
+                                  {lang === 'ar' ? 'تبليغ (48 ساعة)' : 'Report (48h SLA)'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* PLAYLISTS TAB (Listeners & Car Mode) */}
+          {!selectedArtist && tab === 'playlists' && (
+            <div className="space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold text-white">
+                    {lang === 'ar' ? 'قوائم التشغيل وقوائم السيارة' : 'Listener Playlists & Driving Mixes'}
+                  </h1>
+                  <p className="text-sm text-zinc-400 mt-1">
+                    {lang === 'ar'
+                      ? 'أنشئ قوائمك المخصصة لوضع السيارة وشارك أغانيك المفضلة.'
+                      : 'Build custom playlists for Car Mode or share your favorite tracks.'}
+                  </p>
+                </div>
+                <form onSubmit={handleCreatePlaylist} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={newPlaylistName}
+                    onChange={(e) => setNewPlaylistName(e.target.value)}
+                    placeholder={lang === 'ar' ? 'اسم قائمة التشغيل...' : 'New playlist name...'}
+                    className="rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-xs cursor-pointer"
+                  >
+                    {lang === 'ar' ? '+ إنشاء' : '+ Create'}
+                  </button>
+                </form>
+              </div>
+
+              {playlists.length === 0 ? (
+                <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-8 text-center text-sm text-zinc-400">
+                  No playlists yet. Register or Sign In and create your first Driving Mix!
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  {playlists.map((pl) => (
+                    <div key={pl.id} className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-4">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <h3 className="font-bold text-white text-base">{pl.name}</h3>
+                          <p className="text-xs text-zinc-400">{pl.description || `${pl.tracks.length} tracks`}</p>
+                        </div>
+                        {pl.tracks[0] && (
+                          <button
+                            onClick={() => handlePlayTrack(pl.tracks[0])}
+                            className="p-2.5 rounded-full bg-emerald-500 text-black cursor-pointer"
+                          >
+                            <Play className="w-4 h-4 fill-current" />
+                          </button>
+                        )}
+                      </div>
+                      <div className="space-y-2">
+                        {pl.tracks.length === 0 ? (
+                          <div className="text-xs text-zinc-500">Click the + icon on any track in Discover to add it here.</div>
+                        ) : (
+                          pl.tracks.map((tr) => (
+                            <div
+                              key={tr.id}
+                              onClick={() => handlePlayTrack(tr)}
+                              className="flex items-center justify-between p-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-800/70 cursor-pointer text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-white truncate">{tr.title}</div>
+                                <div className="text-zinc-400 truncate">{tr.artistName}</div>
+                              </div>
+                              <Play className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* PERSONAS & LABELS TAB */}
+          {!selectedArtist && tab === 'personas' && (
+            <div className="space-y-6">
+              <div>
+                <h1 className="text-2xl font-bold text-white">
+                  {lang === 'ar' ? 'الفنانون وشركات الإنتاج' : 'AI Personas & Record Labels'}
+                </h1>
+                <p className="text-sm text-zinc-400 mt-1">
+                  {lang === 'ar'
+                    ? 'اضغط على أي فنان أو شركة إنتاج لعرض وتشغيل جميع إصداراته.'
+                    : 'Click any AI Persona or Record Label to browse and play all of their releases.'}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {artists.map((artist) => {
+                  const count =
+                    artist.accountType === 'ai_label'
+                      ? allTracks.filter((t) => artists.some((p) => p.labelId === artist.id && p.id === t.artistId)).length
+                      : allTracks.filter((t) => t.artistId === artist.id).length;
+                  return (
+                    <div
+                      key={artist.id}
+                      onClick={() => openArtistProfile(artist.id)}
+                      className="rounded-2xl bg-zinc-900/80 hover:bg-zinc-900 border border-zinc-800 hover:border-violet-500/60 p-5 flex items-start gap-4 transition cursor-pointer"
+                    >
+                      <div
+                        className={`w-16 h-16 rounded-2xl bg-gradient-to-br ${artist.avatarGradient} shrink-0 flex items-center justify-center shadow-lg overflow-hidden border border-white/10`}
+                      >
+                        {ARTIST_AVATARS[artist.id] ? (
+                          <img
+                            src={ARTIST_AVATARS[artist.id]}
+                            alt={artist.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : artist.accountType === 'ai_label' ? (
+                          <Building2 className="w-7 h-7 text-white" />
+                        ) : (
+                          <Sparkles className="w-7 h-7 text-white" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="font-bold text-white text-base">{artist.name}</h3>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-violet-500/20 text-violet-300 uppercase">
+                            {artist.accountType === 'ai_label' ? 'AI Label' : 'AI Persona'}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-zinc-800 text-zinc-300">
+                            {count} {count === 1 ? 'track' : 'tracks'}
+                          </span>
+                        </div>
+                        <div className="text-xs text-zinc-400 mt-0.5">
+                          {artist.handle} • {artist.genre}
+                        </div>
+                        <p className="text-xs text-zinc-300 mt-2 leading-relaxed">{artist.bio}</p>
+                        <div className="flex items-center gap-4 mt-3 text-xs text-zinc-400">
+                          <span>{artist.followers.toLocaleString()} followers</span>
+                          <span>•</span>
+                          <span>{artist.monthlyListeners.toLocaleString()} monthly listeners</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* CONSUMER PRICING TAB */}
+          {!selectedArtist && tab === 'pricing' && (
+            <ConsumerPricing
+              lang={lang}
+              currentUser={currentUser}
+              onSelectPlan={handleSelectPlan}
+              onRequireSignIn={() => setShowConsumerAuth(true)}
+            />
+          )}
+        </div>
+      </main>
+
+      {/* Consumer-Only Lightweight Sign In / Sign Up Modal */}
+      {showConsumerAuth && (
+        <ConsumerAuthModal
+          lang={lang}
+          onClose={() => setShowConsumerAuth(false)}
+          onAuthenticated={handleAuthenticated}
+        />
+      )}
+
+      {/* Web Monetization Modal: Tip Creator */}
+      {tipModalTrack && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmTip}
+            className="w-full max-w-md rounded-2xl bg-zinc-900 border border-zinc-800 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-white text-lg">Support {tipModalTrack.artistName}</h3>
+              <button type="button" onClick={() => setTipModalTrack(null)} className="text-zinc-400 hover:text-white cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-zinc-400">
+              90% goes directly to the creator via Web Platform payouts (avoiding App Store fees).
+            </p>
+            <div className="grid grid-cols-4 gap-2">
+              {[5, 10, 25, 50].map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  onClick={() => setTipAmount(amt)}
+                  className={`py-2 rounded-xl font-bold text-sm border cursor-pointer ${
+                    tipAmount === amt
+                      ? 'bg-amber-500 text-black border-amber-400'
+                      : 'bg-zinc-950 text-zinc-300 border-zinc-800'
+                  }`}
+                >
+                  ${amt}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              value={buyerName}
+              onChange={(e) => setBuyerName(e.target.value)}
+              placeholder="Your Name (optional)"
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white"
+            />
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold text-sm cursor-pointer"
+            >
+              Send ${tipAmount} Support
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Web Monetization Modal: Commercial Sync License */}
+      {licenseModalTrack && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmLicense}
+            className="w-full max-w-md rounded-2xl bg-zinc-900 border border-zinc-800 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-white text-lg">Commercial Sync License</h3>
+              <button type="button" onClick={() => setLicenseModalTrack(null)} className="text-zinc-400 hover:text-white cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs space-y-1">
+              <div className="font-semibold text-white">{licenseModalTrack.title}</div>
+              <div className="text-zinc-400">Artist: {licenseModalTrack.artistName}</div>
+              <div className="text-emerald-400 pt-1">
+                Includes worldwide royalty-free usage for YouTube, TikTok, Ads, and Indie Games.
+              </div>
+            </div>
+            <input
+              type="text"
+              required
+              value={buyerName}
+              onChange={(e) => setBuyerName(e.target.value)}
+              placeholder="Company / Channel Name *"
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white"
+            />
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-sm cursor-pointer"
+            >
+              Purchase License — ${licenseModalTrack.licensePriceUsd}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Track Comments Modal */}
+      {commentModalTrack && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-zinc-900 border border-zinc-800 p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-white text-base truncate">Comments — {commentModalTrack.title}</h3>
+              <button onClick={() => setCommentModalTrack(null)} className="text-zinc-400 hover:text-white cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="max-h-60 overflow-y-auto space-y-2.5 pr-1">
+              {comments.length === 0 ? (
+                <div className="text-xs text-zinc-500">Be the first to comment on this track!</div>
+              ) : (
+                comments.map((c) => (
+                  <div key={c.id} className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-violet-300">{c.authorName}</span>
+                      <span className="text-[10px] text-zinc-500">@{c.timestampSec}s</span>
+                    </div>
+                    <p className="text-zinc-200 mt-1">{c.body}</p>
+                  </div>
+                ))
+              )}
+            </div>
+            <form onSubmit={handlePostComment} className="flex gap-2">
+              <input
+                type="text"
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                placeholder="Write a comment..."
+                className="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
+              />
+              <button type="submit" className="px-4 py-2 rounded-xl bg-violet-600 text-white font-bold text-xs cursor-pointer">
+                Post
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 48-Hour DMCA / Takedown Report Modal */}
+      {reportModalTrack && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSubmitReport}
+            className="w-full max-w-md rounded-2xl bg-zinc-900 border border-zinc-800 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-white text-base">Report Violation (48h SLA)</h3>
+              <button type="button" onClick={() => setReportModalTrack(null)} className="text-zinc-400 hover:text-white cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-zinc-400">
+              DomTak.ai enforces DMCA &amp; TAKE IT DOWN Act compliance with 48-hour review and removal.
+            </p>
+            <select
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value)}
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
+            >
+              <option>Unauthorized Voice/Likeness (Deepfake)</option>
+              <option>Copyright / Plagiarism Infringement (DMCA)</option>
+              <option>Missing AI Disclosure (EU AI Act)</option>
+              <option>Abusive / Prohibited Content</option>
+            </select>
+            <input
+              type="email"
+              required
+              value={reportEmail}
+              onChange={(e) => setReportEmail(e.target.value)}
+              placeholder="Your Contact Email *"
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
+            />
+            <textarea
+              rows={3}
+              value={reportDetails}
+              onChange={(e) => setReportDetails(e.target.value)}
+              placeholder="Provide details or proof of ownership..."
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white resize-none"
+            />
+            <button type="submit" className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer">
+              Submit Takedown Notice
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Live Free-Tier Audio/Video Ad Overlay (0 Ads for DomTak+ Subscribers!) */}
+      {activeAd && (
+        <div className="fixed inset-0 z-[100] bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-3xl bg-zinc-900 border border-cyan-500/40 overflow-hidden shadow-2xl">
+            <div className="px-5 py-3 bg-zinc-950 border-b border-zinc-800 flex items-center justify-between text-xs">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-500/15 text-cyan-300 font-bold">
+                <Megaphone className="w-3.5 h-3.5" />
+                {lang === 'ar' ? `إعلان برعاية ${activeAd.advertiser}` : `Sponsored by ${activeAd.advertiser}`}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveAd(null);
+                  handleNavChange('pricing');
+                }}
+                className="text-amber-300 hover:text-amber-200 font-semibold cursor-pointer"
+              >
+                {lang === 'ar' ? 'إزالة الإعلانات ($2.99)' : 'Remove Ads ($2.99)'}
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              {activeAd.creativeMediaUrl && activeAd.creativeMediaUrl.endsWith('.mp4') ? (
+                <video
+                  src={activeAd.creativeMediaUrl}
+                  autoPlay
+                  playsInline
+                  onEnded={finishActiveAd}
+                  className="w-full aspect-video rounded-2xl bg-black border border-zinc-800"
+                />
+              ) : (
+                <div className="rounded-2xl bg-gradient-to-br from-cyan-950/70 via-zinc-950 to-violet-950/70 border border-zinc-800 p-6 text-center space-y-3">
+                  <Headphones className="w-12 h-12 text-cyan-400 mx-auto animate-pulse" />
+                  <div className="text-xs text-cyan-300 font-semibold">
+                    {lang === 'ar' ? 'إعلان صوتي (وضع السيارة والموبايل المجاني)' : 'Audio Ad Spot (Free Tier)'}
+                  </div>
+                  {activeAd.creativeMediaUrl && (
+                    <audio src={activeAd.creativeMediaUrl} autoPlay onEnded={finishActiveAd} className="w-full" controls />
+                  )}
+                </div>
+              )}
+
+              <p className="text-sm font-bold text-white text-center">{activeAd.headline}</p>
+
+              <div className="flex items-center justify-between gap-3 pt-2">
+                <a
+                  href={activeAd.clickUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => trackAdClick(activeAd.campaignId)}
+                  className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-cyan-300 text-xs font-semibold"
+                >
+                  {lang === 'ar' ? 'زيارة موقع المعلن ↗' : 'Visit Advertiser ↗'}
+                </a>
+
+                <button
+                  type="button"
+                  disabled={adCountdown > 0}
+                  onClick={finishActiveAd}
+                  className="px-5 py-2 rounded-xl bg-white hover:bg-zinc-200 disabled:bg-zinc-800 disabled:text-zinc-400 text-black font-bold text-xs transition cursor-pointer"
+                >
+                  {adCountdown > 0
+                    ? lang === 'ar'
+                      ? `تخطي بعد ${adCountdown}ث`
+                      : `Skip in ${adCountdown}s`
+                    : lang === 'ar'
+                    ? 'تخطي الإعلان وتشغيل الأغنية →'
+                    : 'Skip Ad & Play Track →'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Persistent Hybrid Audio / Video / Car-Mode Player */}
+      <HybridPlayer
+        lang={lang}
+        isPaidSubscriber={Boolean(
+          currentUser &&
+            (currentUser.subscriptionTier === 'domtak_audio' ||
+              currentUser.subscriptionTier === 'domtak_full' ||
+              currentUser.subscriptionTier === 'domtak_plus')
+        )}
+        track={currentTrack}
+        isPlaying={isPlaying}
+        onTogglePlay={() => setIsPlaying(!isPlaying)}
+        onNext={handleNext}
+        onPrev={handlePrev}
+        onLike={handleLike}
+        onOpenTip={(t) => setTipModalTrack(t)}
+        onOpenLicense={(t) => setLicenseModalTrack(t)}
+        onSelectArtist={openArtistProfile}
+        onTriggerMidRollAd={handleMidRollVideoAd}
+      />
+    </div>
+  );
+}

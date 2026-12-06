@@ -1,0 +1,135 @@
+export interface AuthUser {
+  id: string;
+  role: 'label' | 'artist' | 'listener' | 'admin';
+  email: string;
+  displayName: string;
+  country: string;
+  legalEntityName?: string | null;
+  rosterSize?: string | null;
+  payoutCurrency: string;
+  personaCategory?: string | null;
+  subscriptionTier: 'free' | 'domtak_audio' | 'domtak_full' | 'domtak_plus';
+  artistId?: string | null;
+  verificationStatus: string;
+  createdAt: string;
+}
+
+export interface RoyaltySplit {
+  id?: string;
+  recipientName: string;
+  recipientEmail?: string | null;
+  roleLabel: string;
+  sharePercent: number;
+}
+
+export interface Artist {
+  id: string;
+  ownerUserId?: string | null;
+  name: string;
+  handle: string;
+  accountType: 'ai_persona' | 'human_artist' | 'digital_twin' | 'ai_label';
+  labelId: string | null;
+  bio: string;
+  avatarGradient: string;
+  genre: string;
+  followers: number;
+  monthlyListeners: number;
+  isFollowing?: boolean;
+  verificationStatus: 'unlinked' | 'pending_link' | 'verified_original_ai' | 'verified_digital_twin' | 'verified_human';
+  externalIdentityId: string | null;
+  earnings: {
+    fanPoweredRoyalties: number;
+    tips: number;
+    syncLicenses: number;
+    paidOut?: number;
+    availableToWithdraw?: number;
+  };
+}
+
+export interface Track {
+  id: string;
+  releaseId?: string | null;
+  title: string;
+  artistId: string;
+  artistName: string;
+  genre: string;
+  releaseType?: 'Single' | 'EP' | 'Album';
+  language?: string;
+  explicit?: boolean;
+  isrc?: string;
+  durationSec: number;
+  audioUrl: string;
+  videoUrl: string | null;
+  hlsUrl?: string | null;
+  hasVideo: boolean;
+  coverUrl?: string | null;
+  coverGradient: string;
+  plays: number;
+  likes: number;
+  aiDisclosure: {
+    isAiGenerated: boolean;
+    toolUsed: string;
+    humanContribution: string;
+    commercialRightsConfirmed: boolean;
+    originalityCheckPassed: boolean;
+  };
+  licensePriceUsd: number;
+  royaltySplits?: RoyaltySplit[];
+  createdAt: string;
+}
+
+export interface Playlist {
+  id: string;
+  userId: string;
+  name: string;
+  description: string;
+  isPublic: boolean;
+  tracks: Track[];
+  createdAt: string;
+}
+
+export interface TrackComment {
+  id: string;
+  trackId: string;
+  authorName: string;
+  body: string;
+  timestampSec: number;
+  createdAt: string;
+}
+
+export interface Transaction {
+  id: string;
+  type: 'fan_tip' | 'sync_license' | 'subscription';
+  trackId: string | null;
+  trackTitle: string;
+  artistId: string | null;
+  buyerName: string;
+  amountUsd: number;
+  creatorShareUsd: number;
+  platformFeeUsd: number;
+  licenseCertificateId?: string;
+  createdAt: string;
+}
+
+export interface PayoutRecord {
+  id: string;
+  artistId: string;
+  amountUsd: number;
+  currency: string;
+  method: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface DashboardData {
+  totals: {
+    fanPoweredRoyalties: number;
+    tips: number;
+    syncLicenses: number;
+    availableToWithdraw: number;
+    grandTotal: number;
+  };
+  artists: Artist[];
+  recentTransactions: Transaction[];
+  recentPayouts: PayoutRecord[];
+}

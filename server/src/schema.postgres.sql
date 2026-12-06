@@ -1,0 +1,212 @@
+-- DomTak.ai Production PostgreSQL Schema (GCP Cloud SQL / AlloyDB / Neon Ready)
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  role TEXT NOT NULL CHECK (role IN ('listener', 'artist', 'label', 'admin')),
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  country TEXT NOT NULL DEFAULT 'United States',
+  legal_entity_name TEXT,
+  roster_size TEXT,
+  payout_currency TEXT NOT NULL DEFAULT 'USD',
+  persona_category TEXT,
+  subscription_tier TEXT NOT NULL DEFAULT 'free' CHECK (subscription_tier IN ('free', 'domtak_audio', 'domtak_full', 'domtak_plus')),
+  artist_id TEXT,
+  verification_status TEXT NOT NULL DEFAULT 'pending_link',
+  external_identity_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS artists (
+  id TEXT PRIMARY KEY,
+  owner_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  name TEXT NOT NULL,
+  handle TEXT NOT NULL,
+  account_type TEXT NOT NULL CHECK (account_type IN ('ai_persona', 'human_artist', 'digital_twin', 'ai_label')),
+  label_id TEXT REFERENCES artists(id) ON DELETE SET NULL,
+  bio TEXT NOT NULL DEFAULT '',
+  avatar_gradient TEXT NOT NULL,
+  genre TEXT NOT NULL DEFAULT 'Pop',
+  followers_count INTEGER NOT NULL DEFAULT 0,
+  monthly_listeners INTEGER NOT NULL DEFAULT 0,
+  verification_status TEXT NOT NULL DEFAULT 'pending_link',
+  external_identity_id TEXT,
+  royalty_balance_usd NUMERIC(12, 4) NOT NULL DEFAULT 0,
+  tips_balance_usd NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  licenses_balance_usd NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  paid_out_usd NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS releases (
+  id TEXT PRIMARY KEY,
+  artist_id TEXT NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  release_type TEXT NOT NULL DEFAULT 'Single' CHECK (release_type IN ('Single', 'EP', 'Album')),
+  cover_url TEXT,
+  cover_gradient TEXT NOT NULL,
+  upc_code TEXT,
+  copyright_line TEXT,
+  genre TEXT NOT NULL,
+  language TEXT NOT NULL DEFAULT 'English',
+  release_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS tracks (
+  id TEXT PRIMARY KEY,
+  release_id TEXT REFERENCES releases(id) ON DELETE SET NULL,
+  artist_id TEXT NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+  artist_name TEXT NOT NULL,
+  title TEXT NOT NULL,
+  genre TEXT NOT NULL,
+  release_type TEXT NOT NULL DEFAULT 'Single',
+  language TEXT NOT NULL DEFAULT 'English',
+  explicit BOOLEAN NOT NULL DEFAULT FALSE,
+  isrc TEXT NOT NULL UNIQUE,
+  media_sha256 TEXT UNIQUE,
+  duration_sec INTEGER NOT NULL DEFAULT 30,
+  audio_url TEXT NOT NULL,
+  video_url TEXT,
+  hls_url TEXT,
+  has_video BOOLEAN NOT NULL DEFAULT FALSE,
+  cover_url TEXT,
+  cover_gradient TEXT NOT NULL,
+  plays_count BIGINT NOT NULL DEFAULT 0,
+  likes_count BIGINT NOT NULL DEFAULT 0,
+  is_ai_generated BOOLEAN NOT NULL DEFAULT TRUE,
+  tool_used TEXT NOT NULL DEFAULT 'Original Synthetic Pipeline',
+  human_contribution TEXT NOT NULL DEFAULT 'Curated & Mastered by Creator',
+  commercial_rights_confirmed BOOLEAN NOT NULL DEFAULT TRUE,
+  originality_check_passed BOOLEAN NOT NULL DEFAULT TRUE,
+  ai_moderation_status TEXT NOT NULL DEFAULT 'approved',
+  license_price_usd NUMERIC(10, 2) NOT NULL DEFAULT 29,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS royalty_splits (
+  id TEXT PRIMARY KEY,
+  track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  recipient_name TEXT NOT NULL,
+  recipient_email TEXT,
+  role_label TEXT NOT NULL,
+  share_percent NUMERIC(5, 2) NOT NULL CHECK (share_percent > 0 AND share_percent <= 100),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS playlists (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  is_public BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS playlist_tracks (
+  playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL DEFAULT 0,
+  added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (playlist_id, track_id)
+);
+
+CREATE TABLE IF NOT EXISTS follows (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  artist_id TEXT NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, artist_id)
+);
+
+CREATE TABLE IF NOT EXISTS track_likes (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, track_id)
+);
+
+CREATE TABLE IF NOT EXISTS comments (
+  id TEXT PRIMARY KEY,
+  track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  author_name TEXT NOT NULL,
+  body TEXT NOT NULL,
+  timestamp_sec INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS play_events (
+  id TEXT PRIMARY KEY,
+  track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  mode TEXT NOT NULL DEFAULT 'audio' CHECK (mode IN ('audio', 'video', 'car_mode')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS transactions (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL CHECK (type IN ('fan_tip', 'sync_license', 'subscription')),
+  track_id TEXT,
+  track_title TEXT,
+  artist_id TEXT,
+  buyer_user_id TEXT,
+  buyer_name TEXT NOT NULL,
+  amount_usd NUMERIC(10, 2) NOT NULL,
+  creator_share_usd NUMERIC(10, 2) NOT NULL,
+  platform_fee_usd NUMERIC(10, 2) NOT NULL,
+  license_certificate_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS payouts (
+  id TEXT PRIMARY KEY,
+  artist_id TEXT NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  amount_usd NUMERIC(10, 2) NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  method TEXT NOT NULL DEFAULT 'Stripe Connect',
+  status TEXT NOT NULL DEFAULT 'pending_processing' CHECK (status IN ('pending_processing', 'paid', 'rejected')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS takedown_reports (
+  id TEXT PRIMARY KEY,
+  track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  reporter_email TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  details TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open_48h_sla',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS ad_campaigns (
+  id TEXT PRIMARY KEY,
+  advertiser_name TEXT NOT NULL,
+  campaign_title TEXT NOT NULL,
+  ad_format TEXT NOT NULL CHECK (ad_format IN ('audio_car', 'video_preroll', 'display_banner')),
+  target_genre TEXT NOT NULL DEFAULT 'All',
+  target_country TEXT NOT NULL DEFAULT 'Global',
+  budget_usd NUMERIC(10, 2) NOT NULL DEFAULT 100,
+  cpm_usd NUMERIC(10, 2) NOT NULL DEFAULT 6.5,
+  impressions BIGINT NOT NULL DEFAULT 0,
+  clicks BIGINT NOT NULL DEFAULT 0,
+  click_url TEXT NOT NULL,
+  creative_headline TEXT NOT NULL,
+  creative_media_url TEXT,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS ad_api_keys (
+  id TEXT PRIMARY KEY,
+  partner_name TEXT NOT NULL,
+  api_key TEXT NOT NULL UNIQUE,
+  requests_count BIGINT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist_id);
+CREATE INDEX IF NOT EXISTS idx_tracks_sha256 ON tracks(media_sha256);
+CREATE INDEX IF NOT EXISTS idx_play_events_track ON play_events(track_id);
+CREATE INDEX IF NOT EXISTS idx_ads_active ON ad_campaigns(status, ad_format);

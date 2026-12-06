@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="dt-grad" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8B5CF6" />
+      <stop offset="52%" stop-color="#EC4899" />
+      <stop offset="100%" stop-color="#06B6D4" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="18" fill="url(#dt-grad)" />
+  <!-- Minimal "Dom-Tak" rhythm bars forming a subtle D-pulse (Spotify/Deezer inspired) -->
+  <rect x="15" y="16" width="7" height="32" rx="3.5" fill="#FFFFFF" />
+  <rect x="26" y="12" width="7" height="40" rx="3.5" fill="#FFFFFF" fill-opacity="0.96" />
+  <rect x="37" y="19" width="7" height="26" rx="3.5" fill="#FFFFFF" fill-opacity="0.88" />
+  <circle cx="50" cy="32" r="4" fill="#FFFFFF" />
+</svg>

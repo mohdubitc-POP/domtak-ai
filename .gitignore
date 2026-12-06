@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+client/node_modules/
+server/node_modules/
+
+# Build outputs
+client/dist/
+
+# Local SQLite database & uploaded media binaries
+server/data/*.db
+server/data/*.json
+server/uploads/
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+
+# OS & IDE
+.DS_Store
+.vscode/
+*.log
