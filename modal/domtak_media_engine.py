@@ -95,6 +95,17 @@ ltx_image = (
     )
 )
 
+tts_image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("ffmpeg", "git", "libsndfile1")
+    .pip_install(
+        "torch",
+        "torchaudio",
+        "chatterbox-tts",
+        "soundfile",
+    )
+)
+
 # ---------------------------------------------------------------------------
 # 3. PROMPT DIRECTOR
 # ---------------------------------------------------------------------------
@@ -139,9 +150,11 @@ def compile_prompts(
     )
 
     flux_singer_prompt = (
-        f"Medium close-up photograph shot on 50mm f/1.8 lens. {trigger_word}, wearing {outfit}, "
-        f"standing at center frame holding a wireless microphone, charismatic natural expression. "
-        f"Environment: {stage_lock}. Natural skin texture, realistic rim light on hair and shoulders."
+        f"Medium close-up photograph shot on 50mm f/1.8 lens from the audience POV looking toward the stage. "
+        f"{trigger_word}, wearing {outfit}, standing at center stage facing forward toward the crowd while holding "
+        f"a wireless microphone, charismatic natural expression. Background behind the singer: ONLY the illuminated "
+        f"concert stage, {stage_lock}, glowing LED backdrop and blurred backing musicians — NEVER place crowd "
+        f"behind the singer's back. Natural skin texture, realistic rim light on hair and shoulders."
     )
 
     if mode == "band_loop":
@@ -321,6 +334,193 @@ def run_flux_image(
     DOMTAK_OUT_VOL.commit()
 
     return {"jobId": job_id, "model": repo, "outputPath": str(out_path), "width": width, "height": height}
+
+
+@app.function(
+    image=tts_image,
+    gpu="T4",
+    volumes=ENGINE_VOLUMES,
+    scaledown_window=60,
+    timeout=600,
+)
+def run_voice_clone_tts(
+    text: str,
+    ref_audio_path: str,
+    language_id: str = "ar",
+    add_concert_reverb: bool = True,
+    job_id: str = "",
+) -> dict:
+    """
+    Zero-Shot Multilingual Voice Clone (Chatterbox Multilingual TTS) for authorized DomTak AI Artists.
+    Clones the artist's voice from their clean `lead_vocal.wav` so they can speak live to fans in their exact voice!
+    """
+    import torchaudio as ta
+    from chatterbox.mtl_tts import ChatterboxMultilingualTTS
+
+    os.environ["HF_HOME"] = "/domtak_out/tts_cache"
+    job_id = job_id or f"tts-{uuid.uuid4().hex[:8]}"
+
+    model = ChatterboxMultilingualTTS.from_pretrained(device="cuda")
+    wav = model.generate(
+        text,
+        audio_prompt_path=ref_audio_path,
+        language_id=language_id,
+        exaggeration=0.6,
+        cfg_weight=0.5,
+    )
+
+    out_dir = Path("/domtak_out/voice_clones")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    raw_wav = out_dir / f"{job_id}_raw.wav"
+    final_wav = out_dir / f"{job_id}_concert.wav"
+    ta.save(str(raw_wav), wav.cpu(), model.sr)
+
+    output_path = raw_wav
+    if add_concert_reverb:
+        # Subtle live arena microphone reverb + warmth
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", str(raw_wav),
+                "-af", "aecho=0.8:0.88:55|110:0.25|0.12,equalizer=f=3000:t=q:w=1.5:g=2,loudnorm=I=-15:TP=-1.5",
+                "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                str(final_wav),
+            ],
+            check=True,
+        )
+        output_path = final_wav
+
+    DOMTAK_OUT_VOL.commit()
+    return {
+        "jobId": job_id,
+        "status": "completed",
+        "outputPath": str(output_path),
+        "rawPath": str(raw_wav),
+        "language": language_id,
+    }
+
+
+@app.function(
+    image=gpu_image,
+    gpu="A100-40GB",
+    volumes=ENGINE_VOLUMES,
+    scaledown_window=60,
+    timeout=600,
+)
+def run_flux_kontext(
+    prompt: str,
+    image_path: str,
+    width: int = 1280,
+    height: int = 704,
+    steps: int = 24,
+    guidance: float = 2.5,
+    seed: Optional[int] = None,
+    job_id: str = "",
+) -> dict:
+    """
+    Identity-Locked Multi-Angle Generator using cached `FLUX.1-Kontext-dev` (ZERO downloads).
+    Preserves exact face, hair, beard, and outfit from `image_path` while changing camera angle/distance.
+    """
+    import torch
+    from PIL import Image
+    from diffusers import FluxKontextPipeline
+
+    os.environ["HF_HOME"] = "/models/flux/hf"
+    os.environ["HF_HUB_CACHE"] = "/models/flux/hf/hub"
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    job_id = job_id or f"ktx-{uuid.uuid4().hex[:8]}"
+
+    repo = "black-forest-labs/FLUX.1-Kontext-dev"
+    snap_root = Path(f"/models/flux/hf/hub/models--{repo.replace('/', '--')}/snapshots")
+    snaps = sorted([p for p in snap_root.iterdir() if p.is_dir()]) if snap_root.exists() else []
+    model_source = str(snaps[-1]) if snaps else repo
+
+    ref_img = Image.open(image_path).convert("RGB")
+    pipe = FluxKontextPipeline.from_pretrained(
+        model_source,
+        torch_dtype=torch.bfloat16,
+        local_files_only=True,
+    ).to("cuda")
+
+    generator = torch.Generator("cuda").manual_seed(seed) if seed is not None else None
+    image = pipe(
+        image=ref_img,
+        prompt=prompt,
+        width=width,
+        height=height,
+        num_inference_steps=steps,
+        guidance_scale=guidance,
+        generator=generator,
+    ).images[0]
+
+    out_path = Path(f"/domtak_out/images/{job_id}.png")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    image.save(str(out_path))
+    DOMTAK_OUT_VOL.commit()
+
+    return {"jobId": job_id, "model": repo, "outputPath": str(out_path), "width": width, "height": height}
+
+
+@app.function(
+    image=tts_image,
+    gpu="T4",
+    volumes=ENGINE_VOLUMES,
+    scaledown_window=60,
+    timeout=600,
+)
+def run_voice_clone_tts(
+    text: str,
+    ref_audio_path: str,
+    language_id: str = "ar",
+    add_concert_reverb: bool = True,
+    job_id: str = "",
+) -> dict:
+    """
+    Zero-Shot Multilingual Voice Clone (Chatterbox Multilingual TTS) for authorized DomTak AI Artists.
+    Clones the artist's voice from their clean `lead_vocal.wav` so they can speak live to fans in their exact voice!
+    """
+    import torchaudio as ta
+    from chatterbox.mtl_tts import ChatterboxMultilingualTTS
+
+    os.environ["HF_HOME"] = "/domtak_out/tts_cache"
+    job_id = job_id or f"tts-{uuid.uuid4().hex[:8]}"
+
+    model = ChatterboxMultilingualTTS.from_pretrained(device="cuda")
+    wav = model.generate(
+        text,
+        audio_prompt_path=ref_audio_path,
+        language_id=language_id,
+        exaggeration=0.6,
+        cfg_weight=0.5,
+    )
+
+    out_dir = Path("/domtak_out/voice_clones")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    raw_wav = out_dir / f"{job_id}_raw.wav"
+    final_wav = out_dir / f"{job_id}_concert.wav"
+    ta.save(str(raw_wav), wav.cpu(), model.sr)
+
+    output_path = raw_wav
+    if add_concert_reverb:
+        # Subtle live arena microphone reverb + warmth
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", str(raw_wav),
+                "-af", "aecho=0.8:0.88:55|110:0.25|0.12,equalizer=f=3000:t=q:w=1.5:g=2,loudnorm=I=-15:TP=-1.5",
+                "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                str(final_wav),
+            ],
+            check=True,
+        )
+        output_path = final_wav
+
+    DOMTAK_OUT_VOL.commit()
+    return {
+        "jobId": job_id,
+        "status": "completed",
+        "outputPath": str(output_path),
+        "rawPath": str(raw_wav),
+        "language": language_id,
+    }
 
 
 @app.function(
@@ -532,6 +732,37 @@ def fastapi_app():
             int(d.get("steps", 20)),
             d.get("modelVariant", "dev"),
             d.get("seed"),
+            job_id,
+        )
+        return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}
+
+    @web.post("/image/kontext")
+    async def kontext_endpoint(request: Request, authorization: Optional[str] = Header(default=None)):
+        verify_secret(authorization)
+        d = await request.json()
+        job_id = d.get("jobId") or f"ktx-{uuid.uuid4().hex[:8]}"
+        call = run_flux_kontext.spawn(
+            d["prompt"],
+            d["imagePath"],
+            int(d.get("width", 1280)),
+            int(d.get("height", 704)),
+            int(d.get("steps", 24)),
+            float(d.get("guidance", 2.5)),
+            d.get("seed"),
+            job_id,
+        )
+        return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}
+
+    @web.post("/voice/clone")
+    async def voice_clone_endpoint(request: Request, authorization: Optional[str] = Header(default=None)):
+        verify_secret(authorization)
+        d = await request.json()
+        job_id = d.get("jobId") or f"tts-{uuid.uuid4().hex[:8]}"
+        call = run_voice_clone_tts.spawn(
+            d["text"],
+            d["refAudioPath"],
+            d.get("languageId", "ar"),
+            bool(d.get("addConcertReverb", True)),
             job_id,
         )
         return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}

@@ -54,6 +54,8 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
   const enterTimeRef = useRef<number>(Date.now());
   const dwellSentRef = useRef<boolean>(false);
   const swipesCountRef = useRef<number>(0);
+  const wheelLockRef = useRef<number>(0);
+  const touchStartYRef = useRef<number | null>(null);
 
   const loadFeed = async (resetIndex = false) => {
     try {
@@ -171,9 +173,19 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
     }
   };
 
-  const togglePlay = () => {
+  const handleVideoTap = () => {
     const v = videoRef.current;
     if (!v) return;
+    // TikTok / Reels / Shorts web standard: first tap while muted enables sound instead of pausing
+    if (muted) {
+      setMuted(false);
+      v.muted = false;
+      if (v.paused) {
+        v.play().catch(() => {});
+        setPaused(false);
+      }
+      return;
+    }
     if (v.paused) {
       v.play().catch(() => {});
       setPaused(false);
@@ -181,6 +193,29 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
       v.pause();
       setPaused(true);
     }
+  };
+
+  const handleWheel = (e: React.WheelEvent) => {
+    if (Math.abs(e.deltaY) < 25) return;
+    const now = Date.now();
+    if (now - wheelLockRef.current < 450) return;
+    wheelLockRef.current = now;
+    if (e.deltaY > 0) goTo(activeIndex + 1);
+    else goTo(activeIndex - 1);
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartYRef.current === null) return;
+    const endY = e.changedTouches[0]?.clientY ?? touchStartYRef.current;
+    const diff = touchStartYRef.current - endY;
+    touchStartYRef.current = null;
+    if (Math.abs(diff) < 45) return;
+    if (diff > 0) goTo(activeIndex + 1);
+    else goTo(activeIndex - 1);
   };
 
   const handleLike = () => {
@@ -220,8 +255,13 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
         <span>{isAr ? 'تَكّات لك' : 'Taks For You'}</span>
       </div>
 
-      {/* Pure Centered 9:16 Vertical Experience */}
-      <div className="flex items-center justify-center gap-4 w-full">
+      {/* Pure Centered 9:16 Vertical Experience — Scroll Wheel & Touch Swipe Up/Down */}
+      <div
+        className="flex items-center justify-center gap-4 w-full select-none"
+        onWheel={handleWheel}
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+      >
         <div className="relative w-full max-w-[400px] aspect-[9/16] rounded-3xl overflow-hidden bg-black border border-zinc-800 shadow-2xl shadow-violet-950/30">
           <video
             ref={videoRef}
@@ -231,7 +271,7 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
             playsInline
             autoPlay
             muted={muted}
-            onClick={togglePlay}
+            onClick={handleVideoTap}
             onTimeUpdate={handleTimeUpdate}
             onEnded={handleEnded}
             className="w-full h-full object-cover cursor-pointer"
@@ -244,16 +284,23 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
             </span>
             <button
               onClick={() => setMuted((m) => !m)}
-              className="pointer-events-auto p-2.5 rounded-full bg-black/65 backdrop-blur-md text-white hover:bg-black/85 border border-white/10 cursor-pointer"
+              className="pointer-events-auto px-3 py-1.5 rounded-full bg-black/70 backdrop-blur-md text-white hover:bg-black/90 border border-white/15 flex items-center gap-1.5 text-xs font-bold cursor-pointer"
               title={muted ? 'Unmute' : 'Mute'}
             >
-              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              {muted ? (
+                <>
+                  <VolumeX className="w-4 h-4" />
+                  <span>{isAr ? 'اضغط للصوت' : 'Tap for sound'}</span>
+                </>
+              ) : (
+                <Volume2 className="w-4 h-4" />
+              )}
             </button>
           </div>
 
           {paused && (
             <button
-              onClick={togglePlay}
+              onClick={handleVideoTap}
               className="absolute inset-0 flex items-center justify-center bg-black/25 cursor-pointer"
             >
               <div className="w-16 h-16 rounded-full bg-white/90 text-black flex items-center justify-center shadow-xl">
@@ -344,7 +391,7 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
           </button>
 
           <button
-            onClick={togglePlay}
+            onClick={handleVideoTap}
             className="p-3 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 transition cursor-pointer"
           >
             {paused ? <Play className="w-5 h-5" /> : <Pause className="w-5 h-5" />}

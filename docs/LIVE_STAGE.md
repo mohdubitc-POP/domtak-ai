@@ -77,6 +77,8 @@
 - **`evinti-hf-cache`** (`read_only=True`) ← موديل فصل المطرب الرئيسي عن الكورال **`mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt`** + `bs_roformer`.
 - **`postati-demucs-cache`** (`read_only=True`) ← أوزان **`Demucs` (`htdemucs`)** لفصل الموسيقى.
 - ومخرجات وLoRAs دُم تَك تُحفظ في Volume مستقل **`domtak-engine-out`** + **`gs://ubitcbro-domtak-media`**.
+- **قاعدة تزامن الشفايف (LTX 2.5 Pre-Roll & Cut Rule):**
+  - لأن الإطار `0` (`--image frame.png 0 1.0`) صورة ثابتة، يحتاج `A2VidPipelineTwoStage` إلى **Pre-Roll مدته `1.5–2.0` ثانية** قبل بداية الجملة الغنائية (ليتحرر الوجه والفك من الثبات ويدخل في الإيقاع والنفس الطبيعي)، ثم يتم **قص أول `1.5–2.0` ثانية بـ `FFmpeg`** (`-ss`) ودمج الفيديو مع الموسيقى الكاملة — ليكون التزامن مشدود 100% من أول فريم في الكليب النهائي!
 
 ## 6. مراحل التنفيذ (تُنفّذ لاحقاً عند الطلب)
 - **Stage 1:** ربط `Modal` Webhooks (`Flux` + `LTX-2` + `Demucs`) مع سيرفر دُم تَك و`gs://ubitcbro-domtak-media`.
