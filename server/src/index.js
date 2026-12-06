@@ -15,6 +15,7 @@ import { aiModerateSubmission, aiTriageTakedown, computeFileSha256 } from './aiA
 import { createSignedUploadUrl, getStorageStatus } from './storage.js';
 import { bootstrapPostgresSchema, getPostgresStatus } from './postgres.js';
 import { decideAdForListener } from './adEngine.js';
+import { compileDomTakPrompts, dispatchToModalEngine, getMediaEngineStatus } from './mediaEngine.js';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -1492,6 +1493,129 @@ app.get('/api/tracks/:id/up-next', (req, res) => {
     .map(({ tr }) => mapTrackRow(tr));
 
   res.json({ upNext: ranked });
+});
+
+// --- DOMTAK INDEPENDENT MEDIA ENGINE (PROMPT DIRECTOR + MODAL JOBS) ---
+app.get('/api/engine/status', (_req, res) => {
+  res.json(getMediaEngineStatus());
+});
+
+app.post('/api/engine/prompt-preview', (req, res) => {
+  const compiled = compileDomTakPrompts(req.body || {});
+  res.json(compiled);
+});
+
+app.get('/api/engine/jobs', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM media_jobs ORDER BY created_at DESC LIMIT 30').all();
+  res.json({
+    jobs: rows.map((r) => ({
+      id: r.id,
+      creatorId: r.creator_id,
+      jobType: r.job_type,
+      targetType: r.target_type,
+      targetId: r.target_id,
+      promptRaw: r.prompt_raw,
+      compiledFluxPrompt: r.compiled_flux_prompt,
+      compiledLtxPrompt: r.compiled_ltx_prompt,
+      stagePreset: r.stage_preset,
+      outfit: r.outfit,
+      status: r.status,
+      modalCallId: r.modal_call_id,
+      outputUrl: r.output_url,
+      errorMessage: r.error_message,
+      createdAt: r.created_at
+    }))
+  });
+});
+
+app.post('/api/engine/jobs', async (req, res) => {
+  const {
+    creatorId = 'artist-nova',
+    jobType = 'video',
+    targetType = 'general',
+    targetId = null,
+    idea = '',
+    triggerWord = 'the artist',
+    outfit = 'a tailored matte-black jacket with subtle silver accents',
+    stagePreset = 'arena_neon',
+    mode = 'singer_walk',
+    instrumentRole = 'Arabic oud player',
+    audioUrl = null,
+    width = 768,
+    height = 448,
+    numFrames = 121
+  } = req.body || {};
+
+  const allowedTypes = new Set(['image', 'video', 'stems', 'train_lora', 'series_scene', 'live_stage_kit']);
+  if (!allowedTypes.has(jobType)) {
+    return res.status(400).json({ error: 'Invalid jobType' });
+  }
+
+  const compiled = compileDomTakPrompts({ idea, triggerWord, outfit, stagePreset, mode, instrumentRole });
+  const id = `job-${uuidv4().slice(0, 8)}`;
+  const now = new Date().toISOString();
+
+  let dispatchResult = { dispatched: false, status: 'queued_awaiting_modal_deploy', modalCallId: null };
+  try {
+    if (jobType === 'stems' && audioUrl) {
+      dispatchResult = await dispatchToModalEngine('/stems', { audioUrl, jobId: id });
+    } else if (jobType === 'image') {
+      dispatchResult = await dispatchToModalEngine('/image', {
+        prompt: compiled.fluxSingerPrompt,
+        width,
+        height,
+        jobId: id
+      });
+    } else if (jobType === 'video' || jobType === 'series_scene') {
+      dispatchResult = await dispatchToModalEngine('/video', {
+        prompt: compiled.ltxPrompt,
+        width,
+        height,
+        numFrames,
+        jobId: id
+      });
+    }
+  } catch (err) {
+    dispatchResult = {
+      dispatched: false,
+      status: 'failed',
+      modalCallId: null,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+
+  db.prepare(`
+    INSERT INTO media_jobs (
+      id, creator_id, job_type, target_type, target_id, prompt_raw, compiled_flux_prompt, compiled_ltx_prompt,
+      stage_preset, outfit, status, modal_call_id, output_url, result_json, error_message, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+  `).run(
+    id,
+    creatorId,
+    jobType,
+    targetType,
+    targetId,
+    String(idea || '').trim(),
+    compiled.fluxSingerPrompt,
+    compiled.ltxPrompt,
+    stagePreset,
+    outfit,
+    dispatchResult.status,
+    dispatchResult.modalCallId || null,
+    dispatchResult.error || null,
+    now,
+    now
+  );
+
+  res.status(201).json({
+    job: {
+      id,
+      jobType,
+      status: dispatchResult.status,
+      modalCallId: dispatchResult.modalCallId || null,
+      compiledPrompts: compiled
+    }
+  });
 });
 
 app.post('/api/taks/event', (req, res) => {

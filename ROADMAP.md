@@ -37,7 +37,7 @@
 - [ ] تفعيل **Signed Upload URLs** للرفع المباشر إلى `gs://ubitcbro-domtak-media` + **GCP Transcoder API**.
 - [ ] بناء **محرك سياسة الإعلانات بالذكاء الاصطناعي (AI Ad Policy Engine)**.
 - [ ] التسجيل الرسمي كـ **US ISRC Manager** عبر **US ISRC Agency / RIAA (`isrc@riaa.com` / `usisrc.org`)** للشركة الأمريكية، ثم ربط `ISRC_COUNTRY_CODE=US` و `ISRC_REGISTRANT_CODE` في متغيرات السيرفر لتوليد أرقام ISRC رسمية عالمياً (`ISO 3901`) تلقائياً لكل إصدار.
-- [ ] ربط الدومين الرسمي `domtak.ai`.
+- [x] ربط الدومين الرسمي `domtak.ai` و `www.domtak.ai` مباشرة على Cloud Run مع شهادة HTTPS SSL مجانية (صفر كلفة إضافية).
 
 ---
 

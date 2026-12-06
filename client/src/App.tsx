@@ -107,7 +107,7 @@ export default function App() {
   const [lang, setLang] = useState<Lang>('ar');
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('domtak_theme');
-    return saved === 'light' ? 'light' : 'dark';
+    return saved === 'dark' ? 'dark' : 'light';
   });
   const [portal, setPortal] = useState<PortalMode>('consumer');
   const [authChecked, setAuthChecked] = useState(false);
@@ -224,6 +224,11 @@ export default function App() {
   const handleNavChange = (nextTab: ConsumerTab) => {
     setSelectedArtistId(null);
     setVideoPageOpen(false);
+    // Stop and dismiss bottom audio mini-player when entering video-first surfaces (Taks, Series, Videos, AI Originals)
+    if (nextTab === 'taks' || nextTab === 'series' || nextTab === 'videos' || nextTab === 'originals') {
+      setIsPlaying(false);
+      setCurrentTrack(null);
+    }
     setTab(nextTab);
   };
 
@@ -938,6 +943,8 @@ export default function App() {
                 }
               }}
               onOpenLinkedSeries={(sid) => {
+                setIsPlaying(false);
+                setCurrentTrack(null);
                 setSelectedSeriesId(sid);
                 setTab('series');
               }}
@@ -1796,7 +1803,11 @@ export default function App() {
         track={currentTrack}
         playMode={playMode}
         videoPageOpen={videoPageOpen}
-        onCloseVideoPage={() => setVideoPageOpen(false)}
+        onCloseVideoPage={() => {
+          setVideoPageOpen(false);
+          setIsPlaying(false);
+          setCurrentTrack(null);
+        }}
         allTracks={allTracks}
         isPlaying={isPlaying}
         onTogglePlay={() => setIsPlaying(!isPlaying)}

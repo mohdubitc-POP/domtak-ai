@@ -45,8 +45,16 @@ html.light .hover\:bg-zinc-900:hover {
 html.light .border-zinc-800,
 html.light .border-zinc-800\/80,
 html.light .border-zinc-800\/60,
-html.light .border-zinc-700 {
-  border-color: #e2e8f0 !important;
+html.light .border-zinc-700,
+html.light .border-white\/10,
+html.light .border-white\/15,
+html.light .border-white\/20 {
+  border-color: #cbd5e1 !important;
+}
+
+html.light .bg-zinc-700 {
+  background-color: #e2e8f0 !important;
+  color: #0f172a !important;
 }
 
 html.light .text-zinc-100,
@@ -55,17 +63,115 @@ html.light .text-zinc-200 {
 }
 
 html.light .text-zinc-300 {
-  color: #334155 !important;
+  color: #1e293b !important;
 }
 
 html.light .text-zinc-400,
 html.light .text-zinc-500 {
-  color: #64748b !important;
+  color: #475569 !important;
+}
+
+/* High-contrast WCAG AA/AAA accent text colors in Light Mode (fixes pale Tip, License, Badges, Links) */
+html.light .text-amber-200,
+html.light .text-amber-300,
+html.light .text-amber-400 {
+  color: #b45309 !important;
+}
+
+html.light .text-emerald-200,
+html.light .text-emerald-300,
+html.light .text-emerald-400 {
+  color: #047857 !important;
+}
+
+html.light .text-violet-200,
+html.light .text-violet-300,
+html.light .text-violet-400 {
+  color: #6d28d9 !important;
+}
+
+html.light .text-cyan-200,
+html.light .text-cyan-300,
+html.light .text-cyan-400 {
+  color: #0e7490 !important;
+}
+
+html.light .text-rose-200,
+html.light .text-rose-300,
+html.light .text-rose-400 {
+  color: #be123c !important;
+}
+
+html.light .text-fuchsia-300,
+html.light .text-fuchsia-400 {
+  color: #a21caf !important;
+}
+
+/* Crisp tinted button/badge surfaces in Light Mode (Tip, License, Status Pills) */
+html.light .bg-amber-500\/10,
+html.light .bg-amber-500\/15,
+html.light .bg-amber-500\/20 {
+  background-color: #fef3c7 !important;
+  border: 1px solid #f59e0b !important;
+}
+
+html.light .hover\:bg-amber-500\/25:hover {
+  background-color: #fde68a !important;
+}
+
+html.light .bg-emerald-500\/10,
+html.light .bg-emerald-500\/15,
+html.light .bg-emerald-500\/20 {
+  background-color: #d1fae5 !important;
+  border: 1px solid #10b981 !important;
+}
+
+html.light .hover\:bg-emerald-500\/25:hover {
+  background-color: #a7f3d0 !important;
+}
+
+html.light .bg-violet-500\/10,
+html.light .bg-violet-500\/15,
+html.light .bg-violet-500\/20,
+html.light .bg-violet-600\/20 {
+  background-color: #ede9fe !important;
+  border-color: #c4b5fd !important;
+}
+
+html.light .bg-cyan-500\/10,
+html.light .bg-cyan-500\/15,
+html.light .bg-cyan-500\/20 {
+  background-color: #cffafe !important;
+  border-color: #67e8f9 !important;
+}
+
+html.light .bg-rose-500\/10,
+html.light .bg-rose-500\/15,
+html.light .bg-rose-500\/20 {
+  background-color: #ffe4e6 !important;
+  border-color: #fda4af !important;
 }
 
 /* Keep text white ONLY inside dark media overlays, gradient buttons, and dark pills */
 html.light .text-white {
   color: #0f172a;
+}
+
+html.light .bg-black\/45,
+html.light .bg-black\/55,
+html.light .bg-black\/60,
+html.light .bg-black\/65,
+html.light .bg-black\/70 {
+  background-color: rgba(15, 23, 42, 0.86) !important;
+  color: #ffffff !important;
+}
+
+html.light .bg-black\/45 *,
+html.light .bg-black\/55 *,
+html.light .bg-black\/60 *,
+html.light .bg-black\/65 *,
+html.light .bg-black\/70 * {
+  color: #ffffff !important;
 }
 
 html.light .bg-violet-600,
@@ -76,10 +182,10 @@ html.light .bg-emerald-600,
 html.light .bg-emerald-600 *,
 html.light .bg-rose-600,
 html.light .bg-rose-600 *,
+html.light .bg-amber-600,
+html.light .bg-amber-600 *,
 html.light .bg-black,
 html.light .bg-black *,
-html.light .bg-black\/65,
-html.light .bg-black\/70,
 html.light .bg-gradient-to-r.from-violet-500,
 html.light .bg-gradient-to-r.from-violet-600,
 html.light .bg-gradient-to-r.from-violet-600 *,
@@ -88,6 +194,32 @@ html.light .bg-gradient-to-t *,
 html.light .hero-dark-surface,
 html.light .hero-dark-surface * {
   color: #ffffff !important;
+}
+
+html.light .bg-white.text-black:hover {
+  background-color: #1e293b !important;
+  color: #ffffff !important;
+}
+
+html.light .bg-violet-500\/10,
+html.light .bg-violet-500\/15,
+html.light .bg-violet-500\/20,
+html.light .bg-violet-600\/20 {
+  background-color: #ede9fe !important;
+  border: 1px solid #a78bfa !important;
+}
+
+html.light .hero-dark-surface .border-white\/10,
+html.light .hero-dark-surface .border-white\/15,
+html.light .hero-dark-surface .border-white\/20 {
+  border-color: rgba(255, 255, 255, 0.18) !important;
+}
+
+html.light .hero-dark-surface .bg-violet-500\/15,
+html.light .hero-dark-surface .bg-violet-500\/20,
+html.light .hero-dark-surface .bg-cyan-500\/15 {
+  background-color: rgba(139, 92, 246, 0.25) !important;
+  border-color: rgba(196, 181, 253, 0.35) !important;
 }
 
 html.light .bg-white.text-black {

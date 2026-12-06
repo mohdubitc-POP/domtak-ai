@@ -313,3 +313,26 @@ CREATE TABLE IF NOT EXISTS watch_progress (
 CREATE INDEX IF NOT EXISTS idx_taks_category ON short_videos(category);
 CREATE INDEX IF NOT EXISTS idx_behavior_user ON user_behavior_events(user_key, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_series_episodes ON series_episodes(series_id, season_number, episode_number);
+
+-- 23. DomTak Media Engine Production Jobs (Series, Films, Taks, Live Stage -> Modal)
+CREATE TABLE IF NOT EXISTS media_jobs (
+  id TEXT PRIMARY KEY,
+  creator_id TEXT NOT NULL,
+  job_type TEXT NOT NULL CHECK(job_type IN ('image', 'video', 'stems', 'train_lora', 'series_scene', 'live_stage_kit')),
+  target_type TEXT NOT NULL DEFAULT 'general',
+  target_id TEXT,
+  prompt_raw TEXT NOT NULL DEFAULT '',
+  compiled_flux_prompt TEXT,
+  compiled_ltx_prompt TEXT,
+  stage_preset TEXT NOT NULL DEFAULT 'arena_neon',
+  outfit TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'queued',
+  modal_call_id TEXT,
+  output_url TEXT,
+  result_json TEXT,
+  error_message TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_jobs_creator ON media_jobs(creator_id, created_at DESC);
