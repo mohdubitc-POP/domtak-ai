@@ -256,7 +256,7 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
             dir={ar ? 'rtl' : 'ltr'}
             className={`fixed inset-x-0 bottom-0 z-30 transition-all duration-300 ${
               effectiveMode === 'video' && videoPageOpen
-                ? 'top-16 bg-zinc-950/98 backdrop-blur-xl overflow-y-auto p-4 md:p-6 lg:p-8'
+                ? 'top-[112px] lg:top-16 bg-zinc-950/98 backdrop-blur-xl overflow-y-auto p-4 md:p-6 lg:p-8'
                 : 'pointer-events-none opacity-0 h-0 overflow-hidden'
             }`}
           >
