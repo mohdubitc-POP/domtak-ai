@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   UploadCloud,
   DollarSign,
@@ -15,10 +15,16 @@ import {
   Info,
   Trash2,
   Wallet,
-  PieChart
+  PieChart,
+  BarChart3,
+  Globe2,
+  Headphones,
+  Video,
+  Car,
+  Users
 } from 'lucide-react';
 import type { Artist, DashboardData, RoyaltySplit, Track } from '../types';
-import { createArtist, requestPayout, uploadTrack } from '../api';
+import { createArtist, fetchCreatorAnalytics, requestPayout, uploadTrack } from '../api';
 import type { Lang } from '../i18n';
 
 interface CreatorStudioProps {
@@ -37,6 +43,34 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
   onArtistCreated
 }) => {
   const ar = lang === 'ar';
+  const [studioTab, setStudioTab] = useState<'analytics' | 'wallet' | 'upload' | 'roster'>('analytics');
+  const [analytics, setAnalytics] = useState<{
+    byMode: { audio: number; video: number; car_mode: number };
+    topCountries: { country: string; total: number; videoViews: number; audioPlays: number; sharePercent: number }[];
+    trackStats: {
+      id: string;
+      title: string;
+      artistName: string;
+      isrc: string;
+      plays: number;
+      likes: number;
+      recentVideo: number;
+      recentAudio: number;
+    }[];
+    recentAudience: {
+      id: string;
+      listenerName: string;
+      country: string;
+      mode: 'audio' | 'video' | 'car_mode';
+      trackTitle: string;
+      artistName: string;
+      createdAt: string;
+    }[];
+  } | null>(null);
+
+  useEffect(() => {
+    fetchCreatorAnalytics().then(setAnalytics).catch(() => {});
+  }, [artists.length, dashboard?.totals.grandTotal]);
   // Upload Form State
   const [title, setTitle] = useState('');
   const [artistId, setArtistId] = useState(artists[0]?.id || '');
@@ -267,8 +301,211 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
         </div>
       </div>
 
-      {/* Monetization KPI Cards */}
-      {dashboard && (
+      {/* Studio Navigation Tabs (YouTube Studio / Spotify for Artists Standard) */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-1 border-b border-zinc-800">
+        <button
+          type="button"
+          onClick={() => setStudioTab('analytics')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
+            studioTab === 'analytics'
+              ? 'border-violet-500 text-white bg-zinc-900/70'
+              : 'border-transparent text-zinc-400 hover:text-white'
+          }`}
+        >
+          <BarChart3 className="w-4 h-4 text-violet-400" />
+          {ar ? 'الإحصائيات والجمهور والدول' : 'Analytics & Audience'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setStudioTab('wallet')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
+            studioTab === 'wallet'
+              ? 'border-emerald-500 text-white bg-zinc-900/70'
+              : 'border-transparent text-zinc-400 hover:text-white'
+          }`}
+        >
+          <Wallet className="w-4 h-4 text-emerald-400" />
+          {ar ? 'المحفظة والأرباح والسحب' : 'Wallet & Payouts'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setStudioTab('upload')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
+            studioTab === 'upload'
+              ? 'border-cyan-500 text-white bg-zinc-900/70'
+              : 'border-transparent text-zinc-400 hover:text-white'
+          }`}
+        >
+          <UploadCloud className="w-4 h-4 text-cyan-400" />
+          {ar ? 'رفع إصدار وتوزيع الحصص' : 'Upload & Royalty Splits'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setStudioTab('roster')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
+            studioTab === 'roster'
+              ? 'border-amber-500 text-white bg-zinc-900/70'
+              : 'border-transparent text-zinc-400 hover:text-white'
+          }`}
+        >
+          <Users className="w-4 h-4 text-amber-400" />
+          {ar ? 'الفنانون والروستر والتوثيق' : 'Roster & Identifai'}
+        </button>
+      </div>
+
+      {/* TAB 1: ANALYTICS, WHO LISTENED/WATCHED & TOP COUNTRIES */}
+      {studioTab === 'analytics' && analytics && (
+        <div className="space-y-6">
+          {/* Audio vs Video vs Car Mode KPI Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5">
+              <div className="flex items-center justify-between text-zinc-400 text-xs font-medium">
+                <span>{ar ? 'مشاهدات الفيديو (حضروا)' : 'Video Views (Watched)'}</span>
+                <Video className="w-4 h-4 text-cyan-400" />
+              </div>
+              <div className="text-2xl font-extrabold text-white mt-2">{analytics.byMode.video.toLocaleString()}</div>
+              <div className="text-[11px] text-cyan-400 mt-1">{ar ? 'بث HLS تكيفي' : 'Adaptive HLS Video'}</div>
+            </div>
+
+            <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5">
+              <div className="flex items-center justify-between text-zinc-400 text-xs font-medium">
+                <span>{ar ? 'استماع صوتي (سمعوا)' : 'Audio Streams (Listened)'}</span>
+                <Headphones className="w-4 h-4 text-violet-400" />
+              </div>
+              <div className="text-2xl font-extrabold text-white mt-2">{analytics.byMode.audio.toLocaleString()}</div>
+              <div className="text-[11px] text-violet-400 mt-1">{ar ? 'موبايل ولابتوب' : 'Mobile & Web Audio'}</div>
+            </div>
+
+            <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5">
+              <div className="flex items-center justify-between text-zinc-400 text-xs font-medium">
+                <span>{ar ? 'استماع في السيارة (Car Mode)' : 'Car Mode Streams'}</span>
+                <Car className="w-4 h-4 text-emerald-400" />
+              </div>
+              <div className="text-2xl font-extrabold text-white mt-2">{analytics.byMode.car_mode.toLocaleString()}</div>
+              <div className="text-[11px] text-emerald-400 mt-1">{ar ? 'صوت خفيف تلقائي' : 'Auto Audio-Only'}</div>
+            </div>
+
+            <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5">
+              <div className="flex items-center justify-between text-zinc-400 text-xs font-medium">
+                <span>{ar ? 'الدول النشطة' : 'Active Countries'}</span>
+                <Globe2 className="w-4 h-4 text-amber-400" />
+              </div>
+              <div className="text-2xl font-extrabold text-white mt-2">{analytics.topCountries.length}</div>
+              <div className="text-[11px] text-amber-400 mt-1">{ar ? 'توزيع جغرافي عالمي' : 'Global Reach'}</div>
+            </div>
+          </div>
+
+          {/* Audience by Country + Recent Listeners/Viewers Grid */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Top Countries Geography Card */}
+            <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <Globe2 className="w-5 h-5 text-cyan-400" />
+                  {ar ? 'من أي دولة يسمعك ويحضرك الجمهور؟' : 'Top Countries (Listeners & Viewers)'}
+                </h3>
+              </div>
+              <div className="space-y-3.5">
+                {analytics.topCountries.map((c) => (
+                  <div key={c.country} className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-white">{c.country}</span>
+                      <span className="text-zinc-400">
+                        {c.sharePercent}% ({c.audioPlays} {ar ? 'صوت' : 'audio'} • {c.videoViews} {ar ? 'فيديو' : 'video'})
+                      </span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-zinc-950 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-violet-500 via-fuchsia-500 to-cyan-400"
+                        style={{ width: `${Math.max(8, c.sharePercent)}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Live Recent Listeners & Viewers Feed */}
+            <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-4">
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <Users className="w-5 h-5 text-violet-400" />
+                {ar ? 'مين سمعك ومين حضرك مؤخراً؟' : 'Recent Listeners & Viewers Activity'}
+              </h3>
+              <div className="space-y-2.5 max-h-72 overflow-y-auto pe-1">
+                {analytics.recentAudience.map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="flex items-center justify-between gap-3 p-3 rounded-xl bg-zinc-950 border border-zinc-800/80 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-white truncate">{ev.listenerName}</div>
+                      <div className="text-[11px] text-zinc-400 truncate">
+                        {ev.trackTitle} • <span className="text-cyan-300">{ev.country}</span>
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 ${
+                        ev.mode === 'video'
+                          ? 'bg-cyan-500/15 text-cyan-300'
+                          : ev.mode === 'car_mode'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-violet-500/15 text-violet-300'
+                      }`}
+                    >
+                      {ev.mode === 'video'
+                        ? ar
+                          ? 'حضر فيديو'
+                          : 'Watched Video'
+                        : ev.mode === 'car_mode'
+                        ? ar
+                          ? 'سمع بالسيارة'
+                          : 'Car Mode'
+                        : ar
+                        ? 'سمع صوت'
+                        : 'Listened Audio'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Per-Track Performance Table */}
+          <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6">
+            <h3 className="text-base font-bold text-white mb-4">
+              {ar ? 'أداء كل إصدار (صوت + فيديو)' : 'Per-Release Performance'}
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-start text-xs">
+                <thead className="text-zinc-500 border-b border-zinc-800">
+                  <tr>
+                    <th className="pb-2.5 text-start font-medium">{ar ? 'الإصدار' : 'Release'}</th>
+                    <th className="pb-2.5 text-start font-medium">{ar ? 'الفنان' : 'Artist'}</th>
+                    <th className="pb-2.5 text-start font-medium">ISRC</th>
+                    <th className="pb-2.5 text-start font-medium">{ar ? 'إجمالي التشغيل' : 'Total Plays'}</th>
+                    <th className="pb-2.5 text-start font-medium">{ar ? 'الإعجابات' : 'Likes'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/70">
+                  {analytics.trackStats.map((tr) => (
+                    <tr key={tr.id} className="text-zinc-300">
+                      <td className="py-3 font-bold text-white">{tr.title}</td>
+                      <td className="py-3">{tr.artistName}</td>
+                      <td className="py-3 font-mono text-[11px] text-zinc-400">{tr.isrc}</td>
+                      <td className="py-3 font-semibold text-violet-300">{tr.plays.toLocaleString()}</td>
+                      <td className="py-3 text-rose-300">{tr.likes.toLocaleString()}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: WALLET, EARNINGS & PAYOUTS */}
+      {studioTab === 'wallet' && dashboard && (
+        <div className="space-y-6">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-5">
             <div className="flex items-center justify-between text-zinc-400 text-xs font-medium">
@@ -306,14 +543,123 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
             <div className="text-xs text-zinc-400 mt-1">{ar ? '90% مباشرة لصانع المحتوى' : '90% straight to creator'}</div>
           </div>
         </div>
+
+      {/* Creator Payout Request (Stripe Connect) */}
+      <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2">
+            <Wallet className="w-5 h-5 text-emerald-400" />
+            <h3 className="text-base font-bold text-white">
+              {ar ? 'سحب أرباح الفنانين وشركات الإنتاج' : 'Creator & Label Payouts (Stripe Connect)'}
+            </h3>
+          </div>
+          <span className="text-xs text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-3 py-1 rounded-full font-semibold">
+            {ar ? 'الرصيد المتاح للسحب:' : 'Available Pool:'} ${dashboard.totals.availableToWithdraw.toLocaleString()}
+          </span>
+        </div>
+        <form onSubmit={handlePayoutSubmit} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+          <div>
+            <label className="block text-xs text-zinc-400 mb-1">{ar ? 'حساب الفنان / الليبل' : 'Artist / Label Account'}</label>
+            <select
+              value={payoutArtistId || artists[0]?.id || ''}
+              onChange={(e) => setPayoutArtistId(e.target.value)}
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
+            >
+              {artists.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name} (${(a.earnings.availableToWithdraw ?? 0).toFixed(2)})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-zinc-400 mb-1">{ar ? 'المبلغ ($، الحد الأدنى $10)' : 'Amount ($ USD, min $10)'}</label>
+            <input
+              type="number"
+              min={10}
+              step="0.01"
+              value={payoutAmount}
+              onChange={(e) => setPayoutAmount(e.target.value)}
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-zinc-400 mb-1">{ar ? 'طريقة السحب' : 'Payout Rail'}</label>
+            <select
+              value={payoutMethod}
+              onChange={(e) => setPayoutMethod(e.target.value)}
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
+            >
+              <option>Stripe Connect</option>
+              <option>Payoneer Global</option>
+              <option>Bank Wire (SWIFT)</option>
+            </select>
+          </div>
+          <button
+            type="submit"
+            disabled={requestingPayout}
+            className="py-2 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-xs transition cursor-pointer"
+          >
+            {requestingPayout ? (ar ? 'جاري الإرسال...' : 'Submitting...') : ar ? 'طلب سحب أرباح' : 'Request Payout'}
+          </button>
+        </form>
+        {payoutErr && <div className="text-xs text-rose-400">{payoutErr}</div>}
+        {payoutMsg && <div className="text-xs text-emerald-400">{payoutMsg}</div>}
+      </div>
+
+      {/* Recent Web Transactions Ledger */}
+      {dashboard.recentTransactions.length > 0 && (
+        <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6">
+          <h3 className="text-base font-bold text-white mb-4">
+            {ar ? 'سجل المعاملات والأرباح الأخيرة' : 'Recent Platform Monetization Ledger'}
+          </h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-start text-xs">
+              <thead className="text-zinc-500 border-b border-zinc-800">
+                <tr>
+                  <th className="pb-2.5 text-start font-medium">{ar ? 'النوع' : 'Type'}</th>
+                  <th className="pb-2.5 text-start font-medium">{ar ? 'الإصدار' : 'Track'}</th>
+                  <th className="pb-2.5 text-start font-medium">{ar ? 'الداعم / المشتري' : 'Supporter / Buyer'}</th>
+                  <th className="pb-2.5 text-start font-medium">{ar ? 'المبلغ' : 'Gross'}</th>
+                  <th className="pb-2.5 text-start font-medium text-emerald-400">{ar ? 'حصة الصانع' : 'Creator Share'}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/70">
+                {dashboard.recentTransactions.map((tx) => (
+                  <tr key={tx.id} className="text-zinc-300">
+                    <td className="py-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                          tx.type === 'sync_license'
+                            ? 'bg-cyan-500/15 text-cyan-300'
+                            : 'bg-amber-500/15 text-amber-300'
+                        }`}
+                      >
+                        {tx.type === 'sync_license' ? (ar ? 'ترخيص تجاري' : 'Sync License') : ar ? 'دعم مباشر' : 'Fan Tip'}
+                      </span>
+                    </td>
+                    <td className="py-3 font-medium text-white">{tx.trackTitle}</td>
+                    <td className="py-3 text-zinc-400">{tx.buyerName}</td>
+                    <td className="py-3">${tx.amountUsd.toFixed(2)}</td>
+                    <td className="py-3 font-semibold text-emerald-400">${tx.creatorShareUsd.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+        </div>
       )}
 
-      {/* Upload Form + Create Persona Grid */}
+      {/* TAB 3 & TAB 4: UPLOAD & SPLITS / ROSTER */}
+      {(studioTab === 'upload' || studioTab === 'roster') && (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Upload Media Form */}
+        {studioTab === 'upload' && (
         <form
           onSubmit={handleUpload}
-          className="lg:col-span-2 rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-5"
+          className="lg:col-span-3 rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-5"
         >
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2.5">
@@ -656,11 +1002,13 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
               : 'Publish to Platform'}
           </button>
         </form>
+        )}
 
         {/* Quick Register Persona / Label */}
+        {studioTab === 'roster' && (
         <form
           onSubmit={handleCreateArtist}
-          className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-4 flex flex-col justify-between"
+          className="lg:col-span-3 max-w-2xl rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-4 flex flex-col justify-between"
         >
           <div className="space-y-4">
             <div className="flex items-center gap-2">
@@ -740,114 +1088,8 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
             {creatingArtist ? (ar ? 'جاري الإنشاء...' : 'Creating...') : ar ? 'إنشاء البروفايل' : 'Create Profile'}
           </button>
         </form>
+        )}
       </div>
-
-      {/* Creator Payout Request (Stripe Connect) */}
-      <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-4">
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          <div className="flex items-center gap-2">
-            <Wallet className="w-5 h-5 text-emerald-400" />
-            <h3 className="text-base font-bold text-white">
-              {ar ? 'سحب أرباح الفنانين وشركات الإنتاج' : 'Creator & Label Payouts (Stripe Connect)'}
-            </h3>
-          </div>
-          {dashboard && (
-            <span className="text-xs text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-3 py-1 rounded-full font-semibold">
-              {ar ? 'الرصيد المتاح للسحب:' : 'Available Pool:'} ${dashboard.totals.availableToWithdraw.toLocaleString()}
-            </span>
-          )}
-        </div>
-        <form onSubmit={handlePayoutSubmit} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
-          <div>
-            <label className="block text-xs text-zinc-400 mb-1">Artist / Label Account</label>
-            <select
-              value={payoutArtistId || artists[0]?.id || ''}
-              onChange={(e) => setPayoutArtistId(e.target.value)}
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
-            >
-              {artists.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name} (${(a.earnings.availableToWithdraw ?? 0).toFixed(2)} avail)
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs text-zinc-400 mb-1">Amount ($ USD, min $10)</label>
-            <input
-              type="number"
-              min={10}
-              step="0.01"
-              value={payoutAmount}
-              onChange={(e) => setPayoutAmount(e.target.value)}
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-zinc-400 mb-1">Payout Rail</label>
-            <select
-              value={payoutMethod}
-              onChange={(e) => setPayoutMethod(e.target.value)}
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
-            >
-              <option>Stripe Connect</option>
-              <option>Payoneer Global</option>
-              <option>Bank Wire (SWIFT)</option>
-            </select>
-          </div>
-          <button
-            type="submit"
-            disabled={requestingPayout}
-            className="py-2 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-xs transition cursor-pointer"
-          >
-            {requestingPayout ? (ar ? 'جاري الإرسال...' : 'Submitting...') : ar ? 'طلب سحب أرباح' : 'Request Payout'}
-          </button>
-        </form>
-        {payoutErr && <div className="text-xs text-rose-400">{payoutErr}</div>}
-        {payoutMsg && <div className="text-xs text-emerald-400">{payoutMsg}</div>}
-      </div>
-
-      {/* Recent Web Transactions Ledger */}
-      {dashboard && dashboard.recentTransactions.length > 0 && (
-        <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6">
-          <h3 className="text-base font-bold text-white mb-4">
-            {ar ? 'سجل المعاملات والأرباح الأخيرة' : 'Recent Platform Monetization Ledger'}
-          </h3>
-          <div className="overflow-x-auto">
-            <table className="w-full text-start text-xs">
-              <thead className="text-zinc-500 border-b border-zinc-800">
-                <tr>
-                  <th className="pb-2.5 text-start font-medium">{ar ? 'النوع' : 'Type'}</th>
-                  <th className="pb-2.5 text-start font-medium">{ar ? 'الإصدار' : 'Track'}</th>
-                  <th className="pb-2.5 text-start font-medium">{ar ? 'الداعم / المشتري' : 'Supporter / Buyer'}</th>
-                  <th className="pb-2.5 text-start font-medium">{ar ? 'المبلغ' : 'Gross'}</th>
-                  <th className="pb-2.5 text-start font-medium text-emerald-400">{ar ? 'حصة الصانع' : 'Creator Share'}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-800/70">
-                {dashboard.recentTransactions.map((tx) => (
-                  <tr key={tx.id} className="text-zinc-300">
-                    <td className="py-3">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                          tx.type === 'sync_license'
-                            ? 'bg-cyan-500/15 text-cyan-300'
-                            : 'bg-amber-500/15 text-amber-300'
-                        }`}
-                      >
-                        {tx.type === 'sync_license' ? 'Sync License' : 'Fan Tip'}
-                      </span>
-                    </td>
-                    <td className="py-3 font-medium text-white">{tx.trackTitle}</td>
-                    <td className="py-3 text-zinc-400">{tx.buyerName}</td>
-                    <td className="py-3">${tx.amountUsd.toFixed(2)}</td>
-                    <td className="py-3 font-semibold text-emerald-400">${tx.creatorShareUsd.toFixed(2)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
       )}
     </div>
   );

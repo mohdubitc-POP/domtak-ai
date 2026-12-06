@@ -157,6 +157,12 @@ export async function fetchDashboard(): Promise<DashboardData> {
   return res.json();
 }
 
+export async function fetchCreatorAnalytics(artistId?: string) {
+  const sp = artistId ? `?artistId=${encodeURIComponent(artistId)}` : '';
+  const res = await fetch(`/api/creator/analytics${sp}`, { headers: authHeaders() });
+  return res.json();
+}
+
 export async function recordPlay(trackId: string, mode: 'audio' | 'video' | 'car_mode' = 'audio'): Promise<void> {
   await fetch(`/api/tracks/${trackId}/play`, {
     method: 'POST',

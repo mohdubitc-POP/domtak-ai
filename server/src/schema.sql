@@ -158,11 +158,13 @@ CREATE TABLE IF NOT EXISTS comments (
   FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
 );
 
--- 11. Play Events (Powers Fan-Powered Royalties & Car Mode Analytics)
+-- 11. Play Events (Powers Fan-Powered Royalties, Geo & Car Mode Analytics)
 CREATE TABLE IF NOT EXISTS play_events (
   id TEXT PRIMARY KEY,
   track_id TEXT NOT NULL,
   user_id TEXT,
+  listener_name TEXT NOT NULL DEFAULT 'Listener',
+  country TEXT NOT NULL DEFAULT 'Global',
   mode TEXT NOT NULL DEFAULT 'audio' CHECK(mode IN ('audio', 'video', 'car_mode')),
   created_at TEXT NOT NULL,
   FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE

@@ -26,6 +26,12 @@ try {
 try {
   db.exec('ALTER TABLE tracks ADD COLUMN media_sha256 TEXT');
 } catch {}
+try {
+  db.exec("ALTER TABLE play_events ADD COLUMN listener_name TEXT NOT NULL DEFAULT 'Listener'");
+} catch {}
+try {
+  db.exec("ALTER TABLE play_events ADD COLUMN country TEXT NOT NULL DEFAULT 'Global'");
+} catch {}
 
 function seedIfEmpty() {
   const row = db.prepare('SELECT COUNT(*) AS cnt FROM artists').get();
@@ -247,8 +253,35 @@ function seedAdsIfEmpty() {
   `).run(now);
 }
 
+function seedPlayEventsIfEmpty() {
+  const row = db.prepare('SELECT COUNT(*) AS cnt FROM play_events').get();
+  if (row && row.cnt >= 10) return;
+
+  const samples = [
+    ['pe-s1', 'track-2', 'خالد العتيبي', 'Saudi Arabia', 'video', '2026-12-06T07:10:00Z'],
+    ['pe-s2', 'track-2', 'سارة المنصور', 'Saudi Arabia', 'car_mode', '2026-12-06T07:12:00Z'],
+    ['pe-s3', 'track-1', 'Liam Carter', 'United States', 'audio', '2026-12-06T07:15:00Z'],
+    ['pe-s4', 'track-1', 'Omar Al-Harbi', 'United Arab Emirates', 'video', '2026-12-06T07:18:00Z'],
+    ['pe-s5', 'track-3', 'Hannah Weber', 'Germany', 'audio', '2026-12-06T07:20:00Z'],
+    ['pe-s6', 'track-2', 'طارق الحسن', 'Jordan', 'car_mode', '2026-12-06T07:22:00Z'],
+    ['pe-s7', 'track-1', 'Nora Al-Thani', 'Qatar', 'video', '2026-12-06T07:25:00Z'],
+    ['pe-s8', 'track-3', 'يوسف المصري', 'Egypt', 'audio', '2026-12-06T07:28:00Z'],
+    ['pe-s9', 'track-2', 'فهد الدوسري', 'Saudi Arabia', 'video', '2026-12-06T07:30:00Z'],
+    ['pe-s10', 'track-1', 'Emma Brooks', 'United Kingdom', 'audio', '2026-12-06T07:32:00Z'],
+    ['pe-s11', 'track-3', 'أحمد السالم', 'United Arab Emirates', 'car_mode', '2026-12-06T07:35:00Z'],
+    ['pe-s12', 'track-2', 'David Kim', 'United States', 'video', '2026-12-06T07:38:00Z']
+  ];
+
+  const ins = db.prepare(`
+    INSERT OR IGNORE INTO play_events (id, track_id, user_id, listener_name, country, mode, created_at)
+    VALUES (?, ?, NULL, ?, ?, ?, ?)
+  `);
+  for (const s of samples) ins.run(...s);
+}
+
 seedIfEmpty();
 seedAdsIfEmpty();
+seedPlayEventsIfEmpty();
 
 // Row mappers to clean camelCase JSON for frontend
 export function mapArtistRow(r) {

@@ -646,20 +646,18 @@ app.post('/api/tracks/:id/play', (req, res) => {
 
   const user = getAuthUser(req);
   const mode = ['audio', 'video', 'car_mode'].includes(req.body?.mode) ? req.body.mode : 'audio';
-  const royaltyIncrement = user?.subscription_tier === 'domtak_plus' ? 0.025 : 0.01;
+  const listenerName = user?.display_name || req.body?.listenerName || 'Guest Listener';
+  const country = user?.country || req.body?.country || 'Saudi Arabia';
+  const royaltyIncrement = user?.subscription_tier === 'domtak_plus' || user?.subscription_tier === 'domtak_full' ? 0.025 : 0.01;
 
   db.prepare('UPDATE tracks SET plays_count = plays_count + 1 WHERE id = ?').run(track.id);
   db.prepare('UPDATE artists SET royalty_balance_usd = royalty_balance_usd + ? WHERE id = ?').run(
     royaltyIncrement,
     track.artist_id
   );
-  db.prepare('INSERT INTO play_events (id, track_id, user_id, mode, created_at) VALUES (?, ?, ?, ?, ?)').run(
-    `pe-${uuidv4().slice(0, 8)}`,
-    track.id,
-    user?.id || null,
-    mode,
-    new Date().toISOString()
-  );
+  db.prepare(
+    'INSERT INTO play_events (id, track_id, user_id, listener_name, country, mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).run(`pe-${uuidv4().slice(0, 8)}`, track.id, user?.id || null, listenerName, country, mode, new Date().toISOString());
 
   const updated = db.prepare('SELECT plays_count FROM tracks WHERE id = ?').get(track.id);
   res.json({ plays: updated.plays_count });
@@ -1030,6 +1028,99 @@ app.get('/api/monetization/dashboard', (req, res) => {
       method: p.method,
       status: p.status,
       createdAt: p.created_at
+    }))
+  });
+});
+
+// --- CREATOR STUDIO ANALYTICS (YouTube Studio / Spotify for Artists Standard) ---
+app.get('/api/creator/analytics', (req, res) => {
+  const { artistId } = req.query;
+  const whereArtist = artistId ? 'WHERE t.artist_id = ?' : '';
+  const params = artistId ? [String(artistId)] : [];
+
+  const modeRows = db
+    .prepare(
+      `SELECT pe.mode, COUNT(*) AS cnt
+       FROM play_events pe
+       JOIN tracks t ON t.id = pe.track_id
+       ${whereArtist}
+       GROUP BY pe.mode`
+    )
+    .all(...params);
+
+  const byMode = { audio: 0, video: 0, car_mode: 0 };
+  for (const r of modeRows) {
+    if (r.mode in byMode) byMode[r.mode] = r.cnt;
+  }
+  const totalEvents = byMode.audio + byMode.video + byMode.car_mode || 1;
+
+  const countryRows = db
+    .prepare(
+      `SELECT pe.country,
+              COUNT(*) AS total,
+              SUM(CASE WHEN pe.mode = 'video' THEN 1 ELSE 0 END) AS video_views,
+              SUM(CASE WHEN pe.mode IN ('audio', 'car_mode') THEN 1 ELSE 0 END) AS audio_plays
+       FROM play_events pe
+       JOIN tracks t ON t.id = pe.track_id
+       ${whereArtist}
+       GROUP BY pe.country
+       ORDER BY total DESC`
+    )
+    .all(...params);
+
+  const topCountries = countryRows.map((c) => ({
+    country: c.country,
+    total: c.total,
+    videoViews: c.video_views,
+    audioPlays: c.audio_plays,
+    sharePercent: Math.round((c.total / totalEvents) * 100)
+  }));
+
+  const trackStats = db
+    .prepare(
+      `SELECT t.id, t.title, t.artist_name, t.isrc, t.plays_count, t.likes_count,
+              COALESCE(SUM(CASE WHEN pe.mode = 'video' THEN 1 ELSE 0 END), 0) AS recent_video,
+              COALESCE(SUM(CASE WHEN pe.mode IN ('audio', 'car_mode') THEN 1 ELSE 0 END), 0) AS recent_audio
+       FROM tracks t
+       LEFT JOIN play_events pe ON pe.track_id = t.id
+       ${whereArtist}
+       GROUP BY t.id
+       ORDER BY t.plays_count DESC`
+    )
+    .all(...params);
+
+  const recentAudience = db
+    .prepare(
+      `SELECT pe.id, pe.listener_name, pe.country, pe.mode, pe.created_at, t.title AS track_title, t.artist_name
+       FROM play_events pe
+       JOIN tracks t ON t.id = pe.track_id
+       ${whereArtist}
+       ORDER BY pe.created_at DESC
+       LIMIT 15`
+    )
+    .all(...params);
+
+  res.json({
+    byMode,
+    topCountries,
+    trackStats: trackStats.map((t) => ({
+      id: t.id,
+      title: t.title,
+      artistName: t.artist_name,
+      isrc: t.isrc,
+      plays: t.plays_count,
+      likes: t.likes_count,
+      recentVideo: t.recent_video,
+      recentAudio: t.recent_audio
+    })),
+    recentAudience: recentAudience.map((a) => ({
+      id: a.id,
+      listenerName: a.listener_name,
+      country: a.country,
+      mode: a.mode,
+      trackTitle: a.track_title,
+      artistName: a.artist_name,
+      createdAt: a.created_at
     }))
   });
 });
