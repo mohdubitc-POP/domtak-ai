@@ -495,29 +495,16 @@ export default function App() {
             />
           </div>
 
-          {/* Right/End Actions: Subtle Spotify-style Premium Pill + Portals + Language + Auth */}
+          {/* Right/End Actions: Global Standard (Plus + Language + Sign In) */}
           <div className="flex items-center gap-2 shrink-0">
             {(!currentUser || currentUser.subscriptionTier === 'free') && (
               <button
                 onClick={() => handleNavChange('pricing')}
-                className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white hover:bg-zinc-200 text-black text-xs font-extrabold transition cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white hover:bg-zinc-200 text-black text-xs font-extrabold transition cursor-pointer"
               >
-                <Crown className="w-3.5 h-3.5" /> {lang === 'ar' ? 'دُم تَك+' : 'Explore Plus'}
+                <Crown className="w-3.5 h-3.5" /> {t.navPricing}
               </button>
             )}
-            <button
-              onClick={() => setPortal('pro')}
-              className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-violet-600/15 hover:bg-violet-600/25 border border-violet-500/30 text-violet-300 text-xs font-semibold transition cursor-pointer"
-            >
-              <UploadCloud className="w-3.5 h-3.5" /> {t.portalPro}
-            </button>
-
-            <button
-              onClick={() => setPortal('ads')}
-              className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-cyan-600/15 hover:bg-cyan-600/25 border border-cyan-500/30 text-cyan-300 text-xs font-semibold transition cursor-pointer"
-            >
-              <Megaphone className="w-3.5 h-3.5" /> {t.portalAds}
-            </button>
 
             <button
               onClick={toggleLang}
@@ -551,7 +538,7 @@ export default function App() {
             ) : (
               <button
                 onClick={() => setShowConsumerAuth(true)}
-                className="px-4 py-1.5 rounded-full bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white text-xs font-bold shadow-lg shadow-violet-600/20 transition cursor-pointer"
+                className="px-4 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold transition cursor-pointer"
               >
                 {t.signInSignUp}
               </button>
@@ -559,12 +546,12 @@ export default function App() {
           </div>
         </div>
 
-        {/* Secondary Compact Strip for Mobile / Tablet & Quick Portal Links */}
-        <div className="xl:hidden border-t border-zinc-800/60 bg-zinc-950/95">
+        {/* Clean Responsive Nav Strip for Narrow / Mobile Screens (Exact Same 4 Tabs — Zero Pricing Clutter!) */}
+        <div className="lg:hidden border-t border-zinc-800/60 bg-zinc-950/95">
           <div className="max-w-7xl mx-auto px-4 py-2 flex items-center gap-2 overflow-x-auto text-xs">
             <button
               onClick={() => handleNavChange('discover')}
-              className={`lg:hidden px-3 py-1 rounded-full whitespace-nowrap ${
+              className={`px-3.5 py-1.5 rounded-full whitespace-nowrap transition cursor-pointer ${
                 !selectedArtist && tab === 'discover' ? 'bg-white text-black font-bold' : 'bg-zinc-900 text-zinc-300'
               }`}
             >
@@ -572,7 +559,7 @@ export default function App() {
             </button>
             <button
               onClick={() => handleNavChange('videos')}
-              className={`lg:hidden px-3 py-1 rounded-full whitespace-nowrap ${
+              className={`px-3.5 py-1.5 rounded-full whitespace-nowrap transition cursor-pointer ${
                 !selectedArtist && tab === 'videos' ? 'bg-white text-black font-bold' : 'bg-zinc-900 text-zinc-300'
               }`}
             >
@@ -580,7 +567,7 @@ export default function App() {
             </button>
             <button
               onClick={() => handleNavChange('playlists')}
-              className={`lg:hidden px-3 py-1 rounded-full whitespace-nowrap ${
+              className={`px-3.5 py-1.5 rounded-full whitespace-nowrap transition cursor-pointer ${
                 !selectedArtist && tab === 'playlists' ? 'bg-white text-black font-bold' : 'bg-zinc-900 text-zinc-300'
               }`}
             >
@@ -588,31 +575,11 @@ export default function App() {
             </button>
             <button
               onClick={() => handleNavChange('personas')}
-              className={`lg:hidden px-3 py-1 rounded-full whitespace-nowrap ${
+              className={`px-3.5 py-1.5 rounded-full whitespace-nowrap transition cursor-pointer ${
                 !selectedArtist && tab === 'personas' ? 'bg-white text-black font-bold' : 'bg-zinc-900 text-zinc-300'
               }`}
             >
               {t.navPersonas}
-            </button>
-            <button
-              onClick={() => handleNavChange('pricing')}
-              className={`lg:hidden px-3 py-1 rounded-full whitespace-nowrap ${
-                !selectedArtist && tab === 'pricing' ? 'bg-amber-500 text-black font-bold' : 'bg-zinc-900 text-amber-300'
-              }`}
-            >
-              {t.navPricing}
-            </button>
-            <button
-              onClick={() => setPortal('pro')}
-              className="px-3 py-1 rounded-full whitespace-nowrap bg-violet-600/20 text-violet-300 border border-violet-500/30 font-semibold cursor-pointer"
-            >
-              {t.portalPro}
-            </button>
-            <button
-              onClick={() => setPortal('ads')}
-              className="px-3 py-1 rounded-full whitespace-nowrap bg-cyan-600/20 text-cyan-300 border border-cyan-500/30 font-semibold cursor-pointer"
-            >
-              {t.portalAds}
             </button>
           </div>
         </div>
@@ -1319,6 +1286,36 @@ export default function App() {
               onRequireSignIn={() => setShowConsumerAuth(true)}
             />
           )}
+
+          {/* Global Standard Website Footer (Spotify / YouTube Style Business Portal Links) */}
+          <footer className="mt-16 pt-8 border-t border-zinc-800/80 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 text-xs text-zinc-400">
+            <DomTakLogo size="sm" lang={lang} />
+            <div className="flex flex-wrap items-center gap-5">
+              <button
+                type="button"
+                onClick={() => setPortal('pro')}
+                className="hover:text-white font-semibold transition cursor-pointer flex items-center gap-1.5"
+              >
+                <UploadCloud className="w-3.5 h-3.5 text-violet-400" />
+                {lang === 'ar' ? 'دُم تَك للفنانين والليبلز' : 'DomTak for Artists & Labels'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPortal('ads')}
+                className="hover:text-white font-semibold transition cursor-pointer flex items-center gap-1.5"
+              >
+                <Megaphone className="w-3.5 h-3.5 text-cyan-400" />
+                {lang === 'ar' ? 'دُم تَك للمعلنين (Ads API)' : 'DomTak Advertising API'}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleNavChange('pricing')}
+                className="hover:text-white font-semibold transition cursor-pointer"
+              >
+                {lang === 'ar' ? 'اشتراكات دُم تَك+' : 'DomTak+ Plans'}
+              </button>
+            </div>
+          </footer>
         </div>
       </main>
 
