@@ -254,7 +254,7 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
         return (
           <div
             dir={ar ? 'rtl' : 'ltr'}
-            className={`fixed inset-x-0 bottom-20 z-30 transition-all duration-300 ${
+            className={`fixed inset-x-0 bottom-0 z-30 transition-all duration-300 ${
               effectiveMode === 'video' && videoPageOpen
                 ? 'top-16 bg-zinc-950/98 backdrop-blur-xl overflow-y-auto p-4 md:p-6 lg:p-8'
                 : 'pointer-events-none opacity-0 h-0 overflow-hidden'
@@ -319,9 +319,9 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
                   <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-zinc-800 shadow-2xl">
                     <video
                       ref={videoRef}
+                      controls
                       className="w-full h-full object-contain"
                       playsInline
-                      onClick={onTogglePlay}
                       onTimeUpdate={(e) => {
                         if (effectiveMode === 'video') setCurrentTime(e.currentTarget.currentTime);
                       }}
@@ -536,7 +536,8 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
         </div>
       )}
 
-      {/* Persistent Bottom Hybrid Player Bar */}
+      {/* Persistent Bottom Audio Bar — ONLY shown in Audio Mode (Hidden on YouTube Video Watch Page!) */}
+      {!(effectiveMode === 'video' && videoPageOpen) && (
       <div
         dir={ar ? 'rtl' : 'ltr'}
         className="fixed bottom-0 inset-x-0 z-40 h-20 bg-zinc-950/95 backdrop-blur-xl border-t border-white/10 px-4 flex items-center justify-between gap-4"
@@ -644,6 +645,7 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
           </div>
         </div>
       </div>
+      )}
     </>
   );
 };
