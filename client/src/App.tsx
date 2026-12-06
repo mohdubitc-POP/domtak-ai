@@ -63,6 +63,15 @@ import { VideoCard } from './components/VideoCard';
 type PortalMode = 'consumer' | 'pro' | 'ads';
 type ConsumerTab = 'discover' | 'videos' | 'playlists' | 'personas' | 'pricing';
 
+const CATEGORIES = [
+  { id: 'All', en: 'All', ar: 'الكل' },
+  { id: 'Music Video', en: 'Music Videos', ar: 'فيديو كليب' },
+  { id: 'Official Audio', en: 'Official Audio', ar: 'أغنية رسمية' },
+  { id: 'Virtual Live', en: 'Virtual Live', ar: 'حفلة افتراضية' },
+  { id: 'Beats & Soundtrack', en: 'Beats & Soundtrack', ar: 'بيتس وموسيقى تصويرية' },
+  { id: 'Podcast & Talk', en: 'Podcast & Talk', ar: 'بودكاست' }
+];
+
 const GENRES = [
   { id: 'All', en: 'All', ar: 'الكل' },
   { id: 'Pop', en: 'Pop', ar: 'بوب حديث' },
@@ -88,6 +97,7 @@ export default function App() {
   const [tab, setTab] = useState<ConsumerTab>('discover');
   const [openMenuTrackId, setOpenMenuTrackId] = useState<string | null>(null);
   const [selectedArtistId, setSelectedArtistId] = useState<string | null>(null);
+  const [artistCategoryFilter, setArtistCategoryFilter] = useState<string>('All');
 
   // Strict Separation: Audio (Spotify) vs Video (YouTube Watch Page)
   const [playMode, setPlayMode] = useState<'audio' | 'video'>('audio');
@@ -421,6 +431,10 @@ export default function App() {
               handlePlayTrack(newTrack);
             }}
             onArtistCreated={loadAll}
+            onOpenArtistPage={(aid) => {
+              setPortal('consumer');
+              openArtistProfile(aid);
+            }}
           />
         </div>
       </div>
@@ -708,20 +722,46 @@ export default function App() {
                 </div>
               )}
 
-              {/* All Tracks by this Artist or Label */}
+              {/* All Tracks by this Artist or Label — Filterable by Content Category */}
               <div className="space-y-4">
-                <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                  <Disc3 className="w-5 h-5 text-violet-400" />
-                  All Releases ({selectedArtistTracks.length})
-                </h2>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                    <Disc3 className="w-5 h-5 text-violet-400" />
+                    {lang === 'ar' ? `جميع الإصدارات (${selectedArtistTracks.length})` : `All Releases (${selectedArtistTracks.length})`}
+                  </h2>
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                    {CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setArtistCategoryFilter(cat.id)}
+                        className={`px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+                          artistCategoryFilter === cat.id
+                            ? 'bg-violet-600 text-white'
+                            : 'bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800'
+                        }`}
+                      >
+                        {lang === 'ar' ? cat.ar : cat.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
-                {selectedArtistTracks.length === 0 ? (
+                {selectedArtistTracks.filter(
+                  (tr) => artistCategoryFilter === 'All' || (tr.category || 'Music Video') === artistCategoryFilter
+                ).length === 0 ? (
                   <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-8 text-center text-sm text-zinc-400">
-                    No tracks published yet for {selectedArtist.name}. Upload one from Creator Studio!
+                    {lang === 'ar'
+                      ? `لا توجد إصدارات في هذا التصنيف حالياً لـ ${selectedArtist.name}.`
+                      : `No releases in this category yet for ${selectedArtist.name}.`}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                    {selectedArtistTracks.map((track) => {
+                    {selectedArtistTracks
+                      .filter(
+                        (tr) => artistCategoryFilter === 'All' || (tr.category || 'Music Video') === artistCategoryFilter
+                      )
+                      .map((track) => {
                       const active = currentTrack?.id === track.id;
                       return (
                         <div

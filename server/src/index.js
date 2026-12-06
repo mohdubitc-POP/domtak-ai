@@ -388,18 +388,22 @@ app.use(
 
 // --- TRACKS & RELEASES API ---
 app.get('/api/tracks', (req, res) => {
-  const { q, genre, artistId, videoOnly } = req.query;
+  const { q, genre, category, artistId, videoOnly } = req.query;
   const conditions = [];
   const params = [];
 
   if (q) {
-    conditions.push('(LOWER(title) LIKE ? OR LOWER(artist_name) LIKE ? OR LOWER(genre) LIKE ?)');
+    conditions.push('(LOWER(title) LIKE ? OR LOWER(artist_name) LIKE ? OR LOWER(genre) LIKE ? OR LOWER(category) LIKE ?)');
     const like = `%${String(q).toLowerCase()}%`;
-    params.push(like, like, like);
+    params.push(like, like, like, like);
   }
   if (genre && genre !== 'All') {
     conditions.push('LOWER(genre) = ?');
     params.push(String(genre).toLowerCase());
+  }
+  if (category && category !== 'All') {
+    conditions.push('LOWER(category) = ?');
+    params.push(String(category).toLowerCase());
   }
   if (artistId) {
     conditions.push('artist_id = ?');
@@ -448,6 +452,7 @@ app.post(
         title,
         artistId,
         genre = 'Pop',
+        category = 'Music Video',
         releaseType = 'Single',
         language = 'English',
         explicit = 'false',
@@ -568,14 +573,14 @@ app.post(
         now
       );
 
-      // Create Track record (with SHA-256 fingerprint)
+      // Create Track record (with SHA-256 fingerprint & Category)
       db.prepare(`
         INSERT INTO tracks (
-          id, release_id, artist_id, artist_name, title, genre, release_type, language, explicit, isrc, media_sha256,
+          id, release_id, artist_id, artist_name, title, genre, category, release_type, language, explicit, isrc, media_sha256,
           duration_sec, audio_url, video_url, hls_url, has_video, cover_url, cover_gradient, plays_count, likes_count,
           is_ai_generated, tool_used, human_contribution, commercial_rights_confirmed, originality_check_passed,
           license_price_usd, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 1, ?, ?, ?, 1, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 1, ?, ?, ?, 1, ?, ?)
       `).run(
         trackId,
         releaseId,
@@ -583,6 +588,7 @@ app.post(
         artist.name,
         title.trim(),
         genre,
+        category,
         releaseType,
         language,
         explicit === 'true' ? 1 : 0,

@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS tracks (
   artist_name TEXT NOT NULL,
   title TEXT NOT NULL,
   genre TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'Music Video',
   release_type TEXT NOT NULL DEFAULT 'Single',
   language TEXT NOT NULL DEFAULT 'English',
   explicit BOOLEAN NOT NULL DEFAULT FALSE,

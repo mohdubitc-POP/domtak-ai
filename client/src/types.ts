@@ -53,6 +53,7 @@ export interface Track {
   artistId: string;
   artistName: string;
   genre: string;
+  category?: string;
   releaseType?: 'Single' | 'EP' | 'Album';
   language?: string;
   explicit?: boolean;

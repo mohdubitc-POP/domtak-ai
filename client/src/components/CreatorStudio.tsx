@@ -33,6 +33,7 @@ interface CreatorStudioProps {
   dashboard: DashboardData | null;
   onTrackUploaded: (track: Track) => void;
   onArtistCreated: () => void;
+  onOpenArtistPage?: (artistId: string) => void;
 }
 
 export const CreatorStudio: React.FC<CreatorStudioProps> = ({
@@ -40,7 +41,8 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
   artists,
   dashboard,
   onTrackUploaded,
-  onArtistCreated
+  onArtistCreated,
+  onOpenArtistPage
 }) => {
   const ar = lang === 'ar';
   const [studioTab, setStudioTab] = useState<'analytics' | 'wallet' | 'upload' | 'roster'>('analytics');
@@ -75,6 +77,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
   const [title, setTitle] = useState('');
   const [artistId, setArtistId] = useState(artists[0]?.id || '');
   const [genre, setGenre] = useState('Pop');
+  const [category, setCategory] = useState('Music Video');
   const [releaseType, setReleaseType] = useState<'Single' | 'EP' | 'Album'>('Single');
   const [language, setLanguage] = useState('English');
   const [explicit, setExplicit] = useState(false);
@@ -204,6 +207,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
     fd.append('title', title);
     fd.append('artistId', artistId || artists[0]?.id || '');
     fd.append('genre', genre);
+    fd.append('category', category);
     fd.append('releaseType', releaseType);
     fd.append('language', language);
     fd.append('explicit', String(explicit));
@@ -777,7 +781,24 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1.5">Genre</label>
+              <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                {ar ? 'تصنيف المحتوى (Category) *' : 'Content Category *'}
+              </label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
+              >
+                <option value="Music Video">{ar ? 'فيديو كليب (Music Video)' : 'Music Video'}</option>
+                <option value="Official Audio">{ar ? 'أغنية رسمية (Official Audio)' : 'Official Audio'}</option>
+                <option value="Virtual Live">{ar ? 'حفلة افتراضية (Virtual Live)' : 'Virtual Live Concert'}</option>
+                <option value="Beats & Soundtrack">{ar ? 'بيتس وموسيقى تصويرية' : 'Beats & Soundtrack'}</option>
+                <option value="Podcast & Talk">{ar ? 'بودكاست / حوار' : 'Podcast & Talk'}</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-zinc-400 mb-1.5">{ar ? 'النوع الموسيقي (Genre)' : 'Genre'}</label>
               <select
                 value={genre}
                 onChange={(e) => setGenre(e.target.value)}
@@ -1004,12 +1025,80 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
         </form>
         )}
 
-        {/* Quick Register Persona / Label */}
+        {/* Roster Artists Grid + Add New Persona / Label */}
         {studioTab === 'roster' && (
-        <form
-          onSubmit={handleCreateArtist}
-          className="lg:col-span-3 max-w-2xl rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-4 flex flex-col justify-between"
-        >
+        <div className="lg:col-span-3 grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* Existing Artists / Label Roster Cards */}
+          <div className="lg:col-span-2 rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                <Users className="w-5 h-5 text-amber-400" />
+                {ar ? 'صفحات الفنانين تحت الليبل والمنصة' : 'Artist Pages & Label Roster'}
+              </h2>
+              <span className="text-xs text-zinc-400">
+                {artists.length} {ar ? 'صفحة نشطة' : 'active pages'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {artists.map((a) => (
+                <div
+                  key={a.id}
+                  className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 flex flex-col justify-between gap-4"
+                >
+                  <div className="flex items-start gap-3">
+                    <div
+                      className={`w-12 h-12 rounded-xl bg-gradient-to-br ${a.avatarGradient} shrink-0 flex items-center justify-center`}
+                    >
+                      {a.accountType === 'ai_label' ? (
+                        <Building2 className="w-5 h-5 text-white" />
+                      ) : (
+                        <Sparkles className="w-5 h-5 text-white" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-bold text-sm text-white truncate">{a.name}</div>
+                      <div className="text-[11px] text-zinc-400 truncate">
+                        {a.handle} • {a.accountType === 'ai_label' ? (ar ? 'شركة إنتاج' : 'Record Label') : a.genre}
+                      </div>
+                      <div className="text-[11px] text-emerald-400 mt-1">
+                        {a.followers.toLocaleString()} {ar ? 'متابع' : 'followers'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {a.accountType !== 'ai_label' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setArtistId(a.id);
+                          setStudioTab('upload');
+                        }}
+                        className="flex-1 py-2 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold transition cursor-pointer"
+                      >
+                        {ar ? 'رفع محتوى للفنان' : 'Upload for Artist'}
+                      </button>
+                    )}
+                    {onOpenArtistPage && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenArtistPage(a.id)}
+                        className="flex-1 py-2 px-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-semibold transition cursor-pointer"
+                      >
+                        {ar ? 'فتح صفحة الفنان' : 'Open Public Page'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleCreateArtist}
+            className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-4 flex flex-col justify-between"
+          >
           <div className="space-y-4">
             <div className="flex items-center gap-2">
               <Plus className="w-5 h-5 text-emerald-400" />
@@ -1088,6 +1177,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
             {creatingArtist ? (ar ? 'جاري الإنشاء...' : 'Creating...') : ar ? 'إنشاء البروفايل' : 'Create Profile'}
           </button>
         </form>
+        </div>
         )}
       </div>
       )}

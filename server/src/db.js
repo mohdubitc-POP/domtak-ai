@@ -32,6 +32,9 @@ try {
 try {
   db.exec("ALTER TABLE play_events ADD COLUMN country TEXT NOT NULL DEFAULT 'Global'");
 } catch {}
+try {
+  db.exec("ALTER TABLE tracks ADD COLUMN category TEXT NOT NULL DEFAULT 'Music Video'");
+} catch {}
 
 function seedIfEmpty() {
   const row = db.prepare('SELECT COUNT(*) AS cnt FROM artists').get();
@@ -319,6 +322,7 @@ export function mapTrackRow(r, splits = []) {
     artistId: r.artist_id,
     artistName: r.artist_name,
     genre: r.genre,
+    category: r.category || 'Music Video',
     releaseType: r.release_type,
     language: r.language,
     explicit: Boolean(r.explicit),
