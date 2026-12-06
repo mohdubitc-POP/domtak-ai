@@ -89,6 +89,7 @@ export default function App() {
   const [tab, setTab] = useState<ConsumerTab>('discover');
   const [openMenuTrackId, setOpenMenuTrackId] = useState<string | null>(null);
   const [selectedArtistId, setSelectedArtistId] = useState<string | null>(null);
+  const [collapseVideoSignal, setCollapseVideoSignal] = useState(0);
   const [tracks, setTracks] = useState<Track[]>([]);
   const [allTracks, setAllTracks] = useState<Track[]>([]);
   const [artists, setArtists] = useState<Artist[]>([]);
@@ -165,6 +166,7 @@ export default function App() {
 
   const handleNavChange = (nextTab: ConsumerTab) => {
     setSelectedArtistId(null);
+    setCollapseVideoSignal((n) => n + 1);
     setTab(nextTab);
   };
 
@@ -1669,6 +1671,7 @@ export default function App() {
         onOpenLicense={(t) => setLicenseModalTrack(t)}
         onSelectArtist={openArtistProfile}
         onTriggerMidRollAd={handleMidRollVideoAd}
+        collapseSignal={collapseVideoSignal}
       />
     </div>
   );

@@ -16,7 +16,9 @@ import {
   FileCheck2,
   Maximize2,
   Minimize2,
-  Settings2
+  Settings2,
+  ArrowRight,
+  ArrowLeft
 } from 'lucide-react';
 import type { Track } from '../types';
 import type { Lang } from '../i18n';
@@ -34,6 +36,7 @@ interface HybridPlayerProps {
   onOpenLicense: (track: Track) => void;
   onSelectArtist?: (artistId: string) => void;
   onTriggerMidRollAd?: (track: Track) => void;
+  collapseSignal?: number;
 }
 
 function formatTime(sec: number): string {
@@ -55,7 +58,8 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
   onOpenTip,
   onOpenLicense,
   onSelectArtist,
-  onTriggerMidRollAd
+  onTriggerMidRollAd,
+  collapseSignal = 0
 }) => {
   const ar = lang === 'ar';
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -130,6 +134,22 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
   };
 
   const activeMedia = () => (mode === 'video' && track?.hasVideo ? videoRef.current : audioRef.current);
+
+  // Collapse video overlay whenever user clicks a Main Header nav item or presses Escape
+  useEffect(() => {
+    if (collapseSignal > 0) setExpandedVideo(false);
+  }, [collapseSignal]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setExpandedVideo(false);
+        setCarMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   // If track has no video, force audio mode
   useEffect(() => {
@@ -229,18 +249,27 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
         onEnded={onNext}
       />
 
-      {/* Full Video Drawer (YouTube Music Style) */}
+      {/* Full Video Watch View (Sits cleanly below Main Header so navigation is NEVER blocked!) */}
       {track.hasVideo && (
         <div
-          className={`fixed inset-x-0 bottom-20 z-40 transition-all duration-300 ${
+          dir={ar ? 'rtl' : 'ltr'}
+          className={`fixed inset-x-0 bottom-20 z-30 transition-all duration-300 ${
             mode === 'video' && expandedVideo
-              ? 'top-0 bg-zinc-950/98 backdrop-blur-xl flex flex-col items-center justify-center p-4 md:p-8'
+              ? 'top-16 bg-zinc-950/98 backdrop-blur-xl overflow-y-auto p-4 md:p-8'
               : 'pointer-events-none opacity-0 h-0 overflow-hidden'
           }`}
         >
-          <div className="w-full max-w-5xl flex flex-col gap-4">
-            <div className="flex items-center justify-between">
+          <div className="w-full max-w-5xl mx-auto flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-3 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setExpandedVideo(false)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-bold text-white transition cursor-pointer"
+                >
+                  {ar ? <ArrowRight className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
+                  {ar ? 'العودة للرئيسية' : 'Back to Home'}
+                </button>
                 <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-violet-500/20 text-violet-300 border border-violet-500/30">
                   {track.hlsUrl
                     ? ar
@@ -250,8 +279,17 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
                     ? 'بث فيديو كامل'
                     : 'Full Video Stream'}
                 </span>
-                <h3 className="text-lg font-bold text-white">{track.title}</h3>
-                <span className="text-sm text-zinc-400">— {track.artistName}</span>
+                <h3 className="text-base md:text-lg font-bold text-white">{track.title}</h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpandedVideo(false);
+                    onSelectArtist?.(track.artistId);
+                  }}
+                  className="text-sm text-zinc-400 hover:text-white hover:underline cursor-pointer"
+                >
+                  — {track.artistName}
+                </button>
               </div>
               <div className="flex items-center gap-2">
                 {hlsLevels.length > 0 && (
