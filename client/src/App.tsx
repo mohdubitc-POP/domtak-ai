@@ -48,9 +48,7 @@ import {
   recordPlay,
   reportTrackTakedown,
   sendTip,
-  testServeAdApi,
   toggleFollowArtist,
-  trackAdClick,
   upgradeToDomTakPlan
 } from './api';
 import { HybridPlayer } from './components/HybridPlayer';
@@ -89,7 +87,10 @@ export default function App() {
   const [tab, setTab] = useState<ConsumerTab>('discover');
   const [openMenuTrackId, setOpenMenuTrackId] = useState<string | null>(null);
   const [selectedArtistId, setSelectedArtistId] = useState<string | null>(null);
-  const [collapseVideoSignal, setCollapseVideoSignal] = useState(0);
+
+  // Strict Separation: Audio (Spotify) vs Video (YouTube Watch Page)
+  const [playMode, setPlayMode] = useState<'audio' | 'video'>('audio');
+  const [videoPageOpen, setVideoPageOpen] = useState(false);
   const [tracks, setTracks] = useState<Track[]>([]);
   const [allTracks, setAllTracks] = useState<Track[]>([]);
   const [artists, setArtists] = useState<Artist[]>([]);
@@ -111,26 +112,6 @@ export default function App() {
   // Player state
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
-
-  // Free-Tier Live Ad Insertion State (0 ads for DomTak+ subscribers!)
-  const [playCountSinceAd, setPlayCountSinceAd] = useState(0);
-  const [activeAd, setActiveAd] = useState<{
-    campaignId: string;
-    advertiser: string;
-    format: string;
-    headline: string;
-    creativeMediaUrl: string | null;
-    clickUrl: string;
-    pendingTrack: Track;
-    isMidRoll?: boolean;
-  } | null>(null);
-  const [adCountdown, setAdCountdown] = useState(5);
-
-  useEffect(() => {
-    if (!activeAd || adCountdown <= 0) return;
-    const timer = setTimeout(() => setAdCountdown((c) => c - 1), 1000);
-    return () => clearTimeout(timer);
-  }, [activeAd, adCountdown]);
 
   // Payment Modal State (Web Platform Monetization)
   const [tipModalTrack, setTipModalTrack] = useState<Track | null>(null);
@@ -166,7 +147,7 @@ export default function App() {
 
   const handleNavChange = (nextTab: ConsumerTab) => {
     setSelectedArtistId(null);
-    setCollapseVideoSignal((n) => n + 1);
+    setVideoPageOpen(false);
     setTab(nextTab);
   };
 
@@ -288,88 +269,37 @@ export default function App() {
     showToast(res.message);
   };
 
-  const startTrackImmediately = (track: Track) => {
+  // Audio plays as Audio (Spotify). Video opens dedicated YouTube Watch Page immediately!
+  const handlePlayAudio = (track: Track) => {
+    if (currentTrack?.id === track.id && playMode === 'audio') {
+      setIsPlaying(!isPlaying);
+      return;
+    }
+    setPlayMode('audio');
+    setVideoPageOpen(false);
     setCurrentTrack(track);
     setIsPlaying(true);
-    recordPlay(track.id).then(() => {
+    recordPlay(track.id, 'audio').then(() => {
       setTracks((prev) => prev.map((t) => (t.id === track.id ? { ...t, plays: t.plays + 1 } : t)));
     });
   };
 
-  const handlePlayTrack = async (track: Track) => {
-    if (currentTrack?.id === track.id) {
-      setIsPlaying(!isPlaying);
-      return;
-    }
-
-    const isPaidSubscriber =
-      currentUser &&
-      (currentUser.subscriptionTier === 'domtak_audio' ||
-        currentUser.subscriptionTier === 'domtak_full' ||
-        currentUser.subscriptionTier === 'domtak_plus');
-
-    // Free-tier listeners hear/see a brief skippable Audio/Video Ad every 3rd track (starting on 1st play)
-    if (!isPaidSubscriber && playCountSinceAd % 3 === 0) {
-      setPlayCountSinceAd((c) => c + 1);
-      try {
-        const format = tab === 'videos' ? 'video_preroll' : 'audio_car';
-        const ad = await testServeAdApi({ format, genre: track.genre, country: 'Global' });
-        if (ad && ad.campaignId) {
-          setIsPlaying(false);
-          setAdCountdown(5);
-          setActiveAd({
-            campaignId: ad.campaignId,
-            advertiser: ad.advertiser,
-            format: ad.format,
-            headline: ad.headline,
-            creativeMediaUrl: ad.creativeMediaUrl || null,
-            clickUrl: ad.clickUrl || 'https://domtak.ai',
-            pendingTrack: track
-          });
-          return;
-        }
-      } catch {
-        // Fallback to immediate playback if ad server unavailable
-      }
-    } else {
-      setPlayCountSinceAd((c) => c + 1);
-    }
-
-    startTrackImmediately(track);
-  };
-
-  const finishActiveAd = () => {
-    if (!activeAd) return;
-    const { pendingTrack, isMidRoll } = activeAd;
-    setActiveAd(null);
-    if (isMidRoll) {
-      // Resume video seamlessly from where it paused!
-      setIsPlaying(true);
-    } else {
-      startTrackImmediately(pendingTrack);
-    }
-  };
-
-  const handleMidRollVideoAd = async (track: Track) => {
-    setIsPlaying(false);
-    try {
-      const ad = await testServeAdApi({ format: 'video_preroll', genre: track.genre, country: 'Global' });
-      if (ad?.campaignId) {
-        setAdCountdown(5);
-        setActiveAd({
-          campaignId: ad.campaignId,
-          advertiser: ad.advertiser,
-          format: ad.format,
-          headline: ad.headline,
-          creativeMediaUrl: ad.creativeMediaUrl || '/api/stream/ads/demo-video-ad.mp4',
-          clickUrl: ad.clickUrl || 'https://domtak.ai',
-          pendingTrack: track,
-          isMidRoll: true
-        });
-        return;
-      }
-    } catch {}
+  const handleOpenVideo = (track: Track) => {
+    setPlayMode('video');
+    setVideoPageOpen(true);
+    setCurrentTrack(track);
     setIsPlaying(true);
+    recordPlay(track.id, 'video').then(() => {
+      setTracks((prev) => prev.map((t) => (t.id === track.id ? { ...t, plays: t.plays + 1 } : t)));
+    });
+  };
+
+  const handlePlayTrack = (track: Track) => {
+    if (tab === 'videos' && track.hasVideo) {
+      handleOpenVideo(track);
+    } else {
+      handlePlayAudio(track);
+    }
   };
 
   const handleNext = () => {
@@ -1577,91 +1507,13 @@ export default function App() {
         </div>
       )}
 
-      {/* Live Free-Tier Audio/Video Ad Overlay (0 Ads for DomTak+ Subscribers!) */}
-      {activeAd && (
-        <div className="fixed inset-0 z-[100] bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-3xl bg-zinc-900 border border-cyan-500/40 overflow-hidden shadow-2xl">
-            <div className="px-5 py-3 bg-zinc-950 border-b border-zinc-800 flex items-center justify-between text-xs">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-500/15 text-cyan-300 font-bold">
-                <Megaphone className="w-3.5 h-3.5" />
-                {lang === 'ar' ? `إعلان برعاية ${activeAd.advertiser}` : `Sponsored by ${activeAd.advertiser}`}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveAd(null);
-                  handleNavChange('pricing');
-                }}
-                className="text-amber-300 hover:text-amber-200 font-semibold cursor-pointer"
-              >
-                {lang === 'ar' ? 'إزالة الإعلانات ($2.99)' : 'Remove Ads ($2.99)'}
-              </button>
-            </div>
-
-            <div className="p-6 space-y-4">
-              {activeAd.creativeMediaUrl && activeAd.creativeMediaUrl.endsWith('.mp4') ? (
-                <video
-                  src={activeAd.creativeMediaUrl}
-                  autoPlay
-                  playsInline
-                  onEnded={finishActiveAd}
-                  className="w-full aspect-video rounded-2xl bg-black border border-zinc-800"
-                />
-              ) : (
-                <div className="rounded-2xl bg-gradient-to-br from-cyan-950/70 via-zinc-950 to-violet-950/70 border border-zinc-800 p-6 text-center space-y-3">
-                  <Headphones className="w-12 h-12 text-cyan-400 mx-auto animate-pulse" />
-                  <div className="text-xs text-cyan-300 font-semibold">
-                    {lang === 'ar' ? 'إعلان صوتي (وضع السيارة والموبايل المجاني)' : 'Audio Ad Spot (Free Tier)'}
-                  </div>
-                  {activeAd.creativeMediaUrl && (
-                    <audio src={activeAd.creativeMediaUrl} autoPlay onEnded={finishActiveAd} className="w-full" controls />
-                  )}
-                </div>
-              )}
-
-              <p className="text-sm font-bold text-white text-center">{activeAd.headline}</p>
-
-              <div className="flex items-center justify-between gap-3 pt-2">
-                <a
-                  href={activeAd.clickUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() => trackAdClick(activeAd.campaignId)}
-                  className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-cyan-300 text-xs font-semibold"
-                >
-                  {lang === 'ar' ? 'زيارة موقع المعلن ↗' : 'Visit Advertiser ↗'}
-                </a>
-
-                <button
-                  type="button"
-                  disabled={adCountdown > 0}
-                  onClick={finishActiveAd}
-                  className="px-5 py-2 rounded-xl bg-white hover:bg-zinc-200 disabled:bg-zinc-800 disabled:text-zinc-400 text-black font-bold text-xs transition cursor-pointer"
-                >
-                  {adCountdown > 0
-                    ? lang === 'ar'
-                      ? `تخطي بعد ${adCountdown}ث`
-                      : `Skip in ${adCountdown}s`
-                    : lang === 'ar'
-                    ? 'تخطي الإعلان وتشغيل الأغنية →'
-                    : 'Skip Ad & Play Track →'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Persistent Hybrid Audio / Video / Car-Mode Player */}
+      {/* Persistent Audio Player + Dedicated YouTube Video Watch Page */}
       <HybridPlayer
         lang={lang}
-        isPaidSubscriber={Boolean(
-          currentUser &&
-            (currentUser.subscriptionTier === 'domtak_audio' ||
-              currentUser.subscriptionTier === 'domtak_full' ||
-              currentUser.subscriptionTier === 'domtak_plus')
-        )}
         track={currentTrack}
+        playMode={playMode}
+        videoPageOpen={videoPageOpen}
+        onCloseVideoPage={() => setVideoPageOpen(false)}
         allTracks={allTracks}
         isPlaying={isPlaying}
         onTogglePlay={() => setIsPlaying(!isPlaying)}
@@ -1671,13 +1523,11 @@ export default function App() {
         onOpenTip={(t) => setTipModalTrack(t)}
         onOpenLicense={(t) => setLicenseModalTrack(t)}
         onSelectArtist={openArtistProfile}
-        onSelectTrack={handlePlayTrack}
+        onSelectVideo={handleOpenVideo}
         onSelectHashtag={(genreTag) => {
           setSelectedGenre(genreTag);
           handleNavChange('discover');
         }}
-        onTriggerMidRollAd={handleMidRollVideoAd}
-        collapseSignal={collapseVideoSignal}
       />
     </div>
   );
