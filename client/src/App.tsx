@@ -307,14 +307,16 @@ export default function App() {
     if (!tracks.length || !currentTrack) return;
     const idx = tracks.findIndex((t) => t.id === currentTrack.id);
     const next = tracks[(idx + 1) % tracks.length];
-    handlePlayTrack(next);
+    if (videoPageOpen && next.hasVideo) handleOpenVideo(next);
+    else handlePlayAudio(next);
   };
 
   const handlePrev = () => {
     if (!tracks.length || !currentTrack) return;
     const idx = tracks.findIndex((t) => t.id === currentTrack.id);
     const prev = tracks[(idx - 1 + tracks.length) % tracks.length];
-    handlePlayTrack(prev);
+    if (videoPageOpen && prev.hasVideo) handleOpenVideo(prev);
+    else handlePlayAudio(prev);
   };
 
   const handleLike = async (track: Track) => {

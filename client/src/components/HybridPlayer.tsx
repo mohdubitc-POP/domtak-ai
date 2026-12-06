@@ -18,7 +18,9 @@ import {
   Minimize2,
   Settings2,
   ArrowRight,
-  ArrowLeft
+  ArrowLeft,
+  RotateCcw,
+  RotateCw
 } from 'lucide-react';
 import type { Track } from '../types';
 import type { Lang } from '../i18n';
@@ -141,10 +143,26 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
 
   const activeMedia = () => (effectiveMode === 'video' && track?.hasVideo ? videoRef.current : audioRef.current);
 
+  const handleCloseAndStopVideo = () => {
+    if (videoRef.current && !videoRef.current.paused) {
+      videoRef.current.pause();
+    }
+    if (isPlaying) onTogglePlay();
+    onCloseVideoPage();
+  };
+
+  const skipVideoBy = (deltaSec: number) => {
+    const v = videoRef.current;
+    if (!v) return;
+    const maxDur = v.duration || track?.durationSec || 45;
+    v.currentTime = Math.max(0, Math.min(maxDur, v.currentTime + deltaSec));
+    setCurrentTime(v.currentTime);
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onCloseVideoPage();
+        handleCloseAndStopVideo();
         setCarMode(false);
       }
     };
@@ -261,16 +279,56 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
             }`}
           >
             <div className="w-full max-w-7xl mx-auto space-y-5">
-              {/* Top Watch Controls Row */}
+              {/* Top Watch Controls Row: Close/Stop + Prev / -10s / +10s / Next + Quality */}
               <div className="flex items-center justify-between gap-3 flex-wrap">
-                <button
-                  type="button"
-                  onClick={onCloseVideoPage}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-bold text-white transition cursor-pointer"
-                >
-                  {ar ? <ArrowRight className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
-                  {ar ? 'العودة للرئيسية' : 'Back to Home'}
-                </button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleCloseAndStopVideo}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-xs font-bold text-rose-200 transition cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                    {ar ? 'إغلاق الفيديو' : 'Close Video'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onPrev}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-semibold text-white transition cursor-pointer"
+                    title={ar ? 'الفيديو السابق' : 'Previous Video'}
+                  >
+                    <SkipBack className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{ar ? 'السابق' : 'Prev'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => skipVideoBy(-10)}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-semibold text-zinc-200 transition cursor-pointer"
+                    title={ar ? 'ترجيع 10 ثواني' : 'Back 10s'}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> 10s
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => skipVideoBy(10)}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-semibold text-zinc-200 transition cursor-pointer"
+                    title={ar ? 'تقديم 10 ثواني' : 'Forward 10s'}
+                  >
+                    <RotateCw className="w-3.5 h-3.5" /> 10s
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onNext}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-semibold text-white transition cursor-pointer"
+                    title={ar ? 'الفيديو التالي' : 'Next Video'}
+                  >
+                    <span className="hidden sm:inline">{ar ? 'التالي' : 'Next'}</span>
+                    <SkipForward className="w-3.5 h-3.5" />
+                  </button>
+                </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-violet-500/20 text-violet-300 border border-violet-500/30">
@@ -302,13 +360,6 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
                       </select>
                     </div>
                   )}
-                  <button
-                    onClick={onCloseVideoPage}
-                    className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer"
-                    title={ar ? 'إغلاق' : 'Close'}
-                  >
-                    <Minimize2 className="w-4 h-4" />
-                  </button>
                 </div>
               </div>
 
