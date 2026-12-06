@@ -29,12 +29,14 @@
 
 ---
 
-## Phase 2 — Production PostgreSQL, Cloud Storage & GCP Launch `[ ]`
-- [ ] استبدال محرك التشغيل المحلي بـ **PostgreSQL (`pg` Connection Pool)** على **GCP Cloud SQL**.
-- [ ] تفعيل **Signed Upload URLs** للرفع المباشر من المتصفح إلى **GCS / Cloudflare R2** (تخزين دائم + Edge CDN عالمي).
-- [ ] ربط **GCP Transcoder API** لمعالجة الفيديوهات الكبيرة تلقائياً إلى `1080p / 720p / 480p / Audio-Only HLS`.
-- [ ] ضبط **محرك سياسة الإعلانات (Ad Policy Engine):** تحديد التكرار (Frequency Cap)، قواعد التخطي، والاستهداف الدقيق حسب الدولة والباقة.
-- [ ] النشر الفعلي الأول على **GCP Cloud Run** (الدمام `me-central2` أو الدوحة `me-central1` + أوروبا) وربط الدومين `domtak.ai`.
+## Phase 2 — Production PostgreSQL, Cloud Storage & GCP Launch `[/]`
+- [x] إنشاء مشروع GCP مستقل باسم **`ubitcbro-domtak`** + Storage Bucket **`gs://ubitcbro-domtak-media`** في `us-central1`.
+- [x] إنشاء قاعدة بيانات معزولة **`domtak`** + مستخدم **`domtak_user`** على `ubitcbro-db` (بدون أي تعديل على مواصفات السيرفر أو قواعد البيانات الأخرى).
+- [x] النشر الفعلي الأول على **GCP Cloud Run** (`us-central1`, Scale-to-Zero `--min-instances=0`, `512Mi`, `1 vCPU`): `https://domtak-708797359588.us-central1.run.app`.
+- [ ] نقل مشروع `ubitcbro-domtak` تحت Organization `926560621932` (بصلاحية Org Admin) لربط Cloud SQL Unix Socket مع قاعدة `domtak` في PostgreSQL.
+- [ ] تفعيل **Signed Upload URLs** للرفع المباشر إلى `gs://ubitcbro-domtak-media` + **GCP Transcoder API**.
+- [ ] بناء **محرك سياسة الإعلانات بالذكاء الاصطناعي (AI Ad Policy Engine)**.
+- [ ] ربط الدومين الرسمي `domtak.ai`.
 
 ---
 
@@ -59,6 +61,7 @@
 ---
 
 ## Engineering Log (سجل التحديثات)
+- **2026-12-06 (GCP Cloud Run Live Launch):** إنشاء مشروع `ubitcbro-domtak` + Bucket `ubitcbro-domtak-media` + قاعدة `domtak` المعزولة على `ubitcbro-db`، ونشر خدمة `domtak` على Cloud Run (`us-central1`, Scale-to-Zero `min=0, max=3, 512Mi`) على الرابط المباشر `https://domtak-708797359588.us-central1.run.app`.
 - **2026-12-06 (Content Categories & Label Roster Artist Pages):** إضافة تصنيفات المحتوى القياسية (`Music Video / Official Audio / Virtual Live / Beats & Soundtrack / Podcast`) في قاعدة البيانات (`SQLite` + `PostgreSQL`) ونموذج الرفع وصفحات الفنانين، وإضافة بطاقات إدارة صفحات فناني الليبل مع زرين مباشرين (`رفع محتوى للفنان` و`فتح صفحة الفنان`).
 - **2026-12-06 (Creator Studio — Analytics, Countries & Wallet):** ترقية استوديو الكرييتور إلى ستاندرد YouTube Studio + Spotify for Artists بـ 4 تبويبات: الإحصائيات (صوت vs فيديو vs وضع السيارة + توزيع الدول + سجل أحدث المستمعين والمشاهدين)، المحفظة والسحب، رفع الإصدارات وتوزيع الحصص، والروستر.
 - **2026-12-06 (Global Video vs Audio Card Standard + Auto Background Audio):** تطبيق ستاندرد YouTube لكروت الفيديو (`16:9` + زر Play بالمنتصف + معاينة فيديو صامتة حية عند الـ Hover) وستاندرد Spotify لكروت الصوت (`1:1`)، مع تحويل تلقائي للبث الصوتي فقط عند قفل الشاشة أو الانتقال للخلفية (`visibilitychange`).
