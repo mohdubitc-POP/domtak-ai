@@ -58,6 +58,7 @@ import { DomTakLogo } from './components/DomTakLogo';
 import { ConsumerPricing } from './components/ConsumerPricing';
 import { ConsumerAuthModal } from './components/ConsumerAuthModal';
 import { AdvertisersPortal } from './components/AdvertisersPortal';
+import { VideoCard } from './components/VideoCard';
 
 type PortalMode = 'consumer' | 'pro' | 'ads';
 type ConsumerTab = 'discover' | 'videos' | 'playlists' | 'personas' | 'pricing';
@@ -975,11 +976,37 @@ export default function App() {
                 ))}
               </div>
 
-              {/* Clean Spotify-Style Track Cards Grid */}
+              {/* Videos Tab -> YouTube 16:9 Video Cards with Hover Preview & Centered Play | Home Tab -> Spotify 1:1 Audio Cards */}
               <div>
                 <h2 className="text-lg font-bold text-white mb-4">
                   {tab === 'videos' ? t.videosTitle : t.trendingTitle}
                 </h2>
+
+                {tab === 'videos' ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                    {tracks.map((track) => (
+                      <VideoCard
+                        key={track.id}
+                        track={track}
+                        lang={lang}
+                        isActive={currentTrack?.id === track.id && playMode === 'video'}
+                        isPlaying={isPlaying}
+                        menuOpen={openMenuTrackId === track.id}
+                        artistAvatar={ARTIST_AVATARS[track.artistId]}
+                        onOpenVideo={handleOpenVideo}
+                        onSelectArtist={openArtistProfile}
+                        onToggleMenu={() => setOpenMenuTrackId(openMenuTrackId === track.id ? null : track.id)}
+                        onCloseMenu={() => setOpenMenuTrackId(null)}
+                        onLike={handleLike}
+                        onAddToPlaylist={handleAddToFirstPlaylist}
+                        onOpenComments={openCommentsModal}
+                        onOpenTip={(tr) => setTipModalTrack(tr)}
+                        onOpenLicense={(tr) => setLicenseModalTrack(tr)}
+                        onOpenReport={(tr) => setReportModalTrack(tr)}
+                      />
+                    ))}
+                  </div>
+                ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 md:gap-5">
                   {tracks.map((track) => {
                     const active = currentTrack?.id === track.id;
@@ -1127,6 +1154,7 @@ export default function App() {
                     );
                   })}
                 </div>
+                )}
               </div>
             </div>
           )}

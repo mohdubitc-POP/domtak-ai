@@ -148,9 +148,27 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
         setCarMode(false);
       }
     };
+    // Automatic Audio-Only Handoff when screen locks / app backgrounds (Car / Pocket standard!)
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden' && effectiveMode === 'video' && isPlaying && videoRef.current && audioRef.current) {
+        const tNow = videoRef.current.currentTime;
+        videoRef.current.pause();
+        audioRef.current.currentTime = tNow;
+        audioRef.current.play().catch(() => {});
+      } else if (document.visibilityState === 'visible' && effectiveMode === 'video' && isPlaying && audioRef.current && !audioRef.current.paused && videoRef.current) {
+        const tNow = audioRef.current.currentTime;
+        audioRef.current.pause();
+        videoRef.current.currentTime = tNow;
+        videoRef.current.play().catch(() => {});
+      }
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onCloseVideoPage]);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [onCloseVideoPage, effectiveMode, isPlaying]);
 
   // Register MediaSession API for CarPlay / Android Auto / Lock Screen controls
   useEffect(() => {
