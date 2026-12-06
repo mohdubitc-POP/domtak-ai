@@ -27,6 +27,7 @@ interface HybridPlayerProps {
   lang: Lang;
   isPaidSubscriber?: boolean;
   track: Track | null;
+  allTracks?: Track[];
   isPlaying: boolean;
   onTogglePlay: () => void;
   onNext: () => void;
@@ -35,6 +36,8 @@ interface HybridPlayerProps {
   onOpenTip: (track: Track) => void;
   onOpenLicense: (track: Track) => void;
   onSelectArtist?: (artistId: string) => void;
+  onSelectTrack?: (track: Track) => void;
+  onSelectHashtag?: (tag: string) => void;
   onTriggerMidRollAd?: (track: Track) => void;
   collapseSignal?: number;
 }
@@ -50,6 +53,7 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
   lang,
   isPaidSubscriber = false,
   track,
+  allTracks = [],
   isPlaying,
   onTogglePlay,
   onNext,
@@ -58,6 +62,8 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
   onOpenTip,
   onOpenLicense,
   onSelectArtist,
+  onSelectTrack,
+  onSelectHashtag,
   onTriggerMidRollAd,
   collapseSignal = 0
 }) => {
@@ -249,19 +255,31 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
         onEnded={onNext}
       />
 
-      {/* Full Video Watch View (Sits cleanly below Main Header so navigation is NEVER blocked!) */}
-      {track.hasVideo && (
-        <div
-          dir={ar ? 'rtl' : 'ltr'}
-          className={`fixed inset-x-0 bottom-20 z-30 transition-all duration-300 ${
-            mode === 'video' && expandedVideo
-              ? 'top-16 bg-zinc-950/98 backdrop-blur-xl overflow-y-auto p-4 md:p-8'
-              : 'pointer-events-none opacity-0 h-0 overflow-hidden'
-          }`}
-        >
-          <div className="w-full max-w-5xl mx-auto flex flex-col gap-4">
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="flex items-center gap-3 flex-wrap">
+      {/* Full Video Watch Page (YouTube 2-Column Standard: Main Player + Hashtags + Related Videos Sidebar) */}
+      {track.hasVideo && (() => {
+        const relatedTracks = [...allTracks]
+          .filter((t) => t.id !== track.id)
+          .sort((a, b) => (a.genre === track.genre ? -1 : b.genre === track.genre ? 1 : b.plays - a.plays));
+
+        const hashtags = [
+          `#${track.genre.replace(/\s+/g, '_')}`,
+          ar ? '#موسيقى_AI' : '#AI_Music',
+          ar ? '#دُم_تَك' : '#DomTakAI',
+          track.hasVideo ? (ar ? '#فيديو_كليب' : '#FullHD_Video') : (ar ? '#صوت_السيارة' : '#CarMode')
+        ];
+
+        return (
+          <div
+            dir={ar ? 'rtl' : 'ltr'}
+            className={`fixed inset-x-0 bottom-20 z-30 transition-all duration-300 ${
+              mode === 'video' && expandedVideo
+                ? 'top-16 bg-zinc-950/98 backdrop-blur-xl overflow-y-auto p-4 md:p-6 lg:p-8'
+                : 'pointer-events-none opacity-0 h-0 overflow-hidden'
+            }`}
+          >
+            <div className="w-full max-w-7xl mx-auto space-y-5">
+              {/* Top Watch Controls Row */}
+              <div className="flex items-center justify-between gap-3 flex-wrap">
                 <button
                   type="button"
                   onClick={() => setExpandedVideo(false)}
@@ -270,122 +288,218 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
                   {ar ? <ArrowRight className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
                   {ar ? 'العودة للرئيسية' : 'Back to Home'}
                 </button>
-                <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-violet-500/20 text-violet-300 border border-violet-500/30">
-                  {track.hlsUrl
-                    ? ar
-                      ? `بث تكيفي HLS • ${selectedLevel === -1 ? `تلقائي${activeHeight ? ` (${activeHeight}p)` : ''}` : `${hlsLevels[selectedLevel]?.height || 720}p`}`
-                      : `HLS ABR • ${selectedLevel === -1 ? `Auto${activeHeight ? ` (${activeHeight}p)` : ''}` : `${hlsLevels[selectedLevel]?.height || 720}p`}`
-                    : ar
-                    ? 'بث فيديو كامل'
-                    : 'Full Video Stream'}
-                </span>
-                <h3 className="text-base md:text-lg font-bold text-white">{track.title}</h3>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExpandedVideo(false);
-                    onSelectArtist?.(track.artistId);
-                  }}
-                  className="text-sm text-zinc-400 hover:text-white hover:underline cursor-pointer"
-                >
-                  — {track.artistName}
-                </button>
-              </div>
-              <div className="flex items-center gap-2">
-                {hlsLevels.length > 0 && (
-                  <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs">
-                    <Settings2 className="w-3.5 h-3.5 text-cyan-400" />
-                    <select
-                      value={selectedLevel}
-                      onChange={(e) => handleQualityChange(Number(e.target.value))}
-                      className="bg-transparent text-zinc-100 text-xs focus:outline-none cursor-pointer"
-                      title={ar ? 'جودة البث' : 'Stream Quality'}
-                    >
-                      <option value={-1} className="bg-zinc-900">
-                        {ar ? 'تلقائي (Auto ABR)' : 'Auto (ABR)'}
-                      </option>
-                      {hlsLevels.map((lvl) => (
-                        <option key={lvl.index} value={lvl.index} className="bg-zinc-900">
-                          {lvl.height}p ({Math.round(lvl.bitrate / 1000)} kbps)
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-violet-500/20 text-violet-300 border border-violet-500/30">
+                    {track.hlsUrl
+                      ? ar
+                        ? `بث تكيفي HLS • ${selectedLevel === -1 ? `تلقائي${activeHeight ? ` (${activeHeight}p)` : ''}` : `${hlsLevels[selectedLevel]?.height || 720}p`}`
+                        : `HLS ABR • ${selectedLevel === -1 ? `Auto${activeHeight ? ` (${activeHeight}p)` : ''}` : `${hlsLevels[selectedLevel]?.height || 720}p`}`
+                      : ar
+                      ? 'بث فيديو كامل'
+                      : 'Full Video Stream'}
+                  </span>
+                  {hlsLevels.length > 0 && (
+                    <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs">
+                      <Settings2 className="w-3.5 h-3.5 text-cyan-400" />
+                      <select
+                        value={selectedLevel}
+                        onChange={(e) => handleQualityChange(Number(e.target.value))}
+                        className="bg-transparent text-zinc-100 text-xs focus:outline-none cursor-pointer"
+                        title={ar ? 'جودة البث' : 'Stream Quality'}
+                      >
+                        <option value={-1} className="bg-zinc-900">
+                          {ar ? 'تلقائي (Auto ABR)' : 'Auto (ABR)'}
                         </option>
-                      ))}
-                    </select>
+                        {hlsLevels.map((lvl) => (
+                          <option key={lvl.index} value={lvl.index} className="bg-zinc-900">
+                            {lvl.height}p ({Math.round(lvl.bitrate / 1000)} kbps)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <button
+                    onClick={() => switchMode('audio')}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-100 cursor-pointer"
+                  >
+                    <Headphones className="w-3.5 h-3.5 text-emerald-400" />
+                    {ar ? 'التبديل للصوت فقط' : 'Switch to Audio-Only'}
+                  </button>
+                  <button
+                    onClick={() => setExpandedVideo(false)}
+                    className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer"
+                    title={ar ? 'تصغير الفيديو' : 'Minimize Video'}
+                  >
+                    <Minimize2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* YouTube Standard 2-Column Layout */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                {/* Main Video + Hashtags + Metadata Column */}
+                <div className="lg:col-span-8 space-y-4">
+                  <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-zinc-800 shadow-2xl">
+                    <video
+                      ref={videoRef}
+                      className="w-full h-full object-contain"
+                      playsInline
+                      onClick={onTogglePlay}
+                      onTimeUpdate={(e) => {
+                        if (mode === 'video') {
+                          const tNow = e.currentTarget.currentTime;
+                          setCurrentTime(tNow);
+                          const dur = e.currentTarget.duration || track.durationSec || 24;
+                          const midPoint = Math.min(8, Math.max(4, Math.floor(dur / 3)));
+                          if (
+                            !isPaidSubscriber &&
+                            onTriggerMidRollAd &&
+                            tNow >= midPoint &&
+                            midRollFiredRef.current !== track.id
+                          ) {
+                            midRollFiredRef.current = track.id;
+                            e.currentTarget.pause();
+                            onTriggerMidRollAd(track);
+                          }
+                        }
+                      }}
+                      onLoadedMetadata={(e) => {
+                        if (mode === 'video') setDuration(e.currentTarget.duration || track.durationSec);
+                      }}
+                      onEnded={onNext}
+                    />
                   </div>
-                )}
-                <button
-                  onClick={() => switchMode('audio')}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-100 cursor-pointer"
-                >
-                  <Headphones className="w-3.5 h-3.5 text-emerald-400" />
-                  {ar ? 'التبديل للصوت فقط' : 'Switch to Audio-Only'}
-                </button>
-                <button
-                  onClick={() => setExpandedVideo(false)}
-                  className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer"
-                  title={ar ? 'تصغير الفيديو' : 'Minimize Video'}
-                >
-                  <Minimize2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
 
-            <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-zinc-800 shadow-2xl">
-              <video
-                ref={videoRef}
-                className="w-full h-full object-contain"
-                playsInline
-                onClick={onTogglePlay}
-                onTimeUpdate={(e) => {
-                  if (mode === 'video') {
-                    const tNow = e.currentTarget.currentTime;
-                    setCurrentTime(tNow);
-                    // Trigger Mid-Roll Video Ad at ~8 seconds for Free-tier listeners
-                    const dur = e.currentTarget.duration || track.durationSec || 24;
-                    const midPoint = Math.min(8, Math.max(4, Math.floor(dur / 3)));
-                    if (
-                      !isPaidSubscriber &&
-                      onTriggerMidRollAd &&
-                      tNow >= midPoint &&
-                      midRollFiredRef.current !== track.id
-                    ) {
-                      midRollFiredRef.current = track.id;
-                      e.currentTarget.pause();
-                      onTriggerMidRollAd(track);
-                    }
-                  }
-                }}
-                onLoadedMetadata={(e) => {
-                  if (mode === 'video') setDuration(e.currentTarget.duration || track.durationSec);
-                }}
-                onEnded={onNext}
-              />
-            </div>
+                  {/* Clickable Hashtags Row */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {hashtags.map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => {
+                          setExpandedVideo(false);
+                          onSelectHashtag?.(track.genre);
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/25 text-violet-300 text-xs font-semibold transition cursor-pointer"
+                      >
+                        {tag}
+                      </button>
+                    ))}
+                  </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-400">
-              <div className="flex items-center gap-2">
-                <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300">
-                  {ar ? 'إفصاح ذكاء اصطناعي:' : 'AI Disclosure:'} {track.aiDisclosure.toolUsed}
-                </span>
-                <span>• {track.aiDisclosure.humanContribution}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => onOpenTip(track)}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 cursor-pointer"
-                >
-                  <DollarSign className="w-3.5 h-3.5" /> {ar ? 'دعم الفنان' : 'Support Creator'}
-                </button>
-                <button
-                  onClick={() => onOpenLicense(track)}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 cursor-pointer"
-                >
-                  <FileCheck2 className="w-3.5 h-3.5" /> {ar ? `ترخيص تجاري ($${track.licensePriceUsd})` : `Sync License ($${track.licensePriceUsd})`}
-                </button>
+                  {/* Title & Action Bar */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
+                    <div>
+                      <h1 className="text-xl md:text-2xl font-extrabold text-white">{track.title}</h1>
+                      <div className="flex items-center gap-2 mt-1 text-xs text-zinc-400">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExpandedVideo(false);
+                            onSelectArtist?.(track.artistId);
+                          }}
+                          className="font-bold text-zinc-200 hover:text-white hover:underline cursor-pointer"
+                        >
+                          {track.artistName}
+                        </button>
+                        <span>•</span>
+                        <span>
+                          {track.plays.toLocaleString()} {ar ? 'مشاهدة' : 'views'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        onClick={() => onLike(track)}
+                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-semibold text-zinc-200 cursor-pointer"
+                      >
+                        <Heart className="w-3.5 h-3.5 text-rose-400" /> {track.likes.toLocaleString()}
+                      </button>
+                      <button
+                        onClick={() => onOpenTip(track)}
+                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-semibold cursor-pointer"
+                      >
+                        <DollarSign className="w-3.5 h-3.5" /> {ar ? 'دعم الفنان' : 'Support'}
+                      </button>
+                      <button
+                        onClick={() => onOpenLicense(track)}
+                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-semibold cursor-pointer"
+                      >
+                        <FileCheck2 className="w-3.5 h-3.5" />{' '}
+                        {ar ? `ترخيص ($${track.licensePriceUsd})` : `License ($${track.licensePriceUsd})`}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Description & AI Disclosure Card */}
+                  <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-4 text-xs text-zinc-300 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2 text-zinc-400">
+                      <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-200 font-semibold">
+                        {ar ? 'إفصاح الذكاء الاصطناعي:' : 'AI Disclosure:'} {track.aiDisclosure.toolUsed}
+                      </span>
+                      {track.isrc && (
+                        <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono">
+                          ISRC: {track.isrc}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-zinc-400">
+                      {ar ? 'المساهمة البشرية:' : 'Human Authorship:'} {track.aiDisclosure.humanContribution}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Right/End Sidebar: Up Next & Similar Style Videos */}
+                <div className="lg:col-span-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-bold text-white">
+                      {ar ? 'فيديوهات مقترحة بنفس الستايل' : 'Up Next • Similar Style'}
+                    </h2>
+                    <span className="text-[11px] text-violet-300 font-semibold">#{track.genre}</span>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {relatedTracks.map((rel) => (
+                      <button
+                        key={rel.id}
+                        type="button"
+                        onClick={() => onSelectTrack?.(rel)}
+                        className="w-full text-start flex items-start gap-3 p-2 rounded-2xl bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800/70 hover:border-violet-500/40 transition cursor-pointer group"
+                      >
+                        <div
+                          className={`relative w-32 aspect-video rounded-xl bg-gradient-to-br ${rel.coverGradient} overflow-hidden shrink-0`}
+                        >
+                          {rel.coverUrl && (
+                            <img
+                              src={rel.coverUrl}
+                              alt={rel.title}
+                              className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                            />
+                          )}
+                          <span className="absolute bottom-1 end-1 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-bold text-white">
+                            {formatTime(rel.durationSec)}
+                          </span>
+                        </div>
+                        <div className="min-w-0 flex-1 py-0.5">
+                          <div className="font-bold text-xs text-white line-clamp-2 leading-snug">{rel.title}</div>
+                          <div className="text-[11px] text-zinc-400 mt-1 truncate">{rel.artistName}</div>
+                          <div className="flex items-center gap-1.5 mt-1 text-[10px] text-zinc-500">
+                            <span>{rel.plays.toLocaleString()} {ar ? 'مشاهدة' : 'views'}</span>
+                            <span>•</span>
+                            <span className="text-violet-400">#{rel.genre}</span>
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Dedicated Car Mode Overlay (Driver-Safe Audio-Only UI) */}
       {carMode && (

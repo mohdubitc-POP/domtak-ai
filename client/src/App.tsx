@@ -1662,6 +1662,7 @@ export default function App() {
               currentUser.subscriptionTier === 'domtak_plus')
         )}
         track={currentTrack}
+        allTracks={allTracks}
         isPlaying={isPlaying}
         onTogglePlay={() => setIsPlaying(!isPlaying)}
         onNext={handleNext}
@@ -1670,6 +1671,11 @@ export default function App() {
         onOpenTip={(t) => setTipModalTrack(t)}
         onOpenLicense={(t) => setLicenseModalTrack(t)}
         onSelectArtist={openArtistProfile}
+        onSelectTrack={handlePlayTrack}
+        onSelectHashtag={(genreTag) => {
+          setSelectedGenre(genreTag);
+          handleNavChange('discover');
+        }}
         onTriggerMidRollAd={handleMidRollVideoAd}
         collapseSignal={collapseVideoSignal}
       />
