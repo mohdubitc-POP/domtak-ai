@@ -29,9 +29,11 @@ import {
   Globe2,
   Megaphone,
   Briefcase,
-  MoreHorizontal
+  MoreHorizontal,
+  Sun,
+  Moon
 } from 'lucide-react';
-import type { Artist, AuthUser, DashboardData, Playlist, Track, TrackComment } from './types';
+import type { AiSeries, Artist, AuthUser, DashboardData, Playlist, SeriesEpisode, Track, TrackComment } from './types';
 import { TRANSLATIONS, type Lang } from './i18n';
 import {
   addTrackToPlaylist,
@@ -42,11 +44,13 @@ import {
   fetchDashboard,
   fetchMe,
   fetchPlaylists,
+  fetchSeries,
   fetchTracks,
   likeTrack,
   postComment,
   recordPlay,
   reportTrackTakedown,
+  saveSeriesProgress,
   sendTip,
   toggleFollowArtist,
   upgradeToDomTakPlan
@@ -59,9 +63,21 @@ import { ConsumerPricing } from './components/ConsumerPricing';
 import { ConsumerAuthModal } from './components/ConsumerAuthModal';
 import { AdvertisersPortal } from './components/AdvertisersPortal';
 import { VideoCard } from './components/VideoCard';
+import { TaksFeed } from './components/TaksFeed';
+import { SeriesHub } from './components/SeriesHub';
 
 type PortalMode = 'consumer' | 'pro' | 'ads';
-type ConsumerTab = 'discover' | 'videos' | 'playlists' | 'personas' | 'pricing';
+type ConsumerTab = 'discover' | 'taks' | 'series' | 'originals' | 'videos' | 'playlists' | 'personas' | 'pricing';
+
+const ORIGINALS_CATEGORIES = [
+  { id: 'All', en: 'All AI Shows', ar: 'كل العروض' },
+  { id: 'AI Comedy Sketches', en: 'Comedy Sketches', ar: 'سكيتشات كوميدية' },
+  { id: 'AI Documentary', en: 'AI Documentary', ar: 'وثائقيات AI' },
+  { id: 'AI Short Film', en: 'AI Short Films', ar: 'أفلام قصيرة' },
+  { id: 'Podcast & Talk', en: 'Podcasts & Talk', ar: 'بودكاست وحوارات' },
+  { id: 'AI Kids & Animation', en: 'AI Kids', ar: 'أطفال وقصص' }
+];
+const NON_MUSIC_CAT_SET = new Set(['AI Comedy Sketches', 'AI Documentary', 'AI Short Film', 'Podcast & Talk', 'AI Kids & Animation']);
 
 const CATEGORIES = [
   { id: 'All', en: 'All', ar: 'الكل' },
@@ -89,6 +105,10 @@ const ARTIST_AVATARS: Record<string, string> = {
 
 export default function App() {
   const [lang, setLang] = useState<Lang>('ar');
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    const saved = localStorage.getItem('domtak_theme');
+    return saved === 'light' ? 'light' : 'dark';
+  });
   const [portal, setPortal] = useState<PortalMode>('consumer');
   const [authChecked, setAuthChecked] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
@@ -106,6 +126,9 @@ export default function App() {
   const [allTracks, setAllTracks] = useState<Track[]>([]);
   const [artists, setArtists] = useState<Artist[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [seriesList, setSeriesList] = useState<AiSeries[]>([]);
+  const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
+  const [originalsCategory, setOriginalsCategory] = useState<string>('All');
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [search, setSearch] = useState('');
   const [selectedGenre, setSelectedGenre] = useState('All');
@@ -137,18 +160,60 @@ export default function App() {
   };
 
   const loadAll = async () => {
-    const [t, all, a, p, d] = await Promise.all([
+    const [t, all, a, p, s, d] = await Promise.all([
       fetchTracks({ q: search, genre: selectedGenre, videoOnly: tab === 'videos' }),
       fetchTracks(),
       fetchArtists(),
       fetchPlaylists(),
+      fetchSeries(),
       fetchDashboard()
     ]);
     setTracks(t);
     setAllTracks(all);
     setArtists(a);
     setPlaylists(p);
+    setSeriesList(s);
     setDashboard(d);
+  };
+
+  const handlePlaySeriesEpisode = (series: AiSeries, ep: SeriesEpisode) => {
+    const virtualTrack: Track = {
+      id: ep.id,
+      title: lang === 'ar' ? `${series.titleAr} — ${ep.titleAr}` : `${series.title} — ${ep.title}`,
+      artistId: series.creatorId,
+      artistName: series.creatorName,
+      genre: lang === 'ar' ? series.genreAr : series.genre,
+      category: 'AI Series',
+      durationSec: ep.durationSec,
+      audioUrl: '/api/stream/audio/neon-horizon.mp3',
+      videoUrl: ep.videoUrl,
+      hlsUrl: ep.hlsUrl || null,
+      hasVideo: true,
+      coverUrl: ep.thumbnailUrl || series.posterUrl || '/images/hero-stage.jpg',
+      coverGradient: series.coverGradient,
+      plays: ep.plays,
+      likes: 0,
+      aiDisclosure: {
+        isAiGenerated: true,
+        toolUsed: 'DomTak AI Series Engine',
+        humanContribution: 'Direction & Script',
+        commercialRightsConfirmed: true,
+        originalityCheckPassed: true
+      },
+      licensePriceUsd: 0,
+      createdAt: new Date().toISOString()
+    };
+    setCurrentTrack(virtualTrack);
+    setPlayMode('video');
+    setVideoPageOpen(true);
+    setIsPlaying(true);
+    saveSeriesProgress({
+      episodeId: ep.id,
+      seriesId: series.id,
+      progressSec: Math.max(4, ep.progressSec || 4),
+      durationSec: ep.durationSec,
+      completed: false
+    }).then(() => fetchSeries().then(setSeriesList));
   };
 
   const openArtistProfile = (artistId: string) => {
@@ -164,6 +229,18 @@ export default function App() {
 
   const t = TRANSLATIONS[lang];
   const toggleLang = () => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'));
+  const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  }, [lang]);
+
+  useEffect(() => {
+    localStorage.setItem('domtak_theme', theme);
+    document.documentElement.classList.toggle('light', theme === 'light');
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
 
   const selectedArtist = selectedArtistId ? artists.find((a) => a.id === selectedArtistId) || null : null;
   const labelRoster = selectedArtist?.accountType === 'ai_label'
@@ -401,6 +478,13 @@ export default function App() {
           </div>
           <div className="flex items-center gap-2">
             <button
+              onClick={toggleTheme}
+              className="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 flex items-center justify-center cursor-pointer"
+              title={theme === 'dark' ? (lang === 'ar' ? 'الوضع النهاري' : 'Light Mode') : lang === 'ar' ? 'الوضع الليلي' : 'Dark Mode'}
+            >
+              {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-violet-500" />}
+            </button>
+            <button
               onClick={toggleLang}
               className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-200 flex items-center gap-1.5 cursor-pointer"
             >
@@ -458,46 +542,32 @@ export default function App() {
 
           {/* Main Navigation Links (Desktop) */}
           <nav className="hidden lg:flex items-center gap-1">
-            <button
-              onClick={() => handleNavChange('discover')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-                !selectedArtist && tab === 'discover'
-                  ? 'bg-zinc-800 text-white'
-                  : 'text-zinc-400 hover:text-white hover:bg-zinc-900'
-              }`}
-            >
-              {t.navDiscover}
-            </button>
-            <button
-              onClick={() => handleNavChange('videos')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-                !selectedArtist && tab === 'videos'
-                  ? 'bg-zinc-800 text-white'
-                  : 'text-zinc-400 hover:text-white hover:bg-zinc-900'
-              }`}
-            >
-              {t.navVideos}
-            </button>
-            <button
-              onClick={() => handleNavChange('playlists')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-                !selectedArtist && tab === 'playlists'
-                  ? 'bg-zinc-800 text-white'
-                  : 'text-zinc-400 hover:text-white hover:bg-zinc-900'
-              }`}
-            >
-              {t.navPlaylists}
-            </button>
-            <button
-              onClick={() => handleNavChange('personas')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-                !selectedArtist && tab === 'personas'
-                  ? 'bg-zinc-800 text-white'
-                  : 'text-zinc-400 hover:text-white hover:bg-zinc-900'
-              }`}
-            >
-              {t.navPersonas}
-            </button>
+            {(
+              [
+                ['discover', t.navDiscover],
+                ['taks', t.navTaks],
+                ['series', t.navSeries],
+                ['originals', t.navOriginals],
+                ['videos', t.navVideos],
+                ['playlists', t.navPlaylists],
+                ['personas', t.navPersonas]
+              ] as [ConsumerTab, string][]
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                onClick={() => {
+                  setSelectedSeriesId(null);
+                  handleNavChange(key);
+                }}
+                className={`px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                  !selectedArtist && tab === key
+                    ? 'bg-zinc-800 text-white'
+                    : 'text-zinc-400 hover:text-white hover:bg-zinc-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </nav>
 
           {/* Compact Search Bar */}
@@ -522,6 +592,14 @@ export default function App() {
                 <Crown className="w-3.5 h-3.5" /> {t.navPricing}
               </button>
             )}
+
+            <button
+              onClick={toggleTheme}
+              className="p-2 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 flex items-center justify-center cursor-pointer"
+              title={theme === 'dark' ? (lang === 'ar' ? 'الوضع النهاري' : 'Light Mode') : lang === 'ar' ? 'الوضع الليلي' : 'Dark Mode'}
+            >
+              {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-violet-500" />}
+            </button>
 
             <button
               onClick={toggleLang}
@@ -563,41 +641,33 @@ export default function App() {
           </div>
         </div>
 
-        {/* Clean Responsive Nav Strip for Narrow / Mobile Screens (Exact Same 4 Tabs — Zero Pricing Clutter!) */}
+        {/* Clean Responsive Nav Strip for Narrow / Mobile Screens */}
         <div className="lg:hidden border-t border-zinc-800/60 bg-zinc-950/95">
           <div className="max-w-7xl mx-auto px-4 py-2 flex items-center gap-2 overflow-x-auto text-xs">
-            <button
-              onClick={() => handleNavChange('discover')}
-              className={`px-3.5 py-1.5 rounded-full whitespace-nowrap transition cursor-pointer ${
-                !selectedArtist && tab === 'discover' ? 'bg-white text-black font-bold' : 'bg-zinc-900 text-zinc-300'
-              }`}
-            >
-              {t.navDiscover}
-            </button>
-            <button
-              onClick={() => handleNavChange('videos')}
-              className={`px-3.5 py-1.5 rounded-full whitespace-nowrap transition cursor-pointer ${
-                !selectedArtist && tab === 'videos' ? 'bg-white text-black font-bold' : 'bg-zinc-900 text-zinc-300'
-              }`}
-            >
-              {t.navVideos}
-            </button>
-            <button
-              onClick={() => handleNavChange('playlists')}
-              className={`px-3.5 py-1.5 rounded-full whitespace-nowrap transition cursor-pointer ${
-                !selectedArtist && tab === 'playlists' ? 'bg-white text-black font-bold' : 'bg-zinc-900 text-zinc-300'
-              }`}
-            >
-              {t.navPlaylists}
-            </button>
-            <button
-              onClick={() => handleNavChange('personas')}
-              className={`px-3.5 py-1.5 rounded-full whitespace-nowrap transition cursor-pointer ${
-                !selectedArtist && tab === 'personas' ? 'bg-white text-black font-bold' : 'bg-zinc-900 text-zinc-300'
-              }`}
-            >
-              {t.navPersonas}
-            </button>
+            {(
+              [
+                ['discover', t.navDiscover],
+                ['taks', t.navTaks],
+                ['series', t.navSeries],
+                ['originals', t.navOriginals],
+                ['videos', t.navVideos],
+                ['playlists', t.navPlaylists],
+                ['personas', t.navPersonas]
+              ] as [ConsumerTab, string][]
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                onClick={() => {
+                  setSelectedSeriesId(null);
+                  handleNavChange(key);
+                }}
+                className={`px-3.5 py-1.5 rounded-full whitespace-nowrap transition cursor-pointer ${
+                  !selectedArtist && tab === key ? 'bg-white text-black font-bold' : 'bg-zinc-900 text-zinc-300'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
         </div>
       </header>
@@ -855,13 +925,117 @@ export default function App() {
             </div>
           )}
 
+          {/* TAKS TAB (9:16 VERTICAL SMART BEHAVIOR FEED) */}
+          {!selectedArtist && tab === 'taks' && (
+            <TaksFeed
+              lang={lang}
+              onToast={showToast}
+              onOpenLinkedTrack={(trackId) => {
+                const found = allTracks.find((tr) => tr.id === trackId);
+                if (found) {
+                  if (found.hasVideo) handleOpenVideo(found);
+                  else handlePlayTrack(found);
+                }
+              }}
+              onOpenLinkedSeries={(sid) => {
+                setSelectedSeriesId(sid);
+                setTab('series');
+              }}
+            />
+          )}
+
+          {/* AI SERIES TAB (NETFLIX / SHAHID STYLE SHOWS & EPISODES) */}
+          {!selectedArtist && tab === 'series' && (
+            <SeriesHub
+              lang={lang}
+              seriesList={seriesList}
+              initialSeriesId={selectedSeriesId}
+              onPlayEpisode={handlePlaySeriesEpisode}
+            />
+          )}
+
+          {/* AI ORIGINALS TAB (NON-MUSIC AI CONTENT: COMEDY SKETCHES, AI DOCUMENTARY, SHORT FILMS, PODCASTS, KIDS) */}
+          {!selectedArtist && tab === 'originals' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-extrabold text-white">
+                    {lang === 'ar' ? 'عروض AI (محتوى غير غنائي)' : 'AI Originals (Non-Music Shows)'}
+                  </h2>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    {lang === 'ar'
+                      ? 'سكيتشات كوميدية، وثائقيات AI، أفلام قصيرة، وبودكاست — منفصلة تماماً عن الأغاني.'
+                      : 'AI Comedy Sketches, AI Documentaries, Short Films, Podcasts & Kids — cleanly separated from music.'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {ORIGINALS_CATEGORIES.map((c) => (
+                    <button
+                      key={c.id}
+                      onClick={() => setOriginalsCategory(c.id)}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition cursor-pointer ${
+                        originalsCategory === c.id
+                          ? 'bg-white text-black'
+                          : 'bg-zinc-900 text-zinc-300 border border-zinc-800 hover:bg-zinc-800'
+                      }`}
+                    >
+                      {lang === 'ar' ? c.ar : c.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {(() => {
+                const originals = allTracks.filter((tr) => {
+                  const isOriginal = NON_MUSIC_CAT_SET.has(tr.category || '');
+                  if (!isOriginal) return false;
+                  return originalsCategory === 'All' || tr.category === originalsCategory;
+                });
+                if (!originals.length) {
+                  return (
+                    <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-10 text-center text-sm text-zinc-400">
+                      {lang === 'ar'
+                        ? 'لا يوجد محتوى في هذا التصنيف حالياً — يمكنك رفعه مباشرة من بوابة الفنانين (/pro).'
+                        : 'No shows in this category yet — creators can publish directly from /pro.'}
+                    </div>
+                  );
+                }
+                return (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                    {originals.map((tr) => (
+                      <VideoCard
+                        key={tr.id}
+                        track={tr}
+                        lang={lang}
+                        isActive={currentTrack?.id === tr.id && videoPageOpen}
+                        isPlaying={isPlaying}
+                        menuOpen={openMenuTrackId === tr.id}
+                        artistAvatar={ARTIST_AVATARS[tr.artistId]}
+                        onOpenVideo={handleOpenVideo}
+                        onSelectArtist={openArtistProfile}
+                        onToggleMenu={() => setOpenMenuTrackId(openMenuTrackId === tr.id ? null : tr.id)}
+                        onCloseMenu={() => setOpenMenuTrackId(null)}
+                        onLike={handleLike}
+                        onAddToPlaylist={handleAddToFirstPlaylist}
+                        onOpenComments={openCommentsModal}
+                        onOpenTip={(item) => setTipModalTrack(item)}
+                        onOpenLicense={(item) => setLicenseModalTrack(item)}
+                        onOpenReport={(item) => setReportModalTrack(item)}
+                      />
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
           {/* DISCOVER & VIDEOS TABS */}
           {!selectedArtist && (tab === 'discover' || tab === 'videos') && (
             <div className="space-y-8">
               {/* COLORFUL MULTI-PHOTO MOSAIC HERO HEADER */}
               {tab === 'discover' && (
                 <div className="space-y-8">
-                  <div className="relative rounded-3xl overflow-hidden border border-white/10 min-h-[340px] md:min-h-[400px] flex items-center shadow-2xl bg-zinc-950">
+                  <div className="hero-dark-surface relative rounded-3xl overflow-hidden border border-white/10 min-h-[340px] md:min-h-[400px] flex items-center shadow-2xl bg-zinc-950">
                     {/* Artistic Angled Photo Collage Background */}
                     <div className="absolute -inset-6 grid grid-cols-4 gap-3 -rotate-3 scale-105 opacity-75 pointer-events-none select-none">
                       <div className="space-y-3 -mt-6">

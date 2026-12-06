@@ -26,6 +26,7 @@ import {
 import type { Artist, DashboardData, RoyaltySplit, Track } from '../types';
 import { createArtist, fetchCreatorAnalytics, requestPayout, uploadTrack } from '../api';
 import type { Lang } from '../i18n';
+import { StudioSeriesTaksManager } from './StudioSeriesTaksManager';
 
 interface CreatorStudioProps {
   lang: Lang;
@@ -45,7 +46,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
   onOpenArtistPage
 }) => {
   const ar = lang === 'ar';
-  const [studioTab, setStudioTab] = useState<'analytics' | 'wallet' | 'upload' | 'roster'>('analytics');
+  const [studioTab, setStudioTab] = useState<'analytics' | 'wallet' | 'upload' | 'series_taks' | 'roster'>('analytics');
   const [analytics, setAnalytics] = useState<{
     byMode: { audio: number; video: number; car_mode: number };
     topCountries: { country: string; total: number; videoViews: number; audioPlays: number; sharePercent: number }[];
@@ -342,6 +343,18 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
         >
           <UploadCloud className="w-4 h-4 text-cyan-400" />
           {ar ? 'رفع إصدار وتوزيع الحصص' : 'Upload & Royalty Splits'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setStudioTab('series_taks')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
+            studioTab === 'series_taks'
+              ? 'border-fuchsia-500 text-white bg-zinc-900/70'
+              : 'border-transparent text-zinc-400 hover:text-white'
+          }`}
+        >
+          <Video className="w-4 h-4 text-fuchsia-400" />
+          {ar ? 'المسلسلات وتَكّات' : 'Series & Taks'}
         </button>
         <button
           type="button"
@@ -789,11 +802,19 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
                 onChange={(e) => setCategory(e.target.value)}
                 className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
               >
-                <option value="Music Video">{ar ? 'فيديو كليب (Music Video)' : 'Music Video'}</option>
-                <option value="Official Audio">{ar ? 'أغنية رسمية (Official Audio)' : 'Official Audio'}</option>
-                <option value="Virtual Live">{ar ? 'حفلة افتراضية (Virtual Live)' : 'Virtual Live Concert'}</option>
-                <option value="Beats & Soundtrack">{ar ? 'بيتس وموسيقى تصويرية' : 'Beats & Soundtrack'}</option>
-                <option value="Podcast & Talk">{ar ? 'بودكاست / حوار' : 'Podcast & Talk'}</option>
+                <optgroup label={ar ? 'الموسيقى والحفلات' : 'Music & Live'}>
+                  <option value="Music Video">{ar ? 'فيديو كليب (Music Video)' : 'Music Video'}</option>
+                  <option value="Official Audio">{ar ? 'أغنية رسمية (Official Audio)' : 'Official Audio'}</option>
+                  <option value="Virtual Live">{ar ? 'حفلة افتراضية (Virtual Live)' : 'Virtual Live Concert'}</option>
+                  <option value="Beats & Soundtrack">{ar ? 'بيتس وموسيقى تصويرية' : 'Beats & Soundtrack'}</option>
+                </optgroup>
+                <optgroup label={ar ? 'عروض AI (محتوى غير غنائي)' : 'AI Originals (Non-Music)'}>
+                  <option value="AI Comedy Sketches">{ar ? 'سكيتشات كوميدية (Comedy Sketches)' : 'AI Comedy Sketches'}</option>
+                  <option value="AI Documentary">{ar ? 'وثائقيات AI (AI Documentary)' : 'AI Documentary'}</option>
+                  <option value="AI Short Film">{ar ? 'فيلم AI قصير (AI Short Film)' : 'AI Short Film'}</option>
+                  <option value="Podcast & Talk">{ar ? 'بودكاست وحوارات (Podcast & Talk)' : 'Podcast & Talk'}</option>
+                  <option value="AI Kids & Animation">{ar ? 'أطفال وقصص (AI Kids)' : 'AI Kids & Animation'}</option>
+                </optgroup>
               </select>
             </div>
 
@@ -1181,6 +1202,9 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
         )}
       </div>
       )}
+
+      {/* TAB 5: SERIES (SEASONS & EPISODES) + TAKS PUBLISHER */}
+      {studioTab === 'series_taks' && <StudioSeriesTaksManager lang={lang} artists={artists} />}
     </div>
   );
 };

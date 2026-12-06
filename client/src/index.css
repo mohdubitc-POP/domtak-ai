@@ -1,28 +1,177 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "IBM Plex Sans Arabic", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "Tajawal", "Plus Jakarta Sans", sans-serif;
 }
 
 :root {
   color-scheme: dark;
-  font-family: "IBM Plex Sans Arabic", "Plus Jakarta Sans", sans-serif;
+  font-family: "Tajawal", "Plus Jakarta Sans", sans-serif;
+}
+
+html.light {
+  color-scheme: light;
+}
+
+/* Light Mode (White Mode) — Clean YouTube / Apple Music Aesthetic across all portals */
+html.light body,
+html.light .bg-zinc-950,
+html.light .bg-zinc-950\/95,
+html.light .bg-zinc-950\/90 {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
+html.light .bg-zinc-900,
+html.light .bg-zinc-900\/95,
+html.light .bg-zinc-900\/90,
+html.light .bg-zinc-900\/80,
+html.light .bg-zinc-900\/70,
+html.light .bg-zinc-900\/60,
+html.light .bg-zinc-900\/50 {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}
+
+html.light .bg-zinc-800,
+html.light .bg-zinc-800\/80,
+html.light .bg-zinc-800\/70,
+html.light .hover\:bg-zinc-800:hover,
+html.light .hover\:bg-zinc-900:hover {
+  background-color: #e2e8f0 !important;
+  color: #0f172a !important;
+}
+
+html.light .border-zinc-800,
+html.light .border-zinc-800\/80,
+html.light .border-zinc-800\/60,
+html.light .border-zinc-700 {
+  border-color: #e2e8f0 !important;
+}
+
+html.light .text-zinc-100,
+html.light .text-zinc-200 {
+  color: #0f172a !important;
+}
+
+html.light .text-zinc-300 {
+  color: #334155 !important;
+}
+
+html.light .text-zinc-400,
+html.light .text-zinc-500 {
+  color: #64748b !important;
+}
+
+/* Keep text white ONLY inside dark media overlays, gradient buttons, and dark pills */
+html.light .text-white {
+  color: #0f172a;
+}
+
+html.light .bg-violet-600,
+html.light .bg-violet-600 *,
+html.light .bg-cyan-600,
+html.light .bg-cyan-600 *,
+html.light .bg-emerald-600,
+html.light .bg-emerald-600 *,
+html.light .bg-rose-600,
+html.light .bg-rose-600 *,
+html.light .bg-black,
+html.light .bg-black *,
+html.light .bg-black\/65,
+html.light .bg-black\/70,
+html.light .bg-gradient-to-r.from-violet-500,
+html.light .bg-gradient-to-r.from-violet-600,
+html.light .bg-gradient-to-r.from-violet-600 *,
+html.light .bg-gradient-to-t,
+html.light .bg-gradient-to-t *,
+html.light .hero-dark-surface,
+html.light .hero-dark-surface * {
+  color: #ffffff !important;
+}
+
+html.light .bg-white.text-black {
+  background-color: #0f172a !important;
+  color: #ffffff !important;
+}
+
+html.light input,
+html.light textarea,
+html.light select {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+
+html.light option {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}
+
+/* Enforce 100% Tajawal across EVERY single character, button, icon label, link, badge, input, and dropdown in Arabic */
+html[lang="ar"] {
+  font-size: 17.5px;
+}
+
+/* Tajawal has a compact optical x-height — scale small labels, likes, and headings for effortless readability */
+html[lang="ar"] .text-\[10px\] {
+  font-size: 12px !important;
+  line-height: 1.4 !important;
+}
+
+html[lang="ar"] .text-\[11px\] {
+  font-size: 13px !important;
+  line-height: 1.45 !important;
+}
+
+html[lang="ar"] .text-xs {
+  font-size: 14px !important;
+  line-height: 1.5 !important;
+}
+
+html[lang="ar"] .text-sm {
+  font-size: 15.5px !important;
+  line-height: 1.55 !important;
+}
+
+html[lang="ar"] h2 {
+  font-size: 1.45rem;
+  line-height: 1.3;
+}
+
+html[lang="ar"] h3 {
+  font-size: 1.15rem;
+  line-height: 1.35;
+}
+
+html,
+body,
+*,
+*::before,
+*::after,
+button,
+input,
+select,
+textarea,
+option {
+  font-family: "Tajawal", "Plus Jakarta Sans", sans-serif !important;
+}
+
+/* Enforce 100% Plus Jakarta Sans across EVERY single character in English (with Tajawal fallback for Arabic words) */
+html[lang="en"],
+html[lang="en"] body,
+html[lang="en"] *,
+html[lang="en"] *::before,
+html[lang="en"] *::after,
+html[lang="en"] button,
+html[lang="en"] input,
+html[lang="en"] select,
+html[lang="en"] textarea,
+html[lang="en"] option {
+  font-family: "Plus Jakarta Sans", "Tajawal", sans-serif !important;
 }
 
 @layer base {
-  html,
-  body,
-  button,
-  input,
-  select,
-  textarea,
-  option,
-  a,
-  span,
-  div {
-    font-family: "IBM Plex Sans Arabic", "Plus Jakarta Sans", sans-serif;
-  }
-
   select {
     background-color: #09090b;
     color: #f4f4f5;

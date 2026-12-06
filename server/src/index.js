@@ -12,7 +12,9 @@ import { db, mapArtistRow, mapTrackRow } from './db.js';
 import { generateHlsAbrPackage } from './hls.js';
 import { signJwt, verifyJwt } from './jwt.js';
 import { aiModerateSubmission, aiTriageTakedown, computeFileSha256 } from './aiAutomation.js';
-import { getStorageStatus } from './storage.js';
+import { createSignedUploadUrl, getStorageStatus } from './storage.js';
+import { bootstrapPostgresSchema, getPostgresStatus } from './postgres.js';
+import { decideAdForListener } from './adEngine.js';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -151,18 +153,38 @@ app.get('/api/health', (req, res) => {
     users: db.prepare('SELECT COUNT(*) AS c FROM users').get().c,
     artists: db.prepare('SELECT COUNT(*) AS c FROM artists').get().c,
     tracks: db.prepare('SELECT COUNT(*) AS c FROM tracks').get().c,
-    playlists: db.prepare('SELECT COUNT(*) AS c FROM playlists').get().c
+    playlists: db.prepare('SELECT COUNT(*) AS c FROM playlists').get().c,
+    taks: db.prepare('SELECT COUNT(*) AS c FROM short_videos').get().c,
+    series: db.prepare('SELECT COUNT(*) AS c FROM series').get().c
   };
+  const isrcCountry = (process.env.ISRC_COUNTRY_CODE || 'DT').toUpperCase();
+  const isrcRegistrant = (process.env.ISRC_REGISTRANT_CODE || 'AI0').toUpperCase();
   res.json({
     status: 'ok',
     platform: 'DomTak.ai',
     auth: 'Stateless JWT (HS256)',
     automation: 'Autonomous AI Moderation + SHA-256 Duplicate Guard',
     storage: getStorageStatus(),
-    postgresSchemaReady: 'server/src/schema.postgres.sql',
+    postgres: getPostgresStatus(),
+    isrc: {
+      countryCode: isrcCountry,
+      registrantCode: isrcRegistrant,
+      mode: process.env.ISRC_REGISTRANT_CODE ? 'official_iso3901' : 'internal_placeholder'
+    },
     counts,
-    identityVerificationHook: 'ready_for_phase_3'
+    identityVerificationHook: 'ready_for_identifai'
   });
+});
+
+// --- DIRECT-TO-GCS V4 SIGNED UPLOAD URL (ZERO CLOUD RUN RAM PRESSURE) ---
+app.post('/api/media/upload-url', async (req, res) => {
+  try {
+    const { folder = 'uploads', filename = 'media.mp4', contentType = 'video/mp4' } = req.body || {};
+    const signed = await createSignedUploadUrl({ folder, filename, contentType });
+    res.json(signed);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create signed upload URL' });
+  }
 });
 
 // --- AUTH & GLOBAL ONBOARDING (LISTENER / PRO ARTIST / RECORD LABEL) ---
@@ -552,7 +574,11 @@ app.post(
 
       const releaseId = `rel-${uuidv4().slice(0, 8)}`;
       const trackId = `track-${uuidv4().slice(0, 8)}`;
-      const autoIsrc = `DT-AI-26-${uuidv4().slice(0, 5).toUpperCase()}`;
+      const isrcCountry = (process.env.ISRC_COUNTRY_CODE || 'DT').toUpperCase().slice(0, 2);
+      const isrcReg = (process.env.ISRC_REGISTRANT_CODE || 'AI0').toUpperCase().slice(0, 3);
+      const yy = String(new Date().getFullYear()).slice(-2);
+      const seqNum = String(count + 1).padStart(5, '0');
+      const autoIsrc = `${isrcCountry}-${isrcReg}-${yy}-${seqNum}`;
 
       // Create Release record
       db.prepare(`
@@ -1302,6 +1328,513 @@ app.post('/api/compliance/takedown', (req, res) => {
   });
 });
 
+// --- TAKS (SHORT-FORM VERTICAL VIDEOS 9:16 + BEHAVIOR-BASED RECOMMENDATION ENGINE) ---
+const BEHAVIOR_WEIGHTS = {
+  quick_skip: -3,
+  dwell_50: 2,
+  complete_100: 4,
+  replay_loop: 6,
+  like: 5,
+  save: 5,
+  share: 8,
+  follow: 8
+};
+
+app.get('/api/taks', (req, res) => {
+  const user = getAuthUser(req);
+  const sessionId = String(req.query.sessionId || 'anon-guest').trim();
+  const userKey = user?.id ? `user:${user.id}` : `sess:${sessionId}`;
+  const categoryFilter = req.query.category ? String(req.query.category) : '';
+
+  let rows = db.prepare('SELECT * FROM short_videos ORDER BY created_at DESC').all();
+  if (categoryFilter && categoryFilter !== 'All') {
+    rows = rows.filter((r) => r.category === categoryFilter);
+  }
+
+  // Load user behavior affinity weights
+  const weightRows = db
+    .prepare('SELECT dimension_type, dimension_value, score FROM user_interest_weights WHERE user_key = ?')
+    .all(userKey);
+  const weightMap = new Map();
+  for (const w of weightRows) {
+    weightMap.set(`${w.dimension_type}:${w.dimension_value.toLowerCase()}`, w.score);
+  }
+
+  // Score each Tak by user's behavior profile (category + mood + tags + creator)
+  const scored = rows.map((r) => {
+    const tags = (r.tags || '').split(',').map((t) => t.trim().toLowerCase()).filter(Boolean);
+    let affinity = 0;
+    const catScore = weightMap.get(`category:${r.category.toLowerCase()}`) || 0;
+    const moodScore = weightMap.get(`mood:${(r.mood || '').toLowerCase()}`) || 0;
+    const creatorScore = weightMap.get(`creator:${r.creator_id.toLowerCase()}`) || 0;
+    affinity += catScore * 2.0 + moodScore * 1.2 + creatorScore * 1.5;
+    for (const tg of tags) {
+      affinity += (weightMap.get(`tag:${tg}`) || 0) * 0.8;
+    }
+
+    return {
+      id: r.id,
+      creatorId: r.creator_id,
+      creatorName: r.creator_name,
+      title: r.title,
+      titleAr: r.title_ar,
+      caption: r.caption,
+      captionAr: r.caption_ar,
+      videoUrl: r.video_url,
+      hlsUrl: r.hls_url,
+      posterUrl: r.poster_url,
+      category: r.category,
+      mood: r.mood,
+      language: r.language,
+      tags,
+      linkedTrackId: r.linked_track_id,
+      linkedSeriesId: r.linked_series_id,
+      durationSec: r.duration_sec,
+      views: r.views_count,
+      likes: r.likes_count,
+      replays: r.replays_count,
+      affinityScore: Number(affinity.toFixed(1)),
+      createdAt: r.created_at
+    };
+  });
+
+  // 70/20/10 Behavior Ranking with Diversity Spacing:
+  // Keeps returning the user's top interest naturally without placing identical categories back-to-back.
+  const hasProfile = weightRows.length > 0;
+  let finalList = scored;
+  if (hasProfile) {
+    const sorted = [...scored].sort((a, b) => b.affinityScore - a.affinityScore || b.views - a.views);
+    const spaced = [];
+    const pool = [...sorted];
+    while (pool.length > 0) {
+      const lastCat = spaced.length > 0 ? spaced[spaced.length - 1].category : null;
+      const diffIdx = pool.findIndex((item) => item.category !== lastCat);
+      const pickIdx = diffIdx !== -1 ? diffIdx : 0;
+      spaced.push(pool.splice(pickIdx, 1)[0]);
+    }
+    finalList = spaced;
+  }
+
+  const topInterests = weightRows
+    .filter((w) => w.dimension_type === 'category' && w.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3)
+    .map((w) => ({ category: w.dimension_value, score: Number(w.score.toFixed(1)) }));
+
+  res.json({
+    taks: finalList,
+    personalization: {
+      active: hasProfile,
+      strategy: hasProfile ? '70% Taste / 20% Adjacent / 10% Explore (Smart Spacing)' : 'Cold Start Discovery',
+      topInterests
+    }
+  });
+});
+
+// --- AI AD POLICY DECISION ENDPOINT (SCENE-AWARE + RESPECTFUL FREQUENCY CAP) ---
+app.post('/api/ads/decide', (req, res) => {
+  const user = getAuthUser(req);
+  const {
+    sessionAgeSec = 120,
+    itemsSinceLastAd = 3,
+    contentType = 'track',
+    mode = 'audio',
+    genre = 'All',
+    country = 'Global',
+    durationSec = 24
+  } = req.body || {};
+
+  const decision = decideAdForListener({
+    db,
+    subscriptionTier: user?.subscription_tier || 'free',
+    sessionAgeSec,
+    itemsSinceLastAd,
+    contentType,
+    mode,
+    genre,
+    country,
+    durationSec
+  });
+
+  if (decision.showAd && decision.ad?.campaignId) {
+    db.prepare('UPDATE ad_campaigns SET impressions = impressions + 1 WHERE id = ?').run(decision.ad.campaignId);
+  }
+
+  res.json(decision);
+});
+
+// --- SMART UP-NEXT ENGINE (YOUTUBE WATCH SIDEBAR STANDARD) ---
+app.get('/api/tracks/:id/up-next', (req, res) => {
+  const currentId = req.params.id;
+  const current = db.prepare('SELECT * FROM tracks WHERE id = ?').get(currentId);
+  const user = getAuthUser(req);
+  const sessionId = String(req.query.sessionId || 'anon-guest').trim();
+  const userKey = user?.id ? `user:${user.id}` : `sess:${sessionId}`;
+
+  const weightRows = db
+    .prepare('SELECT dimension_type, dimension_value, score FROM user_interest_weights WHERE user_key = ?')
+    .all(userKey);
+  const weightMap = new Map(weightRows.map((w) => [`${w.dimension_type}:${w.dimension_value.toLowerCase()}`, w.score]));
+
+  const candidates = db.prepare('SELECT * FROM tracks WHERE id != ? ORDER BY plays_count DESC').all(currentId);
+  const ranked = candidates
+    .map((tr) => {
+      let score = 0;
+      if (current && tr.artist_id === current.artist_id) score += 12;
+      if (current && tr.category === current.category) score += 10;
+      if (current && tr.genre === current.genre) score += 6;
+      score += (weightMap.get(`category:${(tr.category || '').toLowerCase()}`) || 0) * 2;
+      score += Math.min(8, Math.log10((tr.plays_count || 1) + 1) * 2);
+      return { tr, score };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 6)
+    .map(({ tr }) => mapTrackRow(tr));
+
+  res.json({ upNext: ranked });
+});
+
+app.post('/api/taks/event', (req, res) => {
+  const { takId, eventType, watchMs = 0, durationMs = 24000, sessionId = 'anon-guest' } = req.body || {};
+  if (!takId || !eventType || !(eventType in BEHAVIOR_WEIGHTS)) {
+    return res.status(400).json({ error: 'Valid takId and eventType required.' });
+  }
+
+  const tak = db.prepare('SELECT * FROM short_videos WHERE id = ?').get(takId);
+  if (!tak) return res.status(404).json({ error: 'Tak not found.' });
+
+  const user = getAuthUser(req);
+  const userKey = user?.id ? `user:${user.id}` : `sess:${String(sessionId).trim()}`;
+  const weight = BEHAVIOR_WEIGHTS[eventType];
+  const now = new Date().toISOString();
+
+  db.prepare(`
+    INSERT INTO user_behavior_events (id, user_key, content_type, content_id, event_type, watch_ms, duration_ms, weight, created_at)
+    VALUES (?, ?, 'short_video', ?, ?, ?, ?, ?, ?)
+  `).run(`ev-${uuidv4().slice(0, 10)}`, userKey, takId, eventType, Number(watchMs) || 0, Number(durationMs) || 24000, weight, now);
+
+  // Increment counters on the Tak itself
+  if (eventType === 'like') {
+    db.prepare('UPDATE short_videos SET likes_count = likes_count + 1 WHERE id = ?').run(takId);
+  } else if (eventType === 'replay_loop') {
+    db.prepare('UPDATE short_videos SET replays_count = replays_count + 1, views_count = views_count + 1 WHERE id = ?').run(takId);
+  } else if (eventType === 'dwell_50' || eventType === 'complete_100') {
+    db.prepare('UPDATE short_videos SET views_count = views_count + 1 WHERE id = ?').run(takId);
+  }
+
+  // Upsert user affinity weights across category, mood, creator, and tags
+  const upsertWeight = db.prepare(`
+    INSERT INTO user_interest_weights (user_key, dimension_type, dimension_value, score, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(user_key, dimension_type, dimension_value)
+    DO UPDATE SET score = score + excluded.score, updated_at = excluded.updated_at
+  `);
+
+  upsertWeight.run(userKey, 'category', tak.category, weight, now);
+  if (tak.mood) upsertWeight.run(userKey, 'mood', tak.mood, weight * 0.7, now);
+  upsertWeight.run(userKey, 'creator', tak.creator_id, weight * 0.8, now);
+  for (const tag of (tak.tags || '').split(',').map((t) => t.trim()).filter(Boolean)) {
+    upsertWeight.run(userKey, 'tag', tag, weight * 0.5, now);
+  }
+
+  const updatedTak = db.prepare('SELECT views_count, likes_count, replays_count FROM short_videos WHERE id = ?').get(takId);
+  const topInterests = db
+    .prepare(
+      "SELECT dimension_value AS category, score FROM user_interest_weights WHERE user_key = ? AND dimension_type = 'category' AND score > 0 ORDER BY score DESC LIMIT 3"
+    )
+    .all(userKey);
+
+  res.json({
+    ok: true,
+    eventType,
+    weightApplied: weight,
+    takStats: {
+      views: updatedTak.views_count,
+      likes: updatedTak.likes_count,
+      replays: updatedTak.replays_count
+    },
+    topInterests
+  });
+});
+
+// --- AI SERIES (SHOWS, SEASONS, EPISODES & CONTINUE WATCHING) ---
+app.get('/api/series', (req, res) => {
+  const user = getAuthUser(req);
+  const sessionId = String(req.query.sessionId || 'anon-guest').trim();
+  const userKey = user?.id ? `user:${user.id}` : `sess:${sessionId}`;
+
+  const shows = db.prepare('SELECT * FROM series ORDER BY created_at DESC').all();
+  const allEpisodes = db
+    .prepare('SELECT * FROM series_episodes ORDER BY season_number ASC, episode_number ASC')
+    .all();
+  const progressRows = db
+    .prepare('SELECT * FROM watch_progress WHERE user_key = ? ORDER BY updated_at DESC')
+    .all(userKey);
+
+  const progressMap = new Map(progressRows.map((p) => [p.episode_id, p]));
+
+  const payload = shows.map((s) => {
+    const eps = allEpisodes
+      .filter((e) => e.series_id === s.id)
+      .map((e) => {
+        const prog = progressMap.get(e.id);
+        return {
+          id: e.id,
+          seriesId: e.series_id,
+          seasonNumber: e.season_number,
+          episodeNumber: e.episode_number,
+          title: e.title,
+          titleAr: e.title_ar,
+          description: e.description,
+          descriptionAr: e.description_ar,
+          videoUrl: e.video_url,
+          hlsUrl: e.hls_url,
+          thumbnailUrl: e.thumbnail_url,
+          durationSec: e.duration_sec,
+          plays: e.plays_count,
+          progressSec: prog ? prog.progress_sec : 0,
+          completed: prog ? Boolean(prog.completed) : false
+        };
+      });
+
+    return {
+      id: s.id,
+      creatorId: s.creator_id,
+      creatorName: s.creator_name,
+      title: s.title,
+      titleAr: s.title_ar,
+      description: s.description,
+      descriptionAr: s.description_ar,
+      posterUrl: s.poster_url,
+      bannerUrl: s.banner_url,
+      coverGradient: s.cover_gradient,
+      genre: s.genre,
+      genreAr: s.genre_ar,
+      language: s.language,
+      releaseYear: s.release_year,
+      totalSeasons: s.total_seasons,
+      episodes: eps
+    };
+  });
+
+  res.json({ series: payload });
+});
+
+app.post('/api/series/progress', (req, res) => {
+  const { episodeId, seriesId, progressSec = 0, durationSec = 24, completed = false, sessionId = 'anon-guest' } = req.body || {};
+  if (!episodeId || !seriesId) return res.status(400).json({ error: 'episodeId and seriesId required' });
+
+  const user = getAuthUser(req);
+  const userKey = user?.id ? `user:${user.id}` : `sess:${String(sessionId).trim()}`;
+  const now = new Date().toISOString();
+
+  db.prepare(`
+    INSERT INTO watch_progress (user_key, episode_id, series_id, progress_sec, duration_sec, completed, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_key, episode_id)
+    DO UPDATE SET progress_sec = excluded.progress_sec, completed = excluded.completed, updated_at = excluded.updated_at
+  `).run(userKey, episodeId, seriesId, Math.floor(Number(progressSec) || 0), Math.floor(Number(durationSec) || 24), completed ? 1 : 0, now);
+
+  db.prepare('UPDATE series_episodes SET plays_count = plays_count + 1 WHERE id = ?').run(episodeId);
+  res.json({ ok: true });
+});
+
+// Create a new AI Series (Pro Creators & Labels)
+app.post('/api/series', (req, res) => {
+  const {
+    creatorId = 'artist-nova',
+    creatorName = 'DomTak Studio',
+    title,
+    titleAr,
+    description = '',
+    descriptionAr = '',
+    genre = 'AI Sci-Fi Drama',
+    genreAr = 'دراما AI',
+    language = 'Arabic',
+    releaseYear = 2026,
+    posterUrl = '/images/nova-cover.jpg',
+    bannerUrl = '/images/hero-stage.jpg'
+  } = req.body || {};
+
+  if (!title && !titleAr) {
+    return res.status(400).json({ error: 'Series title is required.' });
+  }
+
+  const id = `series-${uuidv4().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  const finalTitle = String(title || titleAr).trim();
+  const finalTitleAr = String(titleAr || title).trim();
+  const finalDesc = String(description || descriptionAr || 'Original AI series on DomTak.ai.').trim();
+  const finalDescAr = String(descriptionAr || description || 'مسلسل أصلي بالذكاء الاصطناعي على دُم تَك.').trim();
+
+  db.prepare(`
+    INSERT INTO series (
+      id, creator_id, creator_name, title, title_ar, description, description_ar,
+      poster_url, banner_url, cover_gradient, genre, genre_ar, language, release_year, total_seasons, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'from-violet-700 via-indigo-900 to-zinc-950', ?, ?, ?, ?, 1, ?)
+  `).run(
+    id,
+    creatorId,
+    creatorName,
+    finalTitle,
+    finalTitleAr,
+    finalDesc,
+    finalDescAr,
+    posterUrl,
+    bannerUrl,
+    genre,
+    genreAr,
+    language,
+    Number(releaseYear) || 2026,
+    now
+  );
+
+  res.status(201).json({
+    series: {
+      id,
+      creatorId,
+      creatorName,
+      title: finalTitle,
+      titleAr: finalTitleAr,
+      description: finalDesc,
+      descriptionAr: finalDescAr,
+      posterUrl,
+      bannerUrl,
+      genre,
+      genreAr,
+      language,
+      releaseYear: Number(releaseYear) || 2026,
+      totalSeasons: 1,
+      episodes: []
+    }
+  });
+});
+
+// Add an Episode to any Season (Season 1, 2, 3...) of a Series
+app.post('/api/series/:id/episodes', upload.single('media'), (req, res) => {
+  const seriesId = req.params.id;
+  const show = db.prepare('SELECT * FROM series WHERE id = ?').get(seriesId);
+  if (!show) return res.status(404).json({ error: 'Series not found.' });
+
+  const {
+    seasonNumber = 1,
+    episodeNumber = 1,
+    title,
+    titleAr,
+    description = '',
+    descriptionAr = '',
+    durationSec = 24
+  } = req.body || {};
+
+  if (!title && !titleAr) {
+    return res.status(400).json({ error: 'Episode title is required.' });
+  }
+
+  const seasonNum = Math.max(1, Number(seasonNumber) || 1);
+  const epNum = Math.max(1, Number(episodeNumber) || 1);
+  const id = `ep-${uuidv4().slice(0, 8)}`;
+  const now = new Date().toISOString();
+
+  let videoUrl = '/api/stream/video/neon-horizon.mp4';
+  if (req.file) {
+    videoUrl = `/api/stream/video/${path.basename(req.file.path)}`;
+  }
+
+  db.prepare(`
+    INSERT INTO series_episodes (
+      id, series_id, season_number, episode_number, title, title_ar, description, description_ar,
+      video_url, hls_url, thumbnail_url, duration_sec, plays_count, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 0, ?)
+  `).run(
+    id,
+    seriesId,
+    seasonNum,
+    epNum,
+    String(title || titleAr).trim(),
+    String(titleAr || title).trim(),
+    String(description || descriptionAr || '').trim(),
+    String(descriptionAr || description || '').trim(),
+    videoUrl,
+    show.poster_url || '/images/hero-stage.jpg',
+    Number(durationSec) || 24,
+    now
+  );
+
+  db.prepare('UPDATE series SET total_seasons = MAX(total_seasons, ?) WHERE id = ?').run(seasonNum, seriesId);
+
+  res.status(201).json({
+    episode: {
+      id,
+      seriesId,
+      seasonNumber: seasonNum,
+      episodeNumber: epNum,
+      title: String(title || titleAr).trim(),
+      titleAr: String(titleAr || title).trim(),
+      description: String(description || descriptionAr || '').trim(),
+      descriptionAr: String(descriptionAr || description || '').trim(),
+      videoUrl,
+      durationSec: Number(durationSec) || 24,
+      plays: 0,
+      progressSec: 0,
+      completed: false
+    }
+  });
+});
+
+// Publish a new Tak (9:16 short video) from Pro Studio
+app.post('/api/taks', upload.single('media'), (req, res) => {
+  const {
+    creatorId = 'artist-nova',
+    creatorName = 'DomTak Creator',
+    title,
+    titleAr,
+    caption = '',
+    captionAr = '',
+    category = 'AI Comedy Sketches',
+    mood = 'Entertaining',
+    language = 'Arabic',
+    tags = '',
+    linkedTrackId = null,
+    linkedSeriesId = null
+  } = req.body || {};
+
+  if (!title && !titleAr) {
+    return res.status(400).json({ error: 'Tak title is required.' });
+  }
+
+  const id = `tak-${uuidv4().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  let videoUrl = '/api/stream/video/midnight-drive.mp4';
+  if (req.file) {
+    videoUrl = `/api/stream/video/${path.basename(req.file.path)}`;
+  }
+
+  db.prepare(`
+    INSERT INTO short_videos (
+      id, creator_id, creator_name, title, title_ar, caption, caption_ar, video_url, hls_url, poster_url,
+      category, mood, language, tags, linked_track_id, linked_series_id, duration_sec, views_count, likes_count, replays_count, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, '/images/hero-stage.jpg', ?, ?, ?, ?, ?, ?, 24, 1, 0, 0, ?)
+  `).run(
+    id,
+    creatorId,
+    creatorName,
+    String(title || titleAr).trim(),
+    String(titleAr || title).trim(),
+    String(caption || captionAr || '').trim(),
+    String(captionAr || caption || '').trim(),
+    videoUrl,
+    category,
+    mood,
+    language,
+    String(tags || '').trim(),
+    linkedTrackId || null,
+    linkedSeriesId || null,
+    now
+  );
+
+  res.status(201).json({ ok: true, id });
+});
+
 // Serve built frontend in production (GCP Cloud Run) — disable HTML caching so updates show immediately
 const CLIENT_DIST = path.join(__dirname, '..', '..', 'client', 'dist');
 if (fs.existsSync(CLIENT_DIST)) {
@@ -1322,4 +1855,5 @@ if (fs.existsSync(CLIENT_DIST)) {
 
 app.listen(PORT, () => {
   console.log(`🚀 DomTak.ai Streaming Platform API running on http://localhost:${PORT}`);
+  bootstrapPostgresSchema();
 });

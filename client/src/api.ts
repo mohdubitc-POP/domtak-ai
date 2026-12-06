@@ -1,4 +1,4 @@
-import type { Artist, AuthUser, DashboardData, Playlist, Track, TrackComment, Transaction } from './types';
+import type { AiSeries, Artist, AuthUser, DashboardData, Playlist, TaksResponse, Track, TrackComment, Transaction } from './types';
 
 function authHeaders(): Record<string, string> {
   const token = localStorage.getItem('domtak_token');
@@ -246,4 +246,101 @@ export async function createArtist(payload: {
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to create artist');
   return data;
+}
+
+function getOrCreateSessionId(): string {
+  let sid = localStorage.getItem('domtak_session_id');
+  if (!sid) {
+    sid = `dt-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem('domtak_session_id', sid);
+  }
+  return sid;
+}
+
+export async function fetchTaks(category?: string): Promise<TaksResponse> {
+  const qs = new URLSearchParams({ sessionId: getOrCreateSessionId() });
+  if (category && category !== 'All') qs.set('category', category);
+  const res = await fetch(`/api/taks?${qs.toString()}`, { headers: authHeaders() });
+  return res.json();
+}
+
+export async function recordTakBehavior(payload: {
+  takId: string;
+  eventType: 'quick_skip' | 'dwell_50' | 'complete_100' | 'replay_loop' | 'like' | 'save' | 'share' | 'follow';
+  watchMs?: number;
+  durationMs?: number;
+}): Promise<{
+  ok: boolean;
+  weightApplied: number;
+  takStats: { views: number; likes: number; replays: number };
+  topInterests: { category: string; score: number }[];
+}> {
+  const res = await fetch('/api/taks/event', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ ...payload, sessionId: getOrCreateSessionId() })
+  });
+  return res.json();
+}
+
+export async function fetchSeries(): Promise<AiSeries[]> {
+  const qs = new URLSearchParams({ sessionId: getOrCreateSessionId() });
+  const res = await fetch(`/api/series?${qs.toString()}`, { headers: authHeaders() });
+  const data = await res.json();
+  return data.series || [];
+}
+
+export async function saveSeriesProgress(payload: {
+  episodeId: string;
+  seriesId: string;
+  progressSec: number;
+  durationSec: number;
+  completed?: boolean;
+}): Promise<void> {
+  await fetch('/api/series/progress', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ ...payload, sessionId: getOrCreateSessionId() })
+  });
+}
+
+export async function createSeries(payload: {
+  creatorId: string;
+  creatorName: string;
+  title: string;
+  titleAr: string;
+  description: string;
+  descriptionAr: string;
+  genre: string;
+  genreAr: string;
+  releaseYear: number;
+}): Promise<{ series: AiSeries }> {
+  const res = await fetch('/api/series', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to create series');
+  return data;
+}
+
+export async function addSeriesEpisode(seriesId: string, formData: FormData): Promise<void> {
+  const res = await fetch(`/api/series/${seriesId}/episodes`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: formData
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to add episode');
+}
+
+export async function publishTak(formData: FormData): Promise<void> {
+  const res = await fetch('/api/taks', {
+    method: 'POST',
+    headers: authHeaders(),
+    body: formData
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to publish Tak');
 }

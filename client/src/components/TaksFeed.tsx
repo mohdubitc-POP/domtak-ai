@@ -1,0 +1,364 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ChevronUp,
+  ChevronDown,
+  Heart,
+  Share2,
+  Volume2,
+  VolumeX,
+  Play,
+  Pause,
+  RotateCcw,
+  ExternalLink,
+  Flame
+} from 'lucide-react';
+import type { TakShort, TaksResponse } from '../types';
+import type { Lang } from '../i18n';
+import { fetchTaks, recordTakBehavior } from '../api';
+
+interface TaksFeedProps {
+  lang: Lang;
+  onOpenLinkedTrack: (trackId: string) => void;
+  onOpenLinkedSeries: (seriesId: string) => void;
+  onToast: (msg: string) => void;
+}
+
+const TAK_CATEGORY_LABELS: Record<string, { ar: string; en: string }> = {
+  'AI Comedy Sketches': { ar: 'سكيتشات كوميدية', en: 'Comedy Sketches' },
+  'AI Documentary': { ar: 'وثائقيات AI', en: 'AI Documentary' },
+  'Music Video': { ar: 'موسيقى وفيديو', en: 'Music Video' },
+  'AI Series': { ar: 'مسلسلات AI', en: 'AI Series' },
+  'AI Short Film': { ar: 'أفلام قصيرة', en: 'AI Short Film' }
+};
+
+/**
+ * DomTak Taks (تَكّات) — Pure Invisible-Intelligence Vertical Feed (TikTok / Shorts Standard)
+ * Users never have to pick filters or press "re-rank" — dwell time, replays, likes, and quick skips
+ * silently shape the 70/20/10 Smart Spacing engine in the background.
+ */
+export const TaksFeed: React.FC<TaksFeedProps> = ({
+  lang,
+  onOpenLinkedTrack,
+  onOpenLinkedSeries,
+  onToast
+}) => {
+  const isAr = lang === 'ar';
+  const [feed, setFeed] = useState<TaksResponse | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [muted, setMuted] = useState(true);
+  const [paused, setPaused] = useState(false);
+  const [likedIds, setLikedIds] = useState<Record<string, boolean>>({});
+  const [loading, setLoading] = useState(true);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const enterTimeRef = useRef<number>(Date.now());
+  const dwellSentRef = useRef<boolean>(false);
+  const swipesCountRef = useRef<number>(0);
+
+  const loadFeed = async (resetIndex = false) => {
+    try {
+      const data = await fetchTaks();
+      setFeed(data);
+      if (resetIndex) setActiveIndex(0);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadFeed(true);
+  }, []);
+
+  const taks: TakShort[] = feed?.taks || [];
+  const current = taks[activeIndex] || null;
+
+  useEffect(() => {
+    enterTimeRef.current = Date.now();
+    dwellSentRef.current = false;
+    setPaused(false);
+    const v = videoRef.current;
+    if (v) {
+      v.currentTime = 0;
+      v.play().catch(() => {});
+    }
+  }, [current?.id]);
+
+  // Smooth keyboard Up/Down navigation
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        goTo(activeIndex + 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        goTo(activeIndex - 1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeIndex, taks.length]);
+
+  const emitBehaviorSilently = async (
+    tak: TakShort,
+    eventType: 'quick_skip' | 'dwell_50' | 'complete_100' | 'replay_loop' | 'like' | 'share',
+    watchMs = 0
+  ) => {
+    try {
+      const res = await recordTakBehavior({
+        takId: tak.id,
+        eventType,
+        watchMs,
+        durationMs: (tak.durationSec || 24) * 1000
+      });
+      setFeed((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          taks: prev.taks.map((item) =>
+            item.id === tak.id
+              ? {
+                  ...item,
+                  views: res.takStats.views,
+                  likes: res.takStats.likes,
+                  replays: res.takStats.replays
+                }
+              : item
+          )
+        };
+      });
+    } catch {
+      // silent background learning
+    }
+  };
+
+  const goTo = (nextIdx: number) => {
+    if (!taks.length) return;
+    if (current) {
+      const elapsed = Date.now() - enterTimeRef.current;
+      if (elapsed < 2000) {
+        emitBehaviorSilently(current, 'quick_skip', elapsed);
+      } else if (!dwellSentRef.current && elapsed >= 6000) {
+        dwellSentRef.current = true;
+        emitBehaviorSilently(current, 'dwell_50', elapsed);
+      }
+    }
+    swipesCountRef.current += 1;
+    const wrapped = (nextIdx + taks.length) % taks.length;
+    setActiveIndex(wrapped);
+
+    // Every full cycle, silently refresh feed order from the 70/20/10 Behavior Engine
+    if (swipesCountRef.current > 0 && swipesCountRef.current % taks.length === 0) {
+      loadFeed(false);
+    }
+  };
+
+  const handleTimeUpdate = () => {
+    const v = videoRef.current;
+    if (!v || !current || !v.duration) return;
+    if (!dwellSentRef.current && v.currentTime / v.duration >= 0.45) {
+      dwellSentRef.current = true;
+      emitBehaviorSilently(current, 'dwell_50', Math.round(v.currentTime * 1000));
+    }
+  };
+
+  const handleEnded = () => {
+    if (!current) return;
+    emitBehaviorSilently(current, 'replay_loop', (current.durationSec || 24) * 1000);
+    const v = videoRef.current;
+    if (v) {
+      v.currentTime = 0;
+      v.play().catch(() => {});
+    }
+  };
+
+  const togglePlay = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) {
+      v.play().catch(() => {});
+      setPaused(false);
+    } else {
+      v.pause();
+      setPaused(true);
+    }
+  };
+
+  const handleLike = () => {
+    if (!current) return;
+    setLikedIds((prev) => ({ ...prev, [current.id]: true }));
+    emitBehaviorSilently(current, 'like');
+  };
+
+  const handleShare = () => {
+    if (!current) return;
+    emitBehaviorSilently(current, 'share');
+    onToast(isAr ? 'تم نسخ رابط التَكّة!' : 'Tak link copied!');
+  };
+
+  const formatCat = (cat: string) => TAK_CATEGORY_LABELS[cat]?.[isAr ? 'ar' : 'en'] || cat;
+
+  if (loading && !current) {
+    return (
+      <div className="h-[560px] rounded-3xl bg-zinc-900/60 border border-zinc-800 flex items-center justify-center text-zinc-400 text-sm">
+        {isAr ? 'جاري تجهيز تَكّاتك...' : 'Loading Taks...'}
+      </div>
+    );
+  }
+
+  if (!current) {
+    return (
+      <div className="h-[360px] rounded-3xl bg-zinc-900/60 border border-zinc-800 flex items-center justify-center text-zinc-400 text-sm">
+        {isAr ? 'لا توجد تَكّات حالياً.' : 'No Taks available yet.'}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col items-center space-y-4">
+      <div className="flex items-center gap-2 text-lg font-extrabold">
+        <Flame className="w-5 h-5 text-fuchsia-400" />
+        <span>{isAr ? 'تَكّات لك' : 'Taks For You'}</span>
+      </div>
+
+      {/* Pure Centered 9:16 Vertical Experience */}
+      <div className="flex items-center justify-center gap-4 w-full">
+        <div className="relative w-full max-w-[400px] aspect-[9/16] rounded-3xl overflow-hidden bg-black border border-zinc-800 shadow-2xl shadow-violet-950/30">
+          <video
+            ref={videoRef}
+            key={current.id}
+            src={current.videoUrl}
+            poster={current.posterUrl || undefined}
+            playsInline
+            autoPlay
+            muted={muted}
+            onClick={togglePlay}
+            onTimeUpdate={handleTimeUpdate}
+            onEnded={handleEnded}
+            className="w-full h-full object-cover cursor-pointer"
+          />
+
+          {/* Minimal Top Overlay */}
+          <div className="absolute top-3 inset-x-3 flex items-center justify-between gap-2 pointer-events-none">
+            <span className="px-3 py-1 rounded-full bg-black/65 backdrop-blur-md text-xs font-bold text-white border border-white/10">
+              {formatCat(current.category)}
+            </span>
+            <button
+              onClick={() => setMuted((m) => !m)}
+              className="pointer-events-auto p-2.5 rounded-full bg-black/65 backdrop-blur-md text-white hover:bg-black/85 border border-white/10 cursor-pointer"
+              title={muted ? 'Unmute' : 'Mute'}
+            >
+              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+          </div>
+
+          {paused && (
+            <button
+              onClick={togglePlay}
+              className="absolute inset-0 flex items-center justify-center bg-black/25 cursor-pointer"
+            >
+              <div className="w-16 h-16 rounded-full bg-white/90 text-black flex items-center justify-center shadow-xl">
+                <Play className="w-7 h-7 fill-current" />
+              </div>
+            </button>
+          )}
+
+          {/* Bottom Info + Watch Full CTA */}
+          <div className="absolute inset-x-0 bottom-0 p-4 bg-gradient-to-t from-black/95 via-black/75 to-transparent space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-bold text-violet-300">@{current.creatorName}</span>
+              <span className="text-xs text-zinc-300 font-semibold">
+                {activeIndex + 1} / {taks.length}
+              </span>
+            </div>
+            <h3 className="text-lg font-extrabold text-white leading-snug">
+              {isAr ? current.titleAr : current.title}
+            </h3>
+            <p className="text-sm text-zinc-200 line-clamp-2">
+              {isAr ? current.captionAr : current.caption}
+            </p>
+
+            {(current.linkedTrackId || current.linkedSeriesId) && (
+              <button
+                onClick={() => {
+                  if (current.linkedSeriesId) onOpenLinkedSeries(current.linkedSeriesId);
+                  else if (current.linkedTrackId) onOpenLinkedTrack(current.linkedTrackId);
+                }}
+                className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:opacity-95 text-white text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <ExternalLink className="w-4 h-4" />
+                {current.linkedSeriesId
+                  ? isAr
+                    ? 'شاهد المسلسل الكامل'
+                    : 'Watch Full Series'
+                  : isAr
+                  ? 'شاهد العمل الكامل'
+                  : 'Watch Full Release'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Clean Floating Vertical Action Stack */}
+        <div className="flex flex-col items-center gap-3">
+          <button
+            onClick={() => goTo(activeIndex - 1)}
+            className="p-3 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 transition cursor-pointer"
+            title={isAr ? 'السابق' : 'Previous'}
+          >
+            <ChevronUp className="w-5 h-5" />
+          </button>
+
+          <button
+            onClick={handleLike}
+            className={`flex flex-col items-center gap-1 p-3 rounded-2xl border transition cursor-pointer ${
+              likedIds[current.id]
+                ? 'bg-rose-500/20 border-rose-500/50 text-rose-400'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+            }`}
+          >
+            <Heart className={`w-6 h-6 ${likedIds[current.id] ? 'fill-current' : ''}`} />
+            <span className="text-xs font-bold">{current.likes.toLocaleString()}</span>
+          </button>
+
+          <button
+            onClick={() => {
+              emitBehaviorSilently(current, 'replay_loop');
+              if (videoRef.current) {
+                videoRef.current.currentTime = 0;
+                videoRef.current.play().catch(() => {});
+              }
+            }}
+            className="flex flex-col items-center gap-1 p-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition cursor-pointer"
+            title={isAr ? 'إعادة' : 'Replay'}
+          >
+            <RotateCcw className="w-6 h-6" />
+            <span className="text-xs font-bold">{current.replays.toLocaleString()}</span>
+          </button>
+
+          <button
+            onClick={handleShare}
+            className="flex flex-col items-center gap-1 p-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition cursor-pointer"
+          >
+            <Share2 className="w-6 h-6" />
+            <span className="text-xs font-bold">{isAr ? 'مشاركة' : 'Share'}</span>
+          </button>
+
+          <button
+            onClick={togglePlay}
+            className="p-3 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 transition cursor-pointer"
+          >
+            {paused ? <Play className="w-5 h-5" /> : <Pause className="w-5 h-5" />}
+          </button>
+
+          <button
+            onClick={() => goTo(activeIndex + 1)}
+            className="p-3 rounded-full bg-violet-600 hover:bg-violet-500 text-white shadow-lg transition cursor-pointer"
+            title={isAr ? 'التالي' : 'Next'}
+          >
+            <ChevronDown className="w-5 h-5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

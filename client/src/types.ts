@@ -122,6 +122,77 @@ export interface PayoutRecord {
   createdAt: string;
 }
 
+export interface TakShort {
+  id: string;
+  creatorId: string;
+  creatorName: string;
+  title: string;
+  titleAr: string;
+  caption: string;
+  captionAr: string;
+  videoUrl: string;
+  hlsUrl?: string | null;
+  posterUrl?: string | null;
+  category: string;
+  mood: string;
+  language: string;
+  tags: string[];
+  linkedTrackId?: string | null;
+  linkedSeriesId?: string | null;
+  durationSec: number;
+  views: number;
+  likes: number;
+  replays: number;
+  affinityScore: number;
+  createdAt: string;
+}
+
+export interface TaksResponse {
+  taks: TakShort[];
+  personalization: {
+    active: boolean;
+    strategy: string;
+    topInterests: { category: string; score: number }[];
+  };
+}
+
+export interface SeriesEpisode {
+  id: string;
+  seriesId: string;
+  seasonNumber: number;
+  episodeNumber: number;
+  title: string;
+  titleAr: string;
+  description: string;
+  descriptionAr: string;
+  videoUrl: string;
+  hlsUrl?: string | null;
+  thumbnailUrl?: string | null;
+  durationSec: number;
+  plays: number;
+  progressSec: number;
+  completed: boolean;
+}
+
+export interface AiSeries {
+  id: string;
+  creatorId: string;
+  creatorName: string;
+  title: string;
+  titleAr: string;
+  description: string;
+  descriptionAr: string;
+  posterUrl?: string | null;
+  bannerUrl?: string | null;
+  coverGradient: string;
+  genre: string;
+  genreAr: string;
+  language: string;
+  releaseYear: number;
+  totalSeasons: number;
+  episodes: SeriesEpisode[];
+}
+
 export interface DashboardData {
   totals: {
     fanPoweredRoyalties: number;

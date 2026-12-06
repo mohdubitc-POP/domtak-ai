@@ -282,9 +282,206 @@ function seedPlayEventsIfEmpty() {
   for (const s of samples) ins.run(...s);
 }
 
+function seedContentEcosystemIfEmpty() {
+  const now = new Date().toISOString();
+
+  // 1. Seed Non-Music AI Originals into tracks (Comedy Sketches, AI Documentary, AI Short Film, AI Podcast)
+  const insertOriginal = db.prepare(`
+    INSERT OR IGNORE INTO tracks (
+      id, release_id, artist_id, artist_name, title, genre, category, release_type, language, explicit, isrc,
+      duration_sec, audio_url, video_url, hls_url, has_video, cover_url, cover_gradient, plays_count, likes_count,
+      is_ai_generated, tool_used, human_contribution, commercial_rights_confirmed, originality_check_passed,
+      license_price_usd, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  insertOriginal.run(
+    'orig-comedy-1', 'rel-1', 'artist-kairo', 'Kairo Studio AI', 'مقابلة عمل مع روبوت في 2030 — سكتش كوميدي', 'Comedy', 'AI Comedy Sketches',
+    'Single', 'Arabic', 0, 'DT-AI-26-00201', 24, '/api/stream/audio/midnight-drive.mp3', '/api/stream/video/midnight-drive.mp4',
+    '/api/stream/hls/midnight-drive/master.m3u8', 1, '/images/kairo-cover.jpg', 'from-amber-500 via-orange-600 to-rose-600',
+    19420, 3120, 1, 'DomTak Comedy Pipeline', 'Script, Voices & Timing by Creator', 1, 1, 49, '2026-12-05T14:00:00Z'
+  );
+
+  insertOriginal.run(
+    'orig-doc-1', 'rel-2', 'label-mirage', 'Mirage AI Docs', 'كيف غيّر الذكاء الاصطناعي مدن المستقبل — وثائقي AI', 'Documentary', 'AI Documentary',
+    'Single', 'Arabic', 0, 'DT-AI-26-00202', 24, '/api/stream/audio/desert-synth.mp3', '/api/stream/video/desert-synth.mp4',
+    '/api/stream/hls/desert-synth/master.m3u8', 1, '/images/hero-stage.jpg', 'from-cyan-600 via-blue-700 to-indigo-900',
+    27650, 4890, 1, 'Cinematic AI Documentary Engine', 'Research, Narration & Editing', 1, 1, 79, '2026-12-05T16:30:00Z'
+  );
+
+  insertOriginal.run(
+    'orig-film-1', 'rel-1', 'artist-nova', 'NOVA-9 Studios', 'الرسالة الأخيرة من المريخ — فيلم AI قصير', 'Sci-Fi Cinema', 'AI Short Film',
+    'Single', 'Arabic', 0, 'DT-AI-26-00203', 24, '/api/stream/audio/neon-horizon.mp3', '/api/stream/video/neon-horizon.mp4',
+    '/api/stream/hls/neon-horizon/master.m3u8', 1, '/images/nova-cover.jpg', 'from-violet-600 via-fuchsia-700 to-slate-900',
+    15890, 2740, 1, 'AI Cinema Pipeline', 'Screenplay & Direction by Creator', 1, 1, 99, '2026-12-05T19:00:00Z'
+  );
+
+  insertOriginal.run(
+    'orig-podcast-1', 'rel-2', 'artist-layla', 'Layla Al-Noor AI', 'بودكاست دُم تَك: مستقبل الفنانين الافتراضيين', 'Podcast', 'Podcast & Talk',
+    'Single', 'Arabic', 0, 'DT-AI-26-00204', 24, '/api/stream/audio/desert-synth.mp3', '/api/stream/video/desert-synth.mp4',
+    '/api/stream/hls/desert-synth/master.m3u8', 1, '/images/layla-cover.jpg', 'from-emerald-600 via-teal-700 to-zinc-900',
+    11240, 1650, 1, 'Hybrid Studio Podcast', 'Live Interview & Hosting', 1, 1, 29, '2026-12-06T08:00:00Z'
+  );
+
+  // 2. Seed Taks (Vertical Short Videos 9:16)
+  const takCount = db.prepare('SELECT COUNT(*) AS cnt FROM short_videos').get();
+  if (!takCount || takCount.cnt === 0) {
+    const insertTak = db.prepare(`
+      INSERT INTO short_videos (
+        id, creator_id, creator_name, title, title_ar, caption, caption_ar, video_url, hls_url, poster_url,
+        category, mood, language, tags, linked_track_id, linked_series_id, duration_sec, views_count, likes_count, replays_count, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    insertTak.run(
+      'tak-1', 'artist-kairo', 'Kairo Studio AI',
+      'AI Job Interview Gone Wrong', 'لما الروبوت يعملك مقابلة عمل 😂',
+      'Comedy sketch: When your AI interviewer asks for 10 years of prompt experience.',
+      'سكتش كوميدي: لما الروبوت يطلب منك خبرة 10 سنوات في تقنية نزلت مبارح!',
+      '/api/stream/video/midnight-drive.mp4', '/api/stream/hls/midnight-drive/master.m3u8', '/images/kairo-cover.jpg',
+      'AI Comedy Sketches', 'Funny', 'Arabic', 'comedy,sketches,ai,funny,office',
+      'orig-comedy-1', null, 24, 48200, 6420, 1890, now
+    );
+
+    insertTak.run(
+      'tak-2', 'label-mirage', 'Mirage AI Docs',
+      '60 Seconds Inside Smart Cities 2050', 'مدن المستقبل في 60 ثانية — وثائقي AI',
+      'Quick AI documentary preview exploring autonomous energy skylines.',
+      'لقطة من وثائقي مدن 2050: كيف ستعمل المدن الذكية بالطاقة النظيفة؟',
+      '/api/stream/video/desert-synth.mp4', '/api/stream/hls/desert-synth/master.m3u8', '/images/hero-stage.jpg',
+      'AI Documentary', 'Educational', 'Arabic', 'documentary,future,cities,science,ai',
+      'orig-doc-1', null, 24, 62100, 8910, 2450, now
+    );
+
+    insertTak.run(
+      'tak-3', 'artist-nova', 'NOVA-9',
+      'Neon Horizon — Drop Moment', 'لحظة الدروب في أغنية Neon Horizon 🔥',
+      'Behind the virtual stage drop — tap to play the full track.',
+      'أقوى 20 ثانية من المسرح الافتراضي — اضغط للاستماع للأغنية الكاملة.',
+      '/api/stream/video/neon-horizon.mp4', '/api/stream/hls/neon-horizon/master.m3u8', '/images/nova-cover.jpg',
+      'Music Video', 'Energetic', 'English', 'music,synth,concert,live,nova',
+      'track-1', null, 24, 53400, 7120, 3100, now
+    );
+
+    insertTak.run(
+      'tak-4', 'artist-nova', 'NOVA-9 Studios',
+      'Echoes of Orbit 2099 — Episode 1 Teaser', 'إعلان الحلقة الأولى — مسلسل صدى المدار 2099',
+      'The signal from Sector 9 was never meant to be decoded.',
+      'الإشارة اللي وصلت من المدار 9 غيرت كل شيء… شاهد الحلقة الأولى الآن.',
+      '/api/stream/video/neon-horizon.mp4', '/api/stream/hls/neon-horizon/master.m3u8', '/images/nova-cover.jpg',
+      'AI Series', 'Suspense', 'Arabic', 'series,scifi,drama,orbit,cinema',
+      null, 'series-orbit-2099', 24, 41900, 5830, 1740, now
+    );
+
+    insertTak.run(
+      'tak-5', 'artist-layla', 'Layla Al-Noor AI',
+      'Desert Synth — Sunset Acoustic Cut', 'سراب الصحراء — مقتطف الغروب',
+      'Arabic electronic desert vibes in 9:16 vertical mode.',
+      'أجواء إلكتروني عربي على الغروب — مثالي لسماعات السيارة.',
+      '/api/stream/video/desert-synth.mp4', '/api/stream/hls/desert-synth/master.m3u8', '/images/layla-cover.jpg',
+      'Music Video', 'Chill', 'Arabic', 'arabic,electronic,desert,music,chill',
+      'track-2', null, 24, 71800, 9640, 4120, now
+    );
+
+    insertTak.run(
+      'tak-6', 'artist-kairo', 'Kairo Studio AI',
+      'AI Chef Tries Arabic Coffee', 'شيف ذكاء اصطناعي يجرب القهوة العربية لأول مرة ☕',
+      'Comedy sketch: When an AI robot tries to rate cardamom levels.',
+      'سكتش كوميدي جديد: الروبوت انصدم من طعم الهيل بالقهوة العربية!',
+      '/api/stream/video/midnight-drive.mp4', '/api/stream/hls/midnight-drive/master.m3u8', '/images/kairo-cover.jpg',
+      'AI Comedy Sketches', 'Funny', 'Arabic', 'comedy,sketches,coffee,arabic,funny',
+      'orig-comedy-1', null, 24, 39500, 5190, 1620, now
+    );
+  }
+
+  // 3. Seed AI Series & Episodes
+  const seriesCount = db.prepare('SELECT COUNT(*) AS cnt FROM series').get();
+  if (!seriesCount || seriesCount.cnt === 0) {
+    const insertSeries = db.prepare(`
+      INSERT INTO series (
+        id, creator_id, creator_name, title, title_ar, description, description_ar,
+        poster_url, banner_url, cover_gradient, genre, genre_ar, language, release_year, total_seasons, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    insertSeries.run(
+      'series-orbit-2099', 'artist-nova', 'NOVA-9 Studios',
+      'Echoes of Orbit 2099', 'صدى المدار 2099',
+      'An original AI sci-fi drama following a rogue acoustic engineer who discovers hidden human memories encoded in deep-space radio waves.',
+      'مسلسل خيال علمي ودراما بالذكاء الاصطناعي: مهندس صوت في محطة مدارية يكتشف ذكريات بشرية مخفية داخل إشارات فضائية قديمة.',
+      '/images/nova-cover.jpg', '/images/hero-stage.jpg', 'from-violet-700 via-indigo-900 to-zinc-950',
+      'AI Sci-Fi Drama', 'خيال علمي ودراما AI', 'Arabic', 2026, 2, now
+    );
+
+    insertSeries.run(
+      'series-neon-alley', 'artist-kairo', 'Kairo Studio AI',
+      'Neon Alley Chronicles', 'حكايات شارع النيون',
+      'Fast-paced AI comedy-drama about a struggling virtual studio trying to launch the world’s first sentient band.',
+      'كوميديا ودراما سريعة عن استوديو افتراضي صغير يحاول إطلاق أول فرقة AI بروح حقيقية وسط مواقف كوميدية يومية.',
+      '/images/kairo-cover.jpg', '/images/layla-cover.jpg', 'from-amber-600 via-rose-700 to-zinc-950',
+      'AI Comedy-Drama', 'كوميديا ودراما AI', 'Arabic', 2026, 1, now
+    );
+
+    const insertEp = db.prepare(`
+      INSERT INTO series_episodes (
+        id, series_id, season_number, episode_number, title, title_ar, description, description_ar,
+        video_url, hls_url, thumbnail_url, duration_sec, plays_count, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    insertEp.run(
+      'ep-orbit-1', 'series-orbit-2099', 1, 1,
+      'Episode 1: The Signal', 'الحلقة 1: الإشارة المجهولة',
+      'Sector 9 picks up a melody that should not exist in vacuum.',
+      'المحطة تلتقط تردداً موسيقياً غامضاً لا يمكن أن يوجد في الفضاء.',
+      '/api/stream/video/neon-horizon.mp4', '/api/stream/hls/neon-horizon/master.m3u8', '/images/nova-cover.jpg', 24, 18400, now
+    );
+
+    insertEp.run(
+      'ep-orbit-2', 'series-orbit-2099', 1, 2,
+      'Episode 2: Ghost Frequency', 'الحلقة 2: تردد الشبح',
+      'Decoding the second layer reveals a voice from Earth 2026.',
+      'فك الشيفرة الثانية يكشف صوتاً يعود للأرض عام 2026.',
+      '/api/stream/video/desert-synth.mp4', '/api/stream/hls/desert-synth/master.m3u8', '/images/hero-stage.jpg', 24, 14200, now
+    );
+
+    insertEp.run(
+      'ep-neon-1', 'series-neon-alley', 1, 1,
+      'Episode 1: Audition Chaos', 'الحلقة 1: فوضى تجارب الأداء',
+      'Three AI avatars walk into a tiny garage studio.',
+      'ثلاث شخصيات افتراضية تدخل تجارب الأداء وتقلب الاستوديو رأساً على عقب.',
+      '/api/stream/video/midnight-drive.mp4', '/api/stream/hls/midnight-drive/master.m3u8', '/images/kairo-cover.jpg', 24, 21900, now
+    );
+
+    insertEp.run(
+      'ep-neon-2', 'series-neon-alley', 1, 2,
+      'Episode 2: Live Glitch', 'الحلقة 2: خطأ البث المباشر',
+      'First live stream goes viral for the wrong hilarious reason.',
+      'أول بث مباشر للفرقة ينتشر عالمياً بسبب موقف كوميدي غير متوقع.',
+      '/api/stream/video/desert-synth.mp4', '/api/stream/hls/desert-synth/master.m3u8', '/images/layla-cover.jpg', 24, 16750, now
+    );
+  }
+
+  // Ensure Season 2 sample episode exists on Orbit 2099 even on existing local DBs
+  db.prepare(`
+    INSERT OR IGNORE INTO series_episodes (
+      id, series_id, season_number, episode_number, title, title_ar, description, description_ar,
+      video_url, hls_url, thumbnail_url, duration_sec, plays_count, created_at
+    ) VALUES (
+      'ep-orbit-s2-1', 'series-orbit-2099', 2, 1,
+      'Season 2 Ep 1: Return to Earth', 'الموسم 2 — الحلقة 1: العودة للأرض',
+      'The crew intercepts a live broadcast coming from a forgotten studio in 2099.',
+      'الطاقم يلتقط بثاً حياً غامضاً قادماً من استوديو منسي على الأرض في 2099.',
+      '/api/stream/video/neon-horizon.mp4', '/api/stream/hls/neon-horizon/master.m3u8', '/images/hero-stage.jpg', 24, 9840, ?
+    )
+  `).run(now);
+  db.prepare("UPDATE series SET total_seasons = 2 WHERE id = 'series-orbit-2099' AND total_seasons < 2").run();
+}
+
 seedIfEmpty();
 seedAdsIfEmpty();
 seedPlayEventsIfEmpty();
+seedContentEcosystemIfEmpty();
 
 // Row mappers to clean camelCase JSON for frontend
 export function mapArtistRow(r) {

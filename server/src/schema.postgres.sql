@@ -211,3 +211,105 @@ CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist_id);
 CREATE INDEX IF NOT EXISTS idx_tracks_sha256 ON tracks(media_sha256);
 CREATE INDEX IF NOT EXISTS idx_play_events_track ON play_events(track_id);
 CREATE INDEX IF NOT EXISTS idx_ads_active ON ad_campaigns(status, ad_format);
+
+-- 17. Taks (Short-Form Vertical Videos 9:16 — neutral name: short_videos)
+CREATE TABLE IF NOT EXISTS short_videos (
+  id TEXT PRIMARY KEY,
+  creator_id TEXT NOT NULL,
+  creator_name TEXT NOT NULL,
+  title TEXT NOT NULL,
+  title_ar TEXT NOT NULL,
+  caption TEXT NOT NULL DEFAULT '',
+  caption_ar TEXT NOT NULL DEFAULT '',
+  video_url TEXT NOT NULL,
+  hls_url TEXT,
+  poster_url TEXT,
+  category TEXT NOT NULL DEFAULT 'AI Comedy Sketches',
+  mood TEXT NOT NULL DEFAULT 'Entertaining',
+  language TEXT NOT NULL DEFAULT 'Arabic',
+  tags TEXT NOT NULL DEFAULT '',
+  linked_track_id TEXT,
+  linked_series_id TEXT,
+  duration_sec INTEGER NOT NULL DEFAULT 24,
+  views_count INTEGER NOT NULL DEFAULT 0,
+  likes_count INTEGER NOT NULL DEFAULT 0,
+  replays_count INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 18. Behavior Signals for Taks Recommendation Engine
+CREATE TABLE IF NOT EXISTS user_behavior_events (
+  id TEXT PRIMARY KEY,
+  user_key TEXT NOT NULL,
+  content_type TEXT NOT NULL DEFAULT 'short_video',
+  content_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  watch_ms INTEGER NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  weight DOUBLE PRECISION NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 19. User Affinity Weights (80/20 Behavior Engine)
+CREATE TABLE IF NOT EXISTS user_interest_weights (
+  user_key TEXT NOT NULL,
+  dimension_type TEXT NOT NULL,
+  dimension_value TEXT NOT NULL,
+  score DOUBLE PRECISION NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_key, dimension_type, dimension_value)
+);
+
+-- 20. AI Series (Shows)
+CREATE TABLE IF NOT EXISTS series (
+  id TEXT PRIMARY KEY,
+  creator_id TEXT NOT NULL,
+  creator_name TEXT NOT NULL,
+  title TEXT NOT NULL,
+  title_ar TEXT NOT NULL,
+  description TEXT NOT NULL,
+  description_ar TEXT NOT NULL,
+  poster_url TEXT,
+  banner_url TEXT,
+  cover_gradient TEXT NOT NULL DEFAULT 'from-violet-700 via-indigo-900 to-zinc-950',
+  genre TEXT NOT NULL DEFAULT 'AI Sci-Fi Drama',
+  genre_ar TEXT NOT NULL DEFAULT 'خيال علمي ودراما AI',
+  language TEXT NOT NULL DEFAULT 'Arabic',
+  release_year INTEGER NOT NULL DEFAULT 2026,
+  total_seasons INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 21. AI Series Episodes
+CREATE TABLE IF NOT EXISTS series_episodes (
+  id TEXT PRIMARY KEY,
+  series_id TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  season_number INTEGER NOT NULL DEFAULT 1,
+  episode_number INTEGER NOT NULL DEFAULT 1,
+  title TEXT NOT NULL,
+  title_ar TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  description_ar TEXT NOT NULL DEFAULT '',
+  video_url TEXT NOT NULL,
+  hls_url TEXT,
+  thumbnail_url TEXT,
+  duration_sec INTEGER NOT NULL DEFAULT 24,
+  plays_count INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 22. Series Continue Watching Progress
+CREATE TABLE IF NOT EXISTS watch_progress (
+  user_key TEXT NOT NULL,
+  episode_id TEXT NOT NULL,
+  series_id TEXT NOT NULL,
+  progress_sec INTEGER NOT NULL DEFAULT 0,
+  duration_sec INTEGER NOT NULL DEFAULT 24,
+  completed BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_key, episode_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_taks_category ON short_videos(category);
+CREATE INDEX IF NOT EXISTS idx_behavior_user ON user_behavior_events(user_key, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_series_episodes ON series_episodes(series_id, season_number, episode_number);
