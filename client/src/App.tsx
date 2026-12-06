@@ -1153,7 +1153,12 @@ export default function App() {
                             </button>
 
                             {menuOpen && (
-                              <div className="absolute end-0 bottom-9 z-30 w-44 rounded-xl bg-zinc-900 border border-zinc-700 shadow-2xl p-1.5 text-xs space-y-0.5">
+                              <>
+                                <div
+                                  className="fixed inset-0 z-20"
+                                  onClick={() => setOpenMenuTrackId(null)}
+                                />
+                                <div className="absolute end-0 bottom-10 z-30 w-48 rounded-2xl bg-zinc-900/95 backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 text-xs space-y-0.5">
                                 <button
                                   onClick={() => {
                                     handleLike(track);
@@ -1215,6 +1220,7 @@ export default function App() {
                                   {lang === 'ar' ? 'تبليغ (48 ساعة)' : 'Report (48h SLA)'}
                                 </button>
                               </div>
+                              </>
                             )}
                           </div>
                         </div>

@@ -424,7 +424,10 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
       )}
 
       {/* Persistent Bottom Hybrid Player Bar */}
-      <div className="fixed bottom-0 inset-x-0 z-40 h-20 bg-zinc-950/95 backdrop-blur-xl border-t border-zinc-800 px-4 flex items-center justify-between gap-4">
+      <div
+        dir={ar ? 'rtl' : 'ltr'}
+        className="fixed bottom-0 inset-x-0 z-40 h-20 bg-zinc-950/95 backdrop-blur-xl border-t border-white/10 px-4 flex items-center justify-between gap-4"
+      >
         {/* Track Info */}
         <div className="flex items-center gap-3 min-w-0 w-1/4">
           <div
@@ -443,7 +446,7 @@ export const HybridPlayer: React.FC<HybridPlayerProps> = ({
             <button
               type="button"
               onClick={() => onSelectArtist?.(track.artistId)}
-              className="text-xs text-zinc-400 hover:text-violet-300 hover:underline truncate block text-left cursor-pointer"
+              className="text-xs text-zinc-400 hover:text-violet-300 hover:underline truncate block text-start cursor-pointer"
             >
               {track.artistName}
             </button>

@@ -53,8 +53,8 @@ export const ConsumerAuthModal: React.FC<ConsumerAuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-md rounded-3xl bg-zinc-900 border border-zinc-800 p-6 space-y-5 shadow-2xl">
+    <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+      <div className="w-full max-w-md rounded-3xl bg-zinc-900/95 border border-white/10 p-6 space-y-5 shadow-2xl">
         <div className="flex items-center justify-between">
           <DomTakLogo size="sm" showSubtitle={false} lang={lang} />
           <button onClick={onClose} className="text-zinc-400 hover:text-white cursor-pointer">
