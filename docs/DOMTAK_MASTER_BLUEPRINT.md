@@ -145,6 +145,71 @@ Designed so creators can leave and return anytime (`يروح ويرجع`) with d
    - Visual timeline strip (`Scene #1 | Scene #2 | Scene #3...`) where the creator can click **any single scene** to:
      - **Regenerate ONLY that scene** (change prompt/angle/seed without re-rendering the whole project!).
      - **Reorder, Trim, Add Transitions & Effects** (Cinematic Color LUTs, Crossfade / Beat-Cut / Flash, Slow-Mo, Auto-Subtitles / Lyrics overlay).
-4. **Credits & Monetization Layer (TBD Pricing):**
-   - Creator Credits Wallet integrated with Stripe — transparent credit cost per Song (`Lyria`), per Scene (`LTX 2.5 HD`), per Single-Scene Regenerate, and per Master Export.
+4. **Credits & Monetization Layer (Implemented in Section 9 below):**
+   - Creator Credits Wallet (`100 Credits = $1.00 USD`) with live per-action deduction, automatic refunds on failure, and live P&L margin tracking.
+
+---
+
+## 8. Completed Architecture — Smart 2-Model Vertex Brain + Live Modal GPU Bridge + Auto-QC
+
+### 8.1 Smart 2-Model Vertex AI Router (`server/src/vertexBrain.js`)
+- **Deep Creative Directing (`ai_series`, `feature_film`, `short_film`, `music_video`, `live_concert`, `documentary`):**
+  - Primary: **`global/gemini-4-neon`** (`$3.00/1M` input, `$15.00/1M` output)
+  - Automatic `429` / `5xx` Fallback: **`global/gemini-4-argon`** (`HTTP 200` verified)
+- **Fast / Low-Cost / Vision / Voice Tasks (`taks_9_16`, `comedy_sketch`, Audio-to-Text, Lyria Enrichment, AI Cover, Single-Scene Regen, Visual Auto-QC):**
+  - **`global/gemini-3.8-flash`** (`$0.75/1M` input, `$3.75/1M` output introductory; `HTTP 200` verified)
+- **Music Generation:** `us-central1/lyria-002` (`HTTP 200` verified; `lyria-3-pro-preview` also catalog-verified)
+- **Director Rules Loaded Live (`rulesLoaded: true`):** `Dockerfile` copies `docs/AUTO_STAGE_DIRECTOR_BRAIN.md` (17 battle-tested universal rules, including FLUX soundstage framing, zero-occlusion typography, lit aluminum box-truss + sweeping beams, single close-up reference crop for crisp eyes, and `44.1kHz stereo WAV` LTX 2.5 audio contract).
+
+### 8.2 Live Modal GPU Bridge & Auto-QC (`server/src/modalBridge.js` + `modal/domtak_media_engine.py`)
+- **Modal GPU Engine Endpoints (`https://mohdubitc-pop--domtak-media-engine-fastapi-app.us-east.modal.run`):**
+  - `GET /health` — verifies `ltx25Ready`, `fluxKontextReady`, `fluxDevReady`, `demucsReady`, `domtakOutReady`.
+  - `POST /upload` — base64 file upload to `/domtak_out/uploads/` (reference portraits, WAV stems).
+  - `GET /files/{rel_path}` — streams rendered PNG/MP4/WAV directly over HTTP.
+  - `POST /image/kontext` (`run_flux_kontext` on `A100-40GB`) — caches `_KONTEXT_PIPE_CACHE` + `torch.cuda.empty_cache()` (zero OOM on back-to-back calls, ~12–18s warm!).
+  - `POST /video` (`run_ltx25_video` on `H100`) — accepts `firstFramePath || imagePath`, `vocalStemPath || audioPath`, `mixAudioPath || fullMusicPath`.
+- **Server Bridge & Proxy Routes (`server/src/index.js`):**
+  - `GET /api/modal/health` — live Modal engine check.
+  - `GET /^\/api\/modal\/files\/(.+)$/` — Express 5 safe regex proxy streaming Modal outputs directly into Studio UI & live platform.
+  - `POST /api/studio/projects/:id/scenes/:sceneNum/render` (`mode: 'keyframe' | 'video'`) — starts async Modal job (`startSceneRenderJob()`), runs **`verifyImageWithGeminiQC()`** (`Gemini 3.8 Flash Vision`, `~$0.001`) on FLUX keyframes (auto-retrying once with a new seed if text/logo misspells!), then renders `LTX 2.5` HD video and persists `renderedImageUrl` & `renderedVideoUrl` to `creator_projects.plan_json`.
+  - `GET /api/studio/render-jobs/:jobId` & `GET /api/studio/projects/:id/render-jobs` — live progress polling.
+- **Proven Cost Benchmark (8-second 16:9 HD Concert Shot — The Shadow):**
+  - **DomTak Modal Engine (`FLUX.1-Kontext` + `LTX 2.5 H100` `1280×704` + Real Lip-Sync):** `~$0.11–$0.17` (`~$3.10–$4.10` for full 5:22 concert).
+  - **Google Vertex (`Nano Banana 2` 2K + `Veo 3.1 Standard` 1080p Video-Only, no WAV lip-sync):** `$1.7017` (`~$68.06` for full 5:22).
+
+---
+
+## 9. Credits Wallet, Auth Welcome Credits & Creator KYC Verification
+
+### 9.1 Database Tables (`server/src/schema.sql` & `server/src/schema.postgres.sql` — 27 Tables Total)
+- **Table 25 (`credit_wallets`):** `user_id`, `balance_credits`, `lifetime_purchased_credits`, `lifetime_spent_credits`, `tier`, `updated_at`.
+- **Table 26 (`credit_ledger`):** `id`, `user_id`, `project_id`, `action_type`, `credits_delta`, `balance_after`, `estimated_api_cost_usd`, `provider`, `note`, `created_at` (tracks real API/GPU cost per call for live P&L margin!).
+- **Table 27 (`kyc_verifications`):** `id`, `user_id`, `full_legal_name`, `country`, `id_document_type`, `id_document_last4`, `id_front_url`, `selfie_url`, `voice_consent_signed`, `voice_consent_phrase`, `status` (`pending_review | approved | rejected`), `reviewer_note`, `submitted_at`, `reviewed_at`.
+
+### 9.2 Official Credit Pricing (`100 Credits = $1.00 USD`, `server/src/creditsKyc.js`)
+- **New Account Welcome Bonus (`/api/auth/register`):** `200 Credits` (`$2.00` value) via `ensureWallet(userId, 200)`.
+- **Top-Up Packs:** `pack_starter` (`1,000 cr = $9.99`), `pack_creator` (`3,500 cr = $29.99`), `pack_studio` (`10,000 cr = $79.99`).
+- **Per-Action Credit Deduction (with automatic `refundCredits()` on failure):**
+  - `director_plan` (`Gemini 4 Neon`): **10 credits** (`est. cost $0.10`)
+  - `ai_cover` (`Gemini 3.8 Flash`): **15 credits** (`est. cost $0.015`)
+  - `scene_regen`: **5 credits** (`est. cost $0.005`)
+  - `flux_keyframe` (`Modal A100` + `Auto-QC`): **10 credits** (`est. cost $0.015`)
+  - `ltx25_video` (`Modal H100` 8–10s HD + Lip-Sync): **30 credits** (`est. cost $0.095`)
+  - `lyria_song` (`Vertex Lyria`): **50 credits** (`est. cost $0.08`)
+
+### 9.3 Backend Functions & API Endpoints (`server/src/creditsKyc.js` + `server/src/index.js`)
+- **Functions:** `ensureWallet()`, `chargeCredits()`, `refundCredits()`, `topupCredits()`, `getWalletSummary()`, `getAdminMarginReport()`.
+- **Routes:**
+  - `GET /api/credits/wallet` — live balance, packs, pricing, recent ledger, KYC status.
+  - `POST /api/credits/topup` — top-up credits pack (ready for Stripe Checkout hook).
+  - `GET /api/credits/admin-margin` — live gross revenue vs real GPU/API cost vs net profit & margin %.
+  - `GET /api/kyc/status` — user's KYC status & submissions.
+  - `POST /api/kyc/submit` — multipart ID front + live selfie + legal name + signed voice/likeness consent.
+  - `POST /api/kyc/:id/review` — admin approve/reject KYC & update `users.verification_status`.
+
+### 9.4 Frontend Studio UI (`client/src/components/`)
+- **`CreatorStudio.tsx`:** Defaults directly to the **`ai_director` (`استوديو الإنتاج AI`)** tab as Tab #1 when opening Creator Studio.
+- **`StudioDirectorBrain.tsx`:** Persistent Draft/Published projects library, 8 formats, Series Episodes manager, Gemini 4 Neon Director chat + voice mic, per-scene **`صورة FLUX`** & **`ريندر H100`** buttons with live progress bar, `✓ Auto-QC` badge, inline image & HD video previews, one-click Publish, and live **Credits Wallet & KYC** pills in the header.
+- **`CreditsKycPanel.tsx`:** Bilingual modal with Credits Wallet (balance, 3 packs, pricing table, transaction ledger) & Creator KYC tab (ID + selfie upload, voice consent, live status, admin quick-approve).
+
 

@@ -31,6 +31,14 @@ import {
   listProjectRenderJobs,
   startSceneRenderJob
 } from './modalBridge.js';
+import {
+  chargeCredits,
+  ensureWallet,
+  getAdminMarginReport,
+  getWalletSummary,
+  refundCredits,
+  topupCredits
+} from './creditsKyc.js';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -318,10 +326,13 @@ app.post('/api/auth/register', (req, res) => {
     VALUES (?, ?, 'My Driving Mix', 'Audio-only favorites ready for Car Mode.', 1, ?)
   `).run(plId, userId, now);
 
+  // Automatically give every new user 200 starter credits ($2.00 value)
+  const wallet = ensureWallet(userId, 200);
+
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
   const token = signJwt({ sub: user.id, role: user.role });
 
-  res.status(201).json({ token, user: mapUserRow(user), artist: linkedArtist });
+  res.status(201).json({ token, user: mapUserRow(user), artist: linkedArtist, wallet });
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -1526,18 +1537,26 @@ app.post('/api/brain/music/generate', async (req, res) => {
     if (!prompt || !String(prompt).trim()) {
       return res.status(400).json({ error: 'Music prompt is required' });
     }
-    const result = await generateVertexMusic({
-      prompt: String(prompt).trim(),
-      negativePrompt: negativePrompt ? String(negativePrompt) : '',
-      seed,
-      uploadsDir: AUDIO_DIR
-    });
-    res.json({
-      ...result,
-      audioUrl: `/uploads/audio/${result.fileName}`
-    });
+    const uid = getAuthUser(req)?.id || 'demo-creator';
+    const billing = chargeCredits({ userId: uid, actionType: 'lyria_song', note: `Lyria song: ${String(prompt).slice(0, 60)}` });
+    try {
+      const result = await generateVertexMusic({
+        prompt: String(prompt).trim(),
+        negativePrompt: negativePrompt ? String(negativePrompt) : '',
+        seed,
+        uploadsDir: AUDIO_DIR
+      });
+      res.json({
+        ...result,
+        audioUrl: `/uploads/audio/${result.fileName}`,
+        billing
+      });
+    } catch (genErr) {
+      refundCredits({ userId: uid, credits: billing.chargedCredits, reason: 'Lyria generation failed' });
+      throw genErr;
+    }
   } catch (err) {
-    res.status(500).json({ error: err?.message || 'Vertex AI Lyria music generation failed' });
+    res.status(err?.statusCode || 500).json({ error: err?.message || 'Vertex AI Lyria music generation failed' });
   }
 });
 
@@ -1831,6 +1850,23 @@ app.post('/api/studio/projects/:id/scenes/:sceneNum/render', (req, res) => {
   const mode = req.body?.mode === 'keyframe' ? 'keyframe' : 'video';
   const durationSec = Math.max(4, Math.min(10, Number(scene.endSec || 8) - Number(scene.startSec || 0) || 8));
 
+  const uid = getAuthUser(req)?.id || 'demo-creator';
+  let billing;
+  try {
+    billing = chargeCredits({
+      userId: uid,
+      actionType: mode === 'keyframe' ? 'flux_keyframe' : 'ltx25_video',
+      projectId: proj.id,
+      note: `${proj.title} — Scene #${sceneNum} (${mode})`
+    });
+  } catch (billErr) {
+    return res.status(billErr?.statusCode || 402).json({
+      error: billErr?.message || 'Insufficient credits',
+      requiredCredits: billErr?.requiredCredits,
+      balanceCredits: billErr?.balanceCredits
+    });
+  }
+
   // Resolve local uploaded cover/reference portrait or audio if stored under /uploads/
   const resolveLocalUpload = (urlStr) => {
     if (!urlStr || typeof urlStr !== 'string' || !urlStr.startsWith('/uploads/')) return null;
@@ -1878,7 +1914,130 @@ app.post('/api/studio/projects/:id/scenes/:sceneNum/render', (req, res) => {
     }
   });
 
-  res.json({ ok: true, job });
+  res.json({ ok: true, job, billing });
+});
+
+// --- CREDITS WALLET & CREATOR KYC VERIFICATION ---
+app.get('/api/credits/wallet', (req, res) => {
+  const uid = getAuthUser(req)?.id || 'demo-creator';
+  res.json({ ok: true, wallet: getWalletSummary(uid) });
+});
+
+app.post('/api/credits/topup', (req, res) => {
+  const uid = getAuthUser(req)?.id || 'demo-creator';
+  const packId = req.body?.packId || 'pack_starter';
+  const result = topupCredits({ userId: uid, packId });
+  res.json({ ok: true, ...result, wallet: getWalletSummary(uid) });
+});
+
+app.get('/api/credits/admin-margin', (_req, res) => {
+  res.json({ ok: true, margin: getAdminMarginReport() });
+});
+
+app.get('/api/kyc/status', (req, res) => {
+  const uid = getAuthUser(req)?.id || 'demo-creator';
+  const latest = db
+    .prepare('SELECT * FROM kyc_verifications WHERE user_id = ? ORDER BY submitted_at DESC LIMIT 1')
+    .get(uid);
+  const all = db
+    .prepare('SELECT * FROM kyc_verifications ORDER BY submitted_at DESC LIMIT 20')
+    .all();
+  res.json({
+    ok: true,
+    userId: uid,
+    status: latest?.status || 'unverified',
+    kyc: latest || null,
+    recentSubmissions: all
+  });
+});
+
+app.post(
+  '/api/kyc/submit',
+  brainUpload.fields([
+    { name: 'idFront', maxCount: 1 },
+    { name: 'selfie', maxCount: 1 }
+  ]),
+  (req, res) => {
+    const uid = getAuthUser(req)?.id || 'demo-creator';
+    const {
+      fullLegalName,
+      country = 'Jordan',
+      idDocumentType = 'national_id',
+      idDocumentLast4 = '',
+      voiceConsentSigned = 'true',
+      voiceConsentPhrase = 'I authorize DomTak.ai to verify my identity and protect my AI voice/likeness rights.'
+    } = req.body || {};
+
+    if (!fullLegalName || !String(fullLegalName).trim()) {
+      return res.status(400).json({ error: 'Full legal name is required for KYC verification.' });
+    }
+
+    const files = req.files || {};
+    const saveKycFile = (fileObj, prefix) => {
+      if (!fileObj?.buffer) return '';
+      const ext = (path.extname(fileObj.originalname || '.jpg') || '.jpg').replace(/[^.a-zA-Z0-9]/g, '');
+      const fname = `${prefix}-${uuidv4().slice(0, 8)}${ext}`;
+      const target = path.join(IMAGES_DIR, fname);
+      fs.writeFileSync(target, fileObj.buffer);
+      return `/uploads/images/${fname}`;
+    };
+
+    const idFrontUrl = saveKycFile(files.idFront?.[0], 'kyc-id');
+    const selfieUrl = saveKycFile(files.selfie?.[0], 'kyc-selfie');
+    const kycId = `kyc-${uuidv4().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    const consentInt = String(voiceConsentSigned) === 'true' || voiceConsentSigned === true ? 1 : 0;
+
+    db.prepare(
+      `INSERT INTO kyc_verifications (
+        id, user_id, full_legal_name, country, id_document_type, id_document_last4,
+        id_front_url, selfie_url, voice_consent_signed, voice_consent_phrase,
+        status, reviewer_note, submitted_at, reviewed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', '', ?, NULL)`
+    ).run(
+      kycId,
+      uid,
+      String(fullLegalName).trim(),
+      String(country).trim(),
+      String(idDocumentType).trim(),
+      String(idDocumentLast4).slice(-4),
+      idFrontUrl,
+      selfieUrl,
+      consentInt,
+      String(voiceConsentPhrase).trim(),
+      now
+    );
+
+    if (uid !== 'demo-creator') {
+      db.prepare("UPDATE users SET verification_status = 'pending_review' WHERE id = ?").run(uid);
+    }
+
+    const row = db.prepare('SELECT * FROM kyc_verifications WHERE id = ?').get(kycId);
+    res.status(201).json({ ok: true, kyc: row, wallet: getWalletSummary(uid) });
+  }
+);
+
+app.post('/api/kyc/:id/review', (req, res) => {
+  const existing = db.prepare('SELECT * FROM kyc_verifications WHERE id = ?').get(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'KYC submission not found' });
+  const decision = req.body?.status === 'rejected' ? 'rejected' : 'approved';
+  const note = String(req.body?.reviewerNote || (decision === 'approved' ? 'Identity & Voice Consent verified.' : 'Please resubmit clearer ID photo.'));
+  const now = new Date().toISOString();
+
+  db.prepare('UPDATE kyc_verifications SET status = ?, reviewer_note = ?, reviewed_at = ? WHERE id = ?').run(
+    decision,
+    note,
+    now,
+    existing.id
+  );
+  if (existing.user_id !== 'demo-creator') {
+    db.prepare('UPDATE users SET verification_status = ? WHERE id = ?').run(
+      decision === 'approved' ? 'verified' : 'rejected',
+      existing.user_id
+    );
+  }
+  const updated = db.prepare('SELECT * FROM kyc_verifications WHERE id = ?').get(existing.id);
+  res.json({ ok: true, kyc: updated });
 });
 
 app.get('/api/studio/render-jobs/:jobId', (req, res) => {

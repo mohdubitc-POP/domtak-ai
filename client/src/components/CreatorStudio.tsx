@@ -47,7 +47,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
   onOpenArtistPage
 }) => {
   const ar = lang === 'ar';
-  const [studioTab, setStudioTab] = useState<'analytics' | 'wallet' | 'upload' | 'series_taks' | 'ai_director' | 'roster'>('analytics');
+  const [studioTab, setStudioTab] = useState<'analytics' | 'wallet' | 'upload' | 'series_taks' | 'ai_director' | 'roster'>('ai_director');
   const [analytics, setAnalytics] = useState<{
     byMode: { audio: number; video: number; car_mode: number };
     topCountries: { country: string; total: number; videoViews: number; audioPlays: number; sharePercent: number }[];
@@ -311,6 +311,18 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
       <div className="flex items-center gap-2 overflow-x-auto pb-1 border-b border-zinc-800">
         <button
           type="button"
+          onClick={() => setStudioTab('ai_director')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
+            studioTab === 'ai_director'
+              ? 'border-fuchsia-500 text-white bg-gradient-to-r from-violet-600/25 to-fuchsia-600/25'
+              : 'border-transparent text-zinc-400 hover:text-white'
+          }`}
+        >
+          <Sparkles className="w-4 h-4 text-fuchsia-400" />
+          {ar ? 'استوديو الإنتاج AI (مشاريعي والمخرج)' : 'AI Production Studio'}
+        </button>
+        <button
+          type="button"
           onClick={() => setStudioTab('analytics')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
             studioTab === 'analytics'
@@ -356,18 +368,6 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
         >
           <Video className="w-4 h-4 text-fuchsia-400" />
           {ar ? 'المسلسلات وتَكّات' : 'Series & Taks'}
-        </button>
-        <button
-          type="button"
-          onClick={() => setStudioTab('ai_director')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
-            studioTab === 'ai_director'
-              ? 'border-violet-500 text-white bg-zinc-900/70'
-              : 'border-transparent text-zinc-400 hover:text-white'
-          }`}
-        >
-          <Sparkles className="w-4 h-4 text-violet-400" />
-          {ar ? 'عقل المخرج AI (Vertex)' : 'AI Director Brain'}
         </button>
         <button
           type="button"

@@ -27,8 +27,11 @@ import {
   Trash2,
   ArrowUp,
   ArrowDown,
-  Headphones
+  Headphones,
+  Coins,
+  ShieldCheck
 } from 'lucide-react';
+import { CreditsKycPanel } from './CreditsKycPanel';
 import type { Artist } from '../types';
 import type { Lang } from '../i18n';
 
@@ -164,6 +167,25 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
   const [aiCoverPrompt, setAiCoverPrompt] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [walletBalance, setWalletBalance] = useState<number | null>(null);
+  const [kycStatus, setKycStatus] = useState<string>('unverified');
+  const [walletModalTab, setWalletModalTab] = useState<'credits' | 'kyc' | null>(null);
+
+  const loadWallet = async () => {
+    try {
+      const token = localStorage.getItem('domtak_token');
+      const res = await fetch('/api/credits/wallet', {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      const data = await res.json();
+      if (res.ok && data.wallet) {
+        setWalletBalance(data.wallet.balanceCredits);
+        setKycStatus(data.wallet.kycStatus || 'unverified');
+      }
+    } catch {
+      // Ignore transient wallet load failure
+    }
+  };
 
   const loadProjects = async () => {
     try {
@@ -177,6 +199,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
 
   useEffect(() => {
     loadProjects();
+    loadWallet();
   }, []);
 
   const openProject = (proj: StudioProject) => {
@@ -445,6 +468,9 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
       if (!res.ok) throw new Error(data.error || 'Modal render failed to start');
 
       const jobId = data.job.id;
+      if (data.billing?.balanceAfter !== undefined) {
+        setWalletBalance(data.billing.balanceAfter);
+      }
       setSceneJobs((prev) => ({ ...prev, [sceneNumber]: data.job }));
 
       // Poll live render progress every 3.5 seconds until completed or failed
@@ -566,15 +592,60 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowNewModal(true)}
-            className="px-5 py-3 rounded-2xl bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:opacity-95 text-white font-extrabold text-sm flex items-center gap-2 shadow-xl cursor-pointer"
-          >
-            <Plus className="w-5 h-5" />
-            {isAr ? 'مشروع جديد' : 'New Project'}
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setWalletModalTab('credits')}
+              className="px-3.5 py-2.5 rounded-2xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer"
+            >
+              <Coins className="w-4 h-4" />
+              {walletBalance !== null ? `${walletBalance.toLocaleString()} ${isAr ? 'كريديت' : 'Credits'}` : isAr ? 'المحفظة' : 'Wallet'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setWalletModalTab('kyc')}
+              className={`px-3.5 py-2.5 rounded-2xl border font-extrabold text-xs flex items-center gap-1.5 cursor-pointer ${
+                kycStatus === 'approved'
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4" />
+              {kycStatus === 'approved'
+                ? isAr
+                  ? 'موثّق KYC ✓'
+                  : 'KYC Verified ✓'
+                : kycStatus === 'pending_review'
+                ? isAr
+                  ? 'KYC قيد المراجعة'
+                  : 'KYC Pending'
+                : isAr
+                ? 'توثيق KYC'
+                : 'Verify KYC'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowNewModal(true)}
+              className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:opacity-95 text-white font-extrabold text-sm flex items-center gap-2 shadow-xl cursor-pointer"
+            >
+              <Plus className="w-5 h-5" />
+              {isAr ? 'مشروع جديد' : 'New Project'}
+            </button>
+          </div>
         </div>
+
+        {walletModalTab && (
+          <CreditsKycPanel
+            lang={lang}
+            authToken={localStorage.getItem('domtak_token')}
+            initialTab={walletModalTab}
+            onClose={() => setWalletModalTab(null)}
+            onWalletUpdated={(w) => {
+              setWalletBalance(w.balanceCredits);
+              setKycStatus(w.kycStatus);
+            }}
+          />
+        )}
 
         {/* New Project Modal / Inline Drawer */}
         {showNewModal && (
@@ -749,6 +820,26 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setWalletModalTab('credits')}
+            className="px-3 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Coins className="w-4 h-4" />
+            {walletBalance !== null ? `${walletBalance.toLocaleString()} ${isAr ? 'كريديت' : 'cr'}` : isAr ? 'المحفظة' : 'Wallet'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setWalletModalTab('kyc')}
+            className={`px-3 py-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 cursor-pointer ${
+              kycStatus === 'approved'
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4" />
+            {kycStatus === 'approved' ? (isAr ? 'KYC ✓' : 'KYC ✓') : 'KYC'}
+          </button>
           <label className="px-3.5 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer">
             <ImageIcon className="w-4 h-4 text-cyan-400" />
             {isAr ? 'رفع غلاف (Cover)' : 'Upload Cover'}
@@ -1154,6 +1245,19 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
           </div>
         )}
       </div>
+
+      {walletModalTab && (
+        <CreditsKycPanel
+          lang={lang}
+          authToken={localStorage.getItem('domtak_token')}
+          initialTab={walletModalTab}
+          onClose={() => setWalletModalTab(null)}
+          onWalletUpdated={(w) => {
+            setWalletBalance(w.balanceCredits);
+            setKycStatus(w.kycStatus);
+          }}
+        />
+      )}
     </div>
   );
 };

@@ -383,3 +383,45 @@ CREATE TABLE IF NOT EXISTS creator_projects (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+-- 25. Creator Credits Wallets (100 Credits = $1.00 USD)
+CREATE TABLE IF NOT EXISTS credit_wallets (
+  user_id TEXT PRIMARY KEY,
+  balance_credits INTEGER NOT NULL DEFAULT 500,
+  lifetime_purchased_credits INTEGER NOT NULL DEFAULT 0,
+  lifetime_spent_credits INTEGER NOT NULL DEFAULT 0,
+  tier TEXT NOT NULL DEFAULT 'starter',
+  updated_at TEXT NOT NULL
+);
+
+-- 26. Credits Ledger & Exact Real API/GPU Cost Tracking (for Live P&L Margin)
+CREATE TABLE IF NOT EXISTS credit_ledger (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  project_id TEXT,
+  action_type TEXT NOT NULL,
+  credits_delta INTEGER NOT NULL,
+  balance_after INTEGER NOT NULL,
+  estimated_api_cost_usd REAL NOT NULL DEFAULT 0,
+  provider TEXT NOT NULL DEFAULT 'domtak',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+-- 27. Creator KYC & Voice/Likeness Consent Verification
+CREATE TABLE IF NOT EXISTS kyc_verifications (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  full_legal_name TEXT NOT NULL,
+  country TEXT NOT NULL DEFAULT 'Jordan',
+  id_document_type TEXT NOT NULL DEFAULT 'national_id',
+  id_document_last4 TEXT DEFAULT '',
+  id_front_url TEXT DEFAULT '',
+  selfie_url TEXT DEFAULT '',
+  voice_consent_signed INTEGER NOT NULL DEFAULT 0,
+  voice_consent_phrase TEXT DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending_review',
+  reviewer_note TEXT DEFAULT '',
+  submitted_at TEXT NOT NULL,
+  reviewed_at TEXT
+);
