@@ -1,5 +1,3 @@
-import express from 'express';
-import multer from 'multer';
 import {
   generateAutoDirectorBlueprint,
   getAutoDirectorBatch,
@@ -10,9 +8,11 @@ import {
 /**
  * Portable Express Router Factory for "CINA Director" (سينا دايركتور — المخرج سينا).
  * Drop this module into ANY Express app with:
- *   app.use('/api/cina-director', createCinaDirectorRouter({ uploadsDir, ... }));
+ *   app.use('/api/cina-director', createCinaDirectorRouter({ express, multer, uploadsDir, ... }));
  */
 export function createCinaDirectorRouter({
+  express,
+  multer,
   uploadsDir,
   getAuthUser = () => null,
   getWalletSummary = null,
@@ -20,6 +20,9 @@ export function createCinaDirectorRouter({
   chargeCredits = null,
   refundCredits = null
 } = {}) {
+  if (!express || !multer) {
+    throw new Error('createCinaDirectorRouter requires { express, multer } from the host app.');
+  }
   const router = express.Router();
   const upload = multer({
     storage: multer.memoryStorage(),

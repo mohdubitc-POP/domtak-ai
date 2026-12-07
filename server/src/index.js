@@ -1567,6 +1567,8 @@ app.get('/api/behavior/insights', (_req, res) => {
 app.use(
   '/api/cina-director',
   createCinaDirectorRouter({
+    express,
+    multer,
     uploadsDir: UPLOADS_DIR,
     getAuthUser,
     getWalletSummary,
