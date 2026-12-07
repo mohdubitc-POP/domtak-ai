@@ -478,3 +478,70 @@ CREATE TABLE IF NOT EXISTS email_verifications (
   verified_at TEXT,
   created_at TEXT NOT NULL
 );
+
+-- 32. Encrypted Admin Secrets Vault (AES-256-GCM — Stripe, Company WhatsApp OTP, Wise, SMTP)
+CREATE TABLE IF NOT EXISTS admin_secrets (
+  secret_key TEXT PRIMARY KEY,
+  category TEXT NOT NULL,
+  label_en TEXT NOT NULL,
+  label_ar TEXT NOT NULL,
+  encrypted_value TEXT NOT NULL DEFAULT '',
+  masked_preview TEXT NOT NULL DEFAULT '',
+  is_secret INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL
+);
+
+-- 33. Dynamic Platform Settings (ZERO hardcoded numbers — thresholds, taxes, transfer fees)
+CREATE TABLE IF NOT EXISTS admin_settings (
+  setting_key TEXT PRIMARY KEY,
+  category TEXT NOT NULL,
+  label_en TEXT NOT NULL,
+  label_ar TEXT NOT NULL,
+  value_text TEXT NOT NULL,
+  value_type TEXT NOT NULL DEFAULT 'number',
+  updated_at TEXT NOT NULL
+);
+
+-- 34. User 2FA Security (WhatsApp OTP + Email OTP — No Google Authenticator required)
+CREATE TABLE IF NOT EXISTS user_security_2fa (
+  user_id TEXT PRIMARY KEY,
+  phone_number TEXT DEFAULT '',
+  twofa_enabled INTEGER NOT NULL DEFAULT 0,
+  twofa_method TEXT NOT NULL DEFAULT 'whatsapp',
+  pending_code TEXT DEFAULT '',
+  pending_expires_at TEXT,
+  updated_at TEXT NOT NULL
+);
+
+-- 35. Creator Bank Accounts (IBAN/SWIFT + Gemini Vision IBAN Certificate Match) & Tax Forms (W-8BEN / W-9)
+CREATE TABLE IF NOT EXISTS creator_payout_profiles (
+  user_id TEXT PRIMARY KEY,
+  tax_residency TEXT NOT NULL DEFAULT 'non_us',
+  tax_form_type TEXT NOT NULL DEFAULT 'W-8BEN',
+  tax_form_signed INTEGER NOT NULL DEFAULT 0,
+  tax_id_last4 TEXT DEFAULT '',
+  tax_signed_name TEXT DEFAULT '',
+  tax_signed_at TEXT,
+  payout_rail TEXT NOT NULL DEFAULT 'swift_iban',
+  bank_name TEXT DEFAULT '',
+  account_holder_name TEXT DEFAULT '',
+  iban_or_account TEXT DEFAULT '',
+  swift_bic TEXT DEFAULT '',
+  bank_country TEXT DEFAULT '',
+  iban_cert_url TEXT DEFAULT '',
+  ai_match_status TEXT NOT NULL DEFAULT 'unverified',
+  ai_match_note TEXT DEFAULT '',
+  bank_status TEXT NOT NULL DEFAULT 'unverified',
+  updated_at TEXT NOT NULL
+);
+
+-- 36. Admin Team Roles & Granular RBAC Permissions (100% DB-Driven)
+CREATE TABLE IF NOT EXISTS admin_team_roles (
+  user_id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL,
+  admin_role TEXT NOT NULL DEFAULT 'support',
+  permissions_json TEXT NOT NULL DEFAULT '[]',
+  is_active INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL
+);

@@ -22,8 +22,18 @@ import {
   getBrainStatus,
   regenerateSingleScene,
   runDirectorBrain,
-  transcribeVoiceBrief
+  transcribeVoiceBrief,
+  verifyImageWithGeminiQC
 } from './vertexBrain.js';
+import {
+  computeCreatorMonthlyStatement,
+  getSettingsMap,
+  listAdminSettings,
+  listMaskedSecrets,
+  saveAdminSecret,
+  sendCompanyWhatsAppOtp,
+  updateAdminSetting
+} from './secretsSettings.js';
 import {
   MODAL_ENGINE_URL,
   getModalHealth,
@@ -341,8 +351,9 @@ app.post('/api/auth/register', (req, res) => {
     VALUES (?, ?, 'My Driving Mix', 'Audio-only favorites ready for Car Mode.', 1, ?)
   `).run(plId, userId, now);
 
-  // Automatically give every new user starter credits from dynamic wallet
-  const wallet = ensureWallet(userId, 200);
+  // Automatically give every new user starter credits from dynamic Admin setting
+  const welcomeCredits = Number(getSettingsMap().welcome_credits ?? 200);
+  const wallet = ensureWallet(userId, welcomeCredits);
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
 
   if (requireEmailCode) {
@@ -408,6 +419,97 @@ app.post('/api/auth/resend-code', (req, res) => {
   ).run(`otp-${uuidv4().slice(0, 8)}`, user.id, email, otpCode, expiresAt, now);
 
   res.json({ ok: true, email, demoCode: process.env.SMTP_HOST ? undefined : otpCode });
+});
+
+// Change Password Anytime (Current Password + New Password + Confirm New Password)
+app.post('/api/auth/change-password', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ error: 'Please sign in first to change your password.' });
+  const { currentPassword, newPassword, confirmNewPassword } = req.body || {};
+  if (!currentPassword || !newPassword || !confirmNewPassword) {
+    return res.status(400).json({ error: 'Current password, new password, and confirmation are required.' });
+  }
+  if (String(newPassword).length < 6) {
+    return res.status(400).json({ error: 'New password must be at least 6 characters.' });
+  }
+  if (String(newPassword) !== String(confirmNewPassword)) {
+    return res.status(400).json({ error: 'New passwords do not match.' });
+  }
+  if (hashPassword(String(currentPassword)) !== user.password_hash) {
+    return res.status(403).json({ error: 'Current password is incorrect.' });
+  }
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(newPassword)), user.id);
+  res.json({ ok: true, message: 'Password updated successfully.' });
+});
+
+// 2FA Security (Company WhatsApp OTP + Email OTP — No Google Authenticator required)
+app.get('/api/auth/2fa/status', (req, res) => {
+  const uid = getAuthUser(req)?.id || 'demo-creator';
+  const row = db.prepare('SELECT * FROM user_security_2fa WHERE user_id = ?').get(uid);
+  res.json({
+    ok: true,
+    userId: uid,
+    twofaEnabled: Boolean(row?.twofa_enabled),
+    twofaMethod: row?.twofa_method || 'whatsapp',
+    phoneNumber: row?.phone_number || ''
+  });
+});
+
+app.post('/api/auth/2fa/send-code', async (req, res) => {
+  try {
+    const uid = getAuthUser(req)?.id || 'demo-creator';
+    const method = req.body?.method === 'email' ? 'email' : 'whatsapp';
+    const phoneNumber = String(req.body?.phoneNumber || '').trim();
+    if (method === 'whatsapp' && !phoneNumber) {
+      return res.status(400).json({ error: 'WhatsApp phone number is required (e.g. +96279...).' });
+    }
+    const code = String(crypto.randomInt(100000, 999999));
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `INSERT INTO user_security_2fa (user_id, phone_number, twofa_enabled, twofa_method, pending_code, pending_expires_at, updated_at)
+       VALUES (?, ?, 0, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         phone_number = CASE WHEN excluded.phone_number != '' THEN excluded.phone_number ELSE user_security_2fa.phone_number END,
+         twofa_method = excluded.twofa_method,
+         pending_code = excluded.pending_code,
+         pending_expires_at = excluded.pending_expires_at,
+         updated_at = excluded.updated_at`
+    ).run(uid, phoneNumber, method, code, expiresAt, now);
+
+    let delivery = { delivered: false, sandbox: true, demoCode: code };
+    if (method === 'whatsapp') {
+      delivery = await sendCompanyWhatsAppOtp({ phoneNumber, code, lang: req.body?.lang || 'ar' });
+    }
+    res.json({ ok: true, method, phoneNumber, ...delivery });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Failed to send 2FA code' });
+  }
+});
+
+app.post('/api/auth/2fa/verify', (req, res) => {
+  const uid = getAuthUser(req)?.id || 'demo-creator';
+  const code = String(req.body?.code || '').trim();
+  const enable = req.body?.enable !== false;
+  const row = db.prepare('SELECT * FROM user_security_2fa WHERE user_id = ?').get(uid);
+  if (!row || !row.pending_code) return res.status(400).json({ error: 'No pending 2FA code. Request a code first.' });
+  if (new Date(row.pending_expires_at).getTime() < Date.now()) {
+    return res.status(400).json({ error: '2FA code expired. Please request a new code.' });
+  }
+  if (row.pending_code !== code) return res.status(400).json({ error: 'Invalid 6-digit 2FA code.' });
+
+  const now = new Date().toISOString();
+  db.prepare(
+    'UPDATE user_security_2fa SET twofa_enabled = ?, pending_code = "", pending_expires_at = NULL, updated_at = ? WHERE user_id = ?'
+  ).run(enable ? 1 : 0, now, uid);
+
+  res.json({
+    ok: true,
+    twofaEnabled: enable,
+    twofaMethod: row.twofa_method,
+    phoneNumber: row.phone_number
+  });
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -2020,17 +2122,342 @@ app.get('/api/credits/admin-margin', (_req, res) => {
   res.json({ ok: true, margin: getAdminMarginReport() });
 });
 
-// --- DYNAMIC ADMIN DASHBOARD CRUD (PACKS, SERVICE PRICING, DISCOUNTS, KYC) ---
+// --- DYNAMIC ADMIN DASHBOARD CRUD (PACKS, SERVICE PRICING, DISCOUNTS, SECRETS, SETTINGS, KYC, BANK, TEAM RBAC) ---
 app.get('/api/admin/config', (_req, res) => {
   const kycSubmissions = db.prepare('SELECT * FROM kyc_verifications ORDER BY submitted_at DESC LIMIT 50').all();
+  const bankProfiles = db.prepare('SELECT * FROM creator_payout_profiles ORDER BY updated_at DESC LIMIT 50').all();
+  const teamRoles = db
+    .prepare('SELECT * FROM admin_team_roles ORDER BY updated_at DESC')
+    .all()
+    .map((r) => ({
+      userId: r.user_id,
+      email: r.email,
+      displayName: r.display_name,
+      adminRole: r.admin_role,
+      permissions: JSON.parse(r.permissions_json || '[]'),
+      active: Boolean(r.is_active),
+      updatedAt: r.updated_at
+    }));
+  const usersList = db
+    .prepare(
+      `SELECT u.id, u.email, u.display_name, u.role, u.country, u.verification_status, u.created_at,
+              COALESCE(w.balance_credits, 0) AS balance_credits
+       FROM users u
+       LEFT JOIN credit_wallets w ON w.user_id = u.id
+       ORDER BY u.created_at DESC
+       LIMIT 100`
+    )
+    .all();
+
   res.json({
     ok: true,
     packs: listAllPacks(false),
     services: listAllServices(false),
     discounts: listAllDiscounts(),
+    secrets: listMaskedSecrets(),
+    settings: listAdminSettings(),
     kycSubmissions,
+    bankProfiles,
+    teamRoles,
+    usersList,
     margin: getAdminMarginReport()
   });
+});
+
+app.post('/api/admin/team', (req, res) => {
+  const { email, displayName, adminRole = 'support', permissions = [], active = true } = req.body || {};
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return res.status(400).json({ error: 'Team member email is required.' });
+  const existingUser = db.prepare('SELECT id, display_name FROM users WHERE email = ?').get(cleanEmail);
+  const existingTeam = db.prepare('SELECT user_id FROM admin_team_roles WHERE email = ?').get(cleanEmail);
+  const uid = existingTeam?.user_id || existingUser?.id || `adm-${uuidv4().slice(0, 8)}`;
+  const name = String(displayName || existingUser?.display_name || cleanEmail.split('@')[0]).trim();
+  const permsJson = JSON.stringify(Array.isArray(permissions) ? permissions : []);
+  const now = new Date().toISOString();
+
+  db.prepare(
+    `INSERT INTO admin_team_roles (user_id, email, display_name, admin_role, permissions_json, is_active, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(email) DO UPDATE SET
+       display_name = excluded.display_name,
+       admin_role = excluded.admin_role,
+       permissions_json = excluded.permissions_json,
+       is_active = excluded.is_active,
+       updated_at = excluded.updated_at`
+  ).run(uid, cleanEmail, name, String(adminRole), permsJson, active ? 1 : 0, now);
+
+  if (existingUser && adminRole === 'super_admin' && active) {
+    db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(existingUser.id);
+  }
+
+  const teamRoles = db
+    .prepare('SELECT * FROM admin_team_roles ORDER BY updated_at DESC')
+    .all()
+    .map((r) => ({
+      userId: r.user_id,
+      email: r.email,
+      displayName: r.display_name,
+      adminRole: r.admin_role,
+      permissions: JSON.parse(r.permissions_json || '[]'),
+      active: Boolean(r.is_active),
+      updatedAt: r.updated_at
+    }));
+  res.json({ ok: true, teamRoles });
+});
+
+app.delete('/api/admin/team/:userId', (req, res) => {
+  db.prepare('DELETE FROM admin_team_roles WHERE user_id = ?').run(req.params.userId);
+  const teamRoles = db
+    .prepare('SELECT * FROM admin_team_roles ORDER BY updated_at DESC')
+    .all()
+    .map((r) => ({
+      userId: r.user_id,
+      email: r.email,
+      displayName: r.display_name,
+      adminRole: r.admin_role,
+      permissions: JSON.parse(r.permissions_json || '[]'),
+      active: Boolean(r.is_active),
+      updatedAt: r.updated_at
+    }));
+  res.json({ ok: true, teamRoles });
+});
+
+app.post('/api/admin/users/:userId/credits', (req, res) => {
+  const uid = req.params.userId;
+  const delta = Math.round(Number(req.body?.delta || 0));
+  const note = String(req.body?.note || 'Admin manual credit adjustment').trim();
+  if (!delta) return res.status(400).json({ error: 'Non-zero delta is required.' });
+
+  const wallet = ensureWallet(uid, 0);
+  const nextBalance = Math.max(0, wallet.balance_credits + delta);
+  const now = new Date().toISOString();
+  db.prepare('UPDATE credit_wallets SET balance_credits = ?, updated_at = ? WHERE user_id = ?').run(nextBalance, now, uid);
+  db.prepare(
+    `INSERT INTO credit_ledger (id, user_id, project_id, action_type, credits_delta, balance_after, estimated_api_cost_usd, provider, note, created_at)
+     VALUES (?, ?, NULL, 'admin_adjust', ?, ?, 0, 'admin', ?, ?)`
+  ).run(`led-${uuidv4().slice(0, 8)}`, uid, delta, nextBalance, note, now);
+
+  res.json({ ok: true, userId: uid, balanceCredits: nextBalance });
+});
+
+app.post('/api/admin/secrets', (req, res) => {
+  try {
+    const secrets = saveAdminSecret(req.body || {});
+    res.json({ ok: true, secrets });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Failed to save encrypted secret' });
+  }
+});
+
+app.post('/api/admin/settings', (req, res) => {
+  try {
+    const settings = updateAdminSetting(req.body || {});
+    res.json({ ok: true, settings });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Failed to update setting' });
+  }
+});
+
+app.post('/api/admin/bank-profiles/:userId/review', (req, res) => {
+  const status = req.body?.status === 'rejected' ? 'rejected' : 'verified';
+  db.prepare('UPDATE creator_payout_profiles SET bank_status = ?, updated_at = ? WHERE user_id = ?').run(
+    status,
+    new Date().toISOString(),
+    req.params.userId
+  );
+  const row = db.prepare('SELECT * FROM creator_payout_profiles WHERE user_id = ?').get(req.params.userId);
+  res.json({ ok: true, profile: row });
+});
+
+// --- CREATOR MONTHLY EARNINGS, TOP COUNTRIES, TAX (W-8BEN/W-9) & BANK IBAN VERIFICATION ---
+app.get('/api/creator/payout-summary', (req, res) => {
+  const user = getAuthUser(req);
+  const uid = user?.id || 'demo-creator';
+  const artistId = user?.artist_id || null;
+
+  const payoutProfile = db.prepare('SELECT * FROM creator_payout_profiles WHERE user_id = ?').get(uid) || null;
+  const kyc = db.prepare('SELECT * FROM kyc_verifications WHERE user_id = ? ORDER BY submitted_at DESC LIMIT 1').get(uid) || null;
+  const sec = db.prepare('SELECT * FROM user_security_2fa WHERE user_id = ?').get(uid) || null;
+
+  // Aggregate real streams/views & top countries from play_events + transactions
+  const playStats = artistId
+    ? db
+        .prepare(
+          `SELECT
+             COALESCE(SUM(CASE WHEN pe.mode IN ('audio', 'car_mode') THEN 1 ELSE 0 END), 0) AS audio_plays,
+             COALESCE(SUM(CASE WHEN pe.mode = 'video' THEN 1 ELSE 0 END), 0) AS video_views
+           FROM play_events pe
+           JOIN tracks t ON t.id = pe.track_id
+           WHERE t.artist_id = ?`
+        )
+        .get(artistId)
+    : db
+        .prepare(
+          `SELECT
+             COALESCE(SUM(CASE WHEN mode IN ('audio', 'car_mode') THEN 1 ELSE 0 END), 0) AS audio_plays,
+             COALESCE(SUM(CASE WHEN mode = 'video' THEN 1 ELSE 0 END), 0) AS video_views
+           FROM play_events`
+        )
+        .get();
+
+  const tipsRow = artistId
+    ? db.prepare('SELECT COALESCE(SUM(amount_usd), 0) AS total FROM transactions WHERE artist_id = ?').get(artistId)
+    : db.prepare('SELECT COALESCE(SUM(amount_usd), 0) AS total FROM transactions').get();
+
+  const topCountries = artistId
+    ? db
+        .prepare(
+          `SELECT pe.country, COUNT(*) AS views,
+                  ROUND(SUM(CASE WHEN pe.mode = 'video' THEN 0.012 ELSE 0.004 END), 2) AS revenue_usd
+           FROM play_events pe
+           JOIN tracks t ON t.id = pe.track_id
+           WHERE t.artist_id = ?
+           GROUP BY pe.country
+           ORDER BY views DESC
+           LIMIT 8`
+        )
+        .all(artistId)
+    : db
+        .prepare(
+          `SELECT country, COUNT(*) AS views,
+                  ROUND(SUM(CASE WHEN mode = 'video' THEN 0.012 ELSE 0.004 END), 2) AS revenue_usd
+           FROM play_events
+           GROUP BY country
+           ORDER BY views DESC
+           LIMIT 8`
+        )
+        .all();
+
+  const audioRev = Number(((playStats?.audio_plays || 0) * 0.004).toFixed(2));
+  const videoRev = Number(((playStats?.video_views || 0) * 0.012).toFixed(2));
+  const adShareRev = Number(((audioRev + videoRev) * 0.55).toFixed(2));
+  const tipsRev = Number((tipsRow?.total || 0).toFixed(2));
+  const grossUsd = Number((audioRev + videoRev + adShareRev + tipsRev).toFixed(2));
+
+  const statement = computeCreatorMonthlyStatement({ grossUsd, payoutProfile });
+
+  res.json({
+    ok: true,
+    userId: uid,
+    kycStatus: kyc?.status || 'unverified',
+    kycLegalName: kyc?.full_legal_name || '',
+    twofaEnabled: Boolean(sec?.twofa_enabled),
+    twofaMethod: sec?.twofa_method || 'whatsapp',
+    payoutProfile,
+    revenueSources: {
+      audioStreams: { count: playStats?.audio_plays || 0, revenueUsd: audioRev },
+      videoViews: { count: playStats?.video_views || 0, revenueUsd: videoRev },
+      adRevenueShareUsd: adShareRev,
+      tipsAndLicensesUsd: tipsRev
+    },
+    topCountries,
+    statement
+  });
+});
+
+app.post('/api/creator/tax-form', (req, res) => {
+  const uid = getAuthUser(req)?.id || 'demo-creator';
+  const { taxResidency = 'non_us', taxFormType = 'W-8BEN', taxIdLast4 = '', signedName = '' } = req.body || {};
+  if (!String(signedName).trim()) {
+    return res.status(400).json({ error: 'Electronic signature (full legal name) is required.' });
+  }
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO creator_payout_profiles (user_id, tax_residency, tax_form_type, tax_form_signed, tax_id_last4, tax_signed_name, tax_signed_at, updated_at)
+     VALUES (?, ?, ?, 1, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       tax_residency = excluded.tax_residency,
+       tax_form_type = excluded.tax_form_type,
+       tax_form_signed = 1,
+       tax_id_last4 = excluded.tax_id_last4,
+       tax_signed_name = excluded.tax_signed_name,
+       tax_signed_at = excluded.tax_signed_at,
+       updated_at = excluded.updated_at`
+  ).run(uid, taxResidency, taxFormType, String(taxIdLast4).slice(-4), String(signedName).trim(), now, now);
+
+  const profile = db.prepare('SELECT * FROM creator_payout_profiles WHERE user_id = ?').get(uid);
+  res.json({ ok: true, payoutProfile: profile });
+});
+
+app.post('/api/creator/bank-account', brainUpload.single('ibanCert'), async (req, res) => {
+  try {
+    const uid = getAuthUser(req)?.id || 'demo-creator';
+    const {
+      payoutRail = 'swift_iban',
+      bankName = '',
+      accountHolderName = '',
+      ibanOrAccount = '',
+      swiftBic = '',
+      bankCountry = ''
+    } = req.body || {};
+
+    if (!bankName.trim() || !accountHolderName.trim() || !ibanOrAccount.trim()) {
+      return res.status(400).json({ error: 'Bank name, account holder name, and IBAN/Account are required.' });
+    }
+
+    let ibanCertUrl = '';
+    let aiMatchStatus = 'pending_review';
+    let aiMatchNote = 'Awaiting Admin review';
+
+    if (req.file?.buffer) {
+      const ext = (path.extname(req.file.originalname || '.png') || '.png').replace(/[^.a-zA-Z0-9]/g, '');
+      const fname = `iban-${uuidv4().slice(0, 8)}${ext}`;
+      fs.writeFileSync(path.join(IMAGES_DIR, fname), req.file.buffer);
+      ibanCertUrl = `/uploads/images/${fname}`;
+
+      // If image uploaded, run Gemini 3.8 Flash Vision check to cross-verify account holder name & IBAN!
+      if ((req.file.mimetype || '').startsWith('image/')) {
+        try {
+          const qc = await verifyImageWithGeminiQC({
+            imageBase64: req.file.buffer.toString('base64'),
+            mimeType: req.file.mimetype,
+            expectedText: `${accountHolderName.trim()} | ${ibanOrAccount.trim()}`
+          });
+          aiMatchStatus = qc?.passed ? 'ai_matched' : 'ai_flagged';
+          aiMatchNote = qc?.reason || qc?.detectedText || 'AI inspected IBAN certificate';
+        } catch {
+          aiMatchStatus = 'pending_review';
+        }
+      }
+    }
+
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO creator_payout_profiles (
+         user_id, payout_rail, bank_name, account_holder_name, iban_or_account, swift_bic,
+         bank_country, iban_cert_url, ai_match_status, ai_match_note, bank_status, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         payout_rail = excluded.payout_rail,
+         bank_name = excluded.bank_name,
+         account_holder_name = excluded.account_holder_name,
+         iban_or_account = excluded.iban_or_account,
+         swift_bic = excluded.swift_bic,
+         bank_country = excluded.bank_country,
+         iban_cert_url = CASE WHEN excluded.iban_cert_url != '' THEN excluded.iban_cert_url ELSE creator_payout_profiles.iban_cert_url END,
+         ai_match_status = excluded.ai_match_status,
+         ai_match_note = excluded.ai_match_note,
+         bank_status = 'pending_review',
+         updated_at = excluded.updated_at`
+    ).run(
+      uid,
+      payoutRail,
+      bankName.trim(),
+      accountHolderName.trim(),
+      ibanOrAccount.trim(),
+      swiftBic.trim(),
+      bankCountry.trim(),
+      ibanCertUrl,
+      aiMatchStatus,
+      aiMatchNote,
+      now
+    );
+
+    const profile = db.prepare('SELECT * FROM creator_payout_profiles WHERE user_id = ?').get(uid);
+    res.json({ ok: true, payoutProfile: profile });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Failed to save bank account' });
+  }
 });
 
 app.post('/api/admin/packs', (req, res) => {
@@ -2802,6 +3229,7 @@ const CLIENT_DIST = path.join(__dirname, '..', '..', 'client', 'dist');
 if (fs.existsSync(CLIENT_DIST)) {
   app.use(
     express.static(CLIENT_DIST, {
+      dotfiles: 'allow',
       setHeaders: (res, filePath) => {
         if (filePath.endsWith('.html')) {
           res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -2811,7 +3239,7 @@ if (fs.existsSync(CLIENT_DIST)) {
   );
   app.get('/{*splat}', (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    res.sendFile(path.join(CLIENT_DIST, 'index.html'));
+    res.sendFile(path.join(CLIENT_DIST, 'index.html'), { dotfiles: 'allow' });
   });
 }
 

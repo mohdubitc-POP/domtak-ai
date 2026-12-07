@@ -12,7 +12,10 @@ import {
   XCircle,
   ArrowLeft,
   RefreshCw,
-  Loader2
+  Loader2,
+  KeyRound,
+  Settings2,
+  Users
 } from 'lucide-react';
 import { DomTakSelect } from './DomTakSelect';
 
@@ -91,7 +94,7 @@ interface AdminDashboardProps {
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) => {
   const isAr = lang === 'ar';
-  const [tab, setTab] = useState<'packs' | 'services' | 'discounts' | 'kyc' | 'margin'>('packs');
+  const [tab, setTab] = useState<'packs' | 'services' | 'discounts' | 'secrets' | 'settings' | 'kyc' | 'team' | 'margin'>('packs');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -99,8 +102,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) 
   const [packs, setPacks] = useState<AdminPack[]>([]);
   const [services, setServices] = useState<AdminService[]>([]);
   const [discounts, setDiscounts] = useState<AdminDiscount[]>([]);
+  const [secrets, setSecrets] = useState<Array<{ secretKey: string; category: string; labelEn: string; labelAr: string; maskedPreview: string; configured: boolean; source: string; isSecret: boolean }>>([]);
+  const [secretDrafts, setSecretDrafts] = useState<Record<string, string>>({});
+  const [settings, setSettings] = useState<Array<{ settingKey: string; category: string; labelEn: string; labelAr: string; value: string; valueType: string }>>([]);
   const [kycRows, setKycRows] = useState<KycRow[]>([]);
+  const [bankRows, setBankRows] = useState<Array<{ user_id: string; bank_name: string; account_holder_name: string; iban_or_account: string; swift_bic: string; bank_country: string; payout_rail: string; ai_match_status: string; ai_match_note: string; bank_status: string }>>([]);
+  const [teamRows, setTeamRows] = useState<Array<{ userId: string; email: string; displayName: string; adminRole: string; permissions: string[]; active: boolean }>>([]);
+  const [usersList, setUsersList] = useState<Array<{ id: string; email: string; display_name: string; role: string; country: string; verification_status: string; balance_credits: number }>>([]);
   const [margin, setMargin] = useState<MarginReport | null>(null);
+
+  // New Team Member Form
+  const ALL_PERMS = ['packs', 'services', 'discounts', 'secrets', 'settings', 'kyc', 'margin', 'team'];
+  const ROLE_PRESETS: Record<string, string[]> = {
+    super_admin: ALL_PERMS,
+    finance_manager: ['packs', 'services', 'discounts', 'settings', 'margin'],
+    kyc_reviewer: ['kyc'],
+    pricing_manager: ['packs', 'services', 'discounts'],
+    support: ['kyc', 'margin']
+  };
+  const [newMember, setNewMember] = useState({
+    email: '',
+    displayName: '',
+    adminRole: 'finance_manager',
+    permissions: ROLE_PRESETS.finance_manager
+  });
 
   // New Pack Form
   const [newPack, setNewPack] = useState({
@@ -142,7 +167,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) 
         setPacks(data.packs || []);
         setServices(data.services || []);
         setDiscounts(data.discounts || []);
+        setSecrets(data.secrets || []);
+        setSettings(data.settings || []);
         setKycRows(data.kycSubmissions || []);
+        setBankRows(data.bankProfiles || []);
+        setTeamRows(data.teamRoles || []);
+        setUsersList(data.usersList || []);
         setMargin(data.margin || null);
       }
     } finally {
@@ -252,6 +282,95 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) 
     }
   };
 
+  const saveSecretKey = async (secretKey: string) => {
+    const val = secretDrafts[secretKey] ?? '';
+    setSaving(true);
+    try {
+      const res = await fetch('/api/admin/secrets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secretKey, value: val })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setSecrets(data.secrets || []);
+        setSecretDrafts((prev) => ({ ...prev, [secretKey]: '' }));
+        flash(isAr ? `تم تشفير وحفظ ${secretKey} بنجاح 🔒` : `Encrypted & saved ${secretKey} 🔒`);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveSettingVal = async (settingKey: string, value: string) => {
+    setSaving(true);
+    try {
+      const res = await fetch('/api/admin/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settingKey, value })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setSettings(data.settings || []);
+        flash(isAr ? 'تم تحديث الإعداد الديناميكي ✅' : 'Dynamic setting updated ✅');
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reviewBank = async (userId: string, status: 'verified' | 'rejected') => {
+    const res = await fetch(`/api/admin/bank-profiles/${userId}/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status })
+    });
+    if (res.ok) {
+      await loadConfig();
+      flash(status === 'verified' ? (isAr ? 'تم اعتماد الحساب البنكي ✅' : 'Bank Account Verified ✅') : isAr ? 'تم رفض الحساب البنكي' : 'Bank Rejected');
+    }
+  };
+
+  const saveTeamMember = async (member: { email: string; displayName: string; adminRole: string; permissions: string[]; active?: boolean }) => {
+    setSaving(true);
+    try {
+      const res = await fetch('/api/admin/team', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...member, active: member.active ?? true })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setTeamRows(data.teamRoles || []);
+        flash(isAr ? 'تم حفظ صلاحيات العضو بنجاح ✅' : 'Team permissions saved ✅');
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const removeTeamMember = async (userId: string) => {
+    const res = await fetch(`/api/admin/team/${userId}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (res.ok) {
+      setTeamRows(data.teamRoles || []);
+      flash(isAr ? 'تم سحب صلاحيات الأدمن' : 'Admin access revoked');
+    }
+  };
+
+  const adjustUserCredits = async (userId: string, delta: number) => {
+    const res = await fetch(`/api/admin/users/${userId}/credits`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ delta, note: `Admin manual ${delta > 0 ? '+' : ''}${delta} credits` })
+    });
+    if (res.ok) {
+      await loadConfig();
+      flash(isAr ? `تم تعديل رصيد المستخدم (${delta > 0 ? '+' : ''}${delta} كريديت) ✅` : `User credits adjusted (${delta > 0 ? '+' : ''}${delta}) ✅`);
+    }
+  };
+
   return (
     <div dir={isAr ? 'rtl' : 'ltr'} className="min-h-screen bg-zinc-950 text-zinc-100 p-4 md:p-8">
       <div className="max-w-7xl mx-auto space-y-6">
@@ -298,7 +417,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) 
             { id: 'packs', icon: Coins, ar: 'باقات الكريديت', en: 'Credit Packs' },
             { id: 'services', icon: Sliders, ar: 'أسعار الخدمات', en: 'Service Pricing' },
             { id: 'discounts', icon: Tag, ar: 'الخصومات والكوبونات', en: 'Discounts & Promos' },
-            { id: 'kyc', icon: ShieldCheck, ar: 'طلبات الـ KYC', en: 'KYC Queue' },
+            { id: 'secrets', icon: KeyRound, ar: 'المفاتيح والتكاملات 🔒', en: 'Secrets & Integrations 🔒' },
+            { id: 'settings', icon: Settings2, ar: 'إعدادات الضرائب والسحب', en: 'Tax & Payout Settings' },
+            { id: 'kyc', icon: ShieldCheck, ar: 'الـ KYC والبنوك', en: 'KYC & Banks' },
+            { id: 'team', icon: Users, ar: 'الفريق والصلاحيات والمستخدمين', en: 'Team RBAC & Users' },
             { id: 'margin', icon: TrendingUp, ar: 'الأرباح والهامش (P&L)', en: 'Live P&L Margin' }
           ].map((t) => {
             const Icon = t.icon;
@@ -779,8 +901,122 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) 
               </div>
             )}
 
-            {/* TAB 4: KYC REVIEW TABLE */}
+            {/* TAB: ENCRYPTED SECRETS VAULT (AES-256-GCM — Stripe, WhatsApp OTP, Wise, SMTP) */}
+            {tab === 'secrets' && (
+              <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 overflow-x-auto">
+                <div className="px-4 py-3 border-b border-zinc-800 bg-zinc-950 text-xs text-zinc-400">
+                  {isAr
+                    ? '🔒 جميع المفاتيح تُشفّر فوراً بـ AES-256-GCM ولا تُرسل أبداً كنص صريح للمتصفح بعد الحفظ (تعمل مع Google Cloud Secret Manager عبر DOMTAK_MASTER_KEY).'
+                    : '🔒 All keys are encrypted with AES-256-GCM and never returned in plaintext to the browser (backed by DOMTAK_MASTER_KEY in Google Cloud Secret Manager).'}
+                </div>
+                <table className="w-full text-xs text-start">
+                  <thead className="bg-zinc-950 text-zinc-400 border-b border-zinc-800">
+                    <tr>
+                      <th className="p-3">{isAr ? 'النظام' : 'System'}</th>
+                      <th className="p-3">{isAr ? 'المفتاح' : 'Key'}</th>
+                      <th className="p-3">{isAr ? 'الحالة' : 'Status'}</th>
+                      <th className="p-3">{isAr ? 'إدخال / تحديث القيمة' : 'Set / Rotate Value'}</th>
+                      <th className="p-3">{isAr ? 'حفظ' : 'Save'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/70">
+                    {secrets.map((s) => (
+                      <tr key={s.secretKey} className="hover:bg-zinc-800/30">
+                        <td className="p-2.5 uppercase font-extrabold text-violet-300">{s.category}</td>
+                        <td className="p-2.5">
+                          <div className="font-bold text-white">{isAr ? s.labelAr : s.labelEn}</div>
+                          <div className="text-[10px] font-mono text-zinc-500">{s.secretKey}</div>
+                        </td>
+                        <td className="p-2.5">
+                          {s.configured ? (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-mono font-bold">
+                              ✓ {s.maskedPreview || 'Configured'}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400">Not set</span>
+                          )}
+                        </td>
+                        <td className="p-2.5">
+                          <input
+                            type={s.isSecret ? 'password' : 'text'}
+                            value={secretDrafts[s.secretKey] || ''}
+                            onChange={(e) => setSecretDrafts((prev) => ({ ...prev, [s.secretKey]: e.target.value }))}
+                            placeholder={isAr ? 'الصق القيمة الجديدة هنا...' : 'Paste new value...'}
+                            className="w-64 rounded-lg bg-zinc-950 border border-zinc-700 px-2.5 py-1.5 text-white font-mono"
+                          />
+                        </td>
+                        <td className="p-2.5">
+                          <button
+                            type="button"
+                            onClick={() => saveSecretKey(s.secretKey)}
+                            disabled={saving || !secretDrafts[s.secretKey]}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            {isAr ? 'تشفير وحفظ' : 'Encrypt & Save'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* TAB: DYNAMIC PLATFORM SETTINGS (TAXES, FEES, THRESHOLDS) */}
+            {tab === 'settings' && (
+              <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 overflow-x-auto">
+                <table className="w-full text-xs text-start">
+                  <thead className="bg-zinc-950 text-zinc-400 border-b border-zinc-800">
+                    <tr>
+                      <th className="p-3">{isAr ? 'القسم' : 'Category'}</th>
+                      <th className="p-3">{isAr ? 'الإعداد' : 'Setting'}</th>
+                      <th className="p-3">{isAr ? 'القيمة الحالية' : 'Value'}</th>
+                      <th className="p-3">{isAr ? 'حفظ' : 'Save'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/70">
+                    {settings.map((st, idx) => (
+                      <tr key={st.settingKey} className="hover:bg-zinc-800/30">
+                        <td className="p-2.5 uppercase font-bold text-cyan-300">{st.category}</td>
+                        <td className="p-2.5">
+                          <div className="font-bold text-white">{isAr ? st.labelAr : st.labelEn}</div>
+                          <div className="text-[10px] font-mono text-zinc-500">{st.settingKey}</div>
+                        </td>
+                        <td className="p-2.5">
+                          <input
+                            type="number"
+                            step="0.5"
+                            value={st.value}
+                            onChange={(e) => {
+                              const next = [...settings];
+                              next[idx] = { ...st, value: e.target.value };
+                              setSettings(next);
+                            }}
+                            className="w-28 rounded-lg bg-zinc-950 border border-zinc-700 px-2.5 py-1.5 text-amber-300 font-bold"
+                          />
+                        </td>
+                        <td className="p-2.5">
+                          <button
+                            type="button"
+                            onClick={() => saveSettingVal(st.settingKey, st.value)}
+                            disabled={saving}
+                            className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            {isAr ? 'حفظ' : 'Save'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* TAB 4: KYC & BANK ACCOUNTS REVIEW TABLE */}
             {tab === 'kyc' && (
+              <div className="space-y-4">
               <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 overflow-x-auto">
                 <table className="w-full text-xs text-start">
                   <thead className="bg-zinc-950 text-zinc-400 border-b border-zinc-800">
@@ -851,6 +1087,246 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) 
                     )}
                   </tbody>
                 </table>
+              </div>
+
+              {/* Creator Bank Accounts / IBAN Review Table */}
+              <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 overflow-x-auto">
+                <div className="px-4 py-3 border-b border-zinc-800 bg-zinc-950 text-xs font-extrabold text-cyan-300">
+                  {isAr ? '🏦 مراجعة الحسابات البنكية وشهادات الـ IBAN' : '🏦 Creator Bank Accounts & IBAN Certificates'}
+                </div>
+                <table className="w-full text-xs text-start">
+                  <thead className="bg-zinc-950 text-zinc-400 border-b border-zinc-800">
+                    <tr>
+                      <th className="p-3">{isAr ? 'صاحب الحساب' : 'Holder'}</th>
+                      <th className="p-3">{isAr ? 'البنك / الدولة' : 'Bank / Country'}</th>
+                      <th className="p-3">IBAN / SWIFT</th>
+                      <th className="p-3">{isAr ? 'فحص Gemini Vision' : 'AI Cert Match'}</th>
+                      <th className="p-3">{isAr ? 'الحالة' : 'Status'}</th>
+                      <th className="p-3">{isAr ? 'القرار' : 'Review'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/70">
+                    {bankRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="p-6 text-center text-zinc-500">
+                          {isAr ? 'لا توجد حسابات بنكية مرسلة بعد.' : 'No creator bank accounts submitted yet.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      bankRows.map((b) => (
+                        <tr key={b.user_id} className="hover:bg-zinc-800/30">
+                          <td className="p-2.5 font-bold text-white">{b.account_holder_name || b.user_id}</td>
+                          <td className="p-2.5 text-zinc-300">{b.bank_name} ({b.bank_country})</td>
+                          <td className="p-2.5 font-mono text-cyan-300">{b.iban_or_account} {b.swift_bic ? `/ ${b.swift_bic}` : ''}</td>
+                          <td className="p-2.5 text-amber-300">{b.ai_match_status}</td>
+                          <td className="p-2.5 font-bold text-emerald-300">{b.bank_status}</td>
+                          <td className="p-2.5 flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => reviewBank(b.user_id, 'verified')}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+                            >
+                              {isAr ? 'اعتماد' : 'Verify'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => reviewBank(b.user_id, 'rejected')}
+                              className="px-2.5 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white font-bold cursor-pointer"
+                            >
+                              {isAr ? 'رفض' : 'Reject'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              </div>
+            )}
+
+            {/* TAB: TEAM RBAC & PLATFORM USERS */}
+            {tab === 'team' && (
+              <div className="space-y-5">
+                {/* Add Team Member with Granular Permissions */}
+                <div className="rounded-2xl bg-zinc-900 border border-violet-500/30 p-4 space-y-3">
+                  <div className="text-xs font-extrabold text-violet-300 flex items-center gap-1.5">
+                    <Plus className="w-4 h-4" />
+                    {isAr ? 'إضافة عضو لفريق الأدمن وتحديد صلاحياته بدقة (RBAC)' : 'Grant Admin Team Member Role & Granular Permissions'}
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-2 text-xs">
+                    <input
+                      placeholder={isAr ? 'البريد الإلكتروني للعضو' : 'Team member email'}
+                      value={newMember.email}
+                      onChange={(e) => setNewMember({ ...newMember, email: e.target.value })}
+                      className="rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2 text-white"
+                    />
+                    <input
+                      placeholder={isAr ? 'الاسم' : 'Display name'}
+                      value={newMember.displayName}
+                      onChange={(e) => setNewMember({ ...newMember, displayName: e.target.value })}
+                      className="rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2 text-white"
+                    />
+                    <DomTakSelect
+                      dir={isAr ? 'rtl' : 'ltr'}
+                      value={newMember.adminRole}
+                      onChange={(role) => setNewMember({ ...newMember, adminRole: role, permissions: ROLE_PRESETS[role] || [] })}
+                      options={[
+                        { value: 'super_admin', label: isAr ? 'سوبر أدمن (كل الصلاحيات)' : 'Super Admin (All)' },
+                        { value: 'finance_manager', label: isAr ? 'مسؤول المالية والأسعار' : 'Finance & Pricing Manager' },
+                        { value: 'kyc_reviewer', label: isAr ? 'مراجع الـ KYC والبنوك' : 'KYC & Banks Reviewer' },
+                        { value: 'pricing_manager', label: isAr ? 'مسؤول الباقات والخصومات' : 'Packs & Promos Manager' },
+                        { value: 'support', label: isAr ? 'دعم فني ومراقبة' : 'Support & Ops' }
+                      ]}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newMember.email.trim()) return;
+                        saveTeamMember(newMember);
+                        setNewMember({ email: '', displayName: '', adminRole: 'finance_manager', permissions: ROLE_PRESETS.finance_manager });
+                      }}
+                      className="rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-extrabold px-3 py-2 cursor-pointer"
+                    >
+                      {isAr ? '+ منح الصلاحية' : '+ Grant Access'}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {ALL_PERMS.map((perm) => {
+                      const active = newMember.permissions.includes(perm);
+                      return (
+                        <button
+                          key={perm}
+                          type="button"
+                          onClick={() => {
+                            const next = active
+                              ? newMember.permissions.filter((p) => p !== perm)
+                              : [...newMember.permissions, perm];
+                            setNewMember({ ...newMember, permissions: next });
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                            active
+                              ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                              : 'bg-zinc-950 border-zinc-800 text-zinc-500'
+                          }`}
+                        >
+                          {active ? '✓ ' : '+ '}
+                          {perm}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Admin Team Table */}
+                <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 overflow-x-auto">
+                  <div className="px-4 py-3 border-b border-zinc-800 bg-zinc-950 text-xs font-extrabold text-white">
+                    {isAr ? '🛡️ فريق الأدمن الحالي وصلاحياته' : '🛡️ Active Admin Team & Permissions'}
+                  </div>
+                  <table className="w-full text-xs text-start">
+                    <thead className="bg-zinc-950 text-zinc-400 border-b border-zinc-800">
+                      <tr>
+                        <th className="p-3">{isAr ? 'الاسم والإيميل' : 'Member'}</th>
+                        <th className="p-3">{isAr ? 'الدور' : 'Role'}</th>
+                        <th className="p-3">{isAr ? 'الصلاحيات المفعّلة' : 'Permissions'}</th>
+                        <th className="p-3">{isAr ? 'إزالة' : 'Revoke'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-800/70">
+                      {teamRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="p-6 text-center text-zinc-500">
+                            {isAr ? 'لم يتم إضافة أعضاء لفريق الأدمن بعد — أضف أول سوبر أدمن أو موظف من فوق.' : 'No admin team members added yet.'}
+                          </td>
+                        </tr>
+                      ) : (
+                        teamRows.map((m) => (
+                          <tr key={m.userId}>
+                            <td className="p-3">
+                              <div className="font-bold text-white">{m.displayName}</div>
+                              <div className="text-[11px] text-zinc-400">{m.email}</div>
+                            </td>
+                            <td className="p-3 font-mono font-bold text-violet-300">{m.adminRole}</td>
+                            <td className="p-3">
+                              <div className="flex flex-wrap gap-1">
+                                {m.permissions.map((p) => (
+                                  <span key={p} className="px-2 py-0.5 rounded-full bg-zinc-800 text-emerald-300 text-[10px] font-bold">
+                                    {p}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="p-3">
+                              <button
+                                type="button"
+                                onClick={() => removeTeamMember(m.userId)}
+                                className="p-1.5 rounded-lg bg-zinc-800 hover:bg-rose-600 text-zinc-300 hover:text-white cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* All Platform Users & Manual Credit Control */}
+                <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 overflow-x-auto">
+                  <div className="px-4 py-3 border-b border-zinc-800 bg-zinc-950 text-xs font-extrabold text-cyan-300">
+                    {isAr ? '👥 مستخدمو ومبدعو المنصة (تحكم مباشر بالكريديت)' : '👥 Platform Users & Creators (Direct Credit Control)'}
+                  </div>
+                  <table className="w-full text-xs text-start">
+                    <thead className="bg-zinc-950 text-zinc-400 border-b border-zinc-800">
+                      <tr>
+                        <th className="p-3">{isAr ? 'المستخدم' : 'User'}</th>
+                        <th className="p-3">{isAr ? 'الدور' : 'Role'}</th>
+                        <th className="p-3">{isAr ? 'الدولة' : 'Country'}</th>
+                        <th className="p-3">{isAr ? 'التوثيق' : 'Verification'}</th>
+                        <th className="p-3">{isAr ? 'رصيد الكريديت' : 'Credits'}</th>
+                        <th className="p-3">{isAr ? 'تعديل الرصيد' : 'Adjust Credits'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-800/70">
+                      {usersList.map((u) => (
+                        <tr key={u.id}>
+                          <td className="p-2.5">
+                            <div className="font-bold text-white">{u.display_name}</div>
+                            <div className="text-[10px] text-zinc-400">{u.email}</div>
+                          </td>
+                          <td className="p-2.5 font-mono text-violet-300">{u.role}</td>
+                          <td className="p-2.5 text-zinc-300">{u.country}</td>
+                          <td className="p-2.5 text-zinc-300">{u.verification_status}</td>
+                          <td className="p-2.5 font-extrabold text-amber-300">{Number(u.balance_credits || 0).toLocaleString()}</td>
+                          <td className="p-2.5 flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => adjustUserCredits(u.id, 100)}
+                              className="px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 font-bold cursor-pointer"
+                            >
+                              +100
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => adjustUserCredits(u.id, 500)}
+                              className="px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 font-bold cursor-pointer"
+                            >
+                              +500
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => adjustUserCredits(u.id, -100)}
+                              className="px-2 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/40 text-rose-300 font-bold cursor-pointer"
+                            >
+                              -100
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
 

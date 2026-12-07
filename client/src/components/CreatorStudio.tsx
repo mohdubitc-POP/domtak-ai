@@ -28,6 +28,7 @@ import { createArtist, fetchCreatorAnalytics, requestPayout, uploadTrack } from 
 import type { Lang } from '../i18n';
 import { StudioSeriesTaksManager } from './StudioSeriesTaksManager';
 import { StudioDirectorBrain } from './StudioDirectorBrain';
+import { CreatorFinanceSecurityHub } from './CreatorFinanceSecurityHub';
 
 interface CreatorStudioProps {
   lang: Lang;
@@ -343,7 +344,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
           }`}
         >
           <Wallet className="w-4 h-4 text-emerald-400" />
-          {ar ? 'المحفظة والأرباح والسحب' : 'Wallet & Payouts'}
+          {ar ? 'الأرباح والضرائب والبنك والأمان' : 'Earnings, Tax, Bank & 2FA'}
         </button>
         <button
           type="button"
@@ -533,9 +534,12 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
         </div>
       )}
 
-      {/* TAB 2: WALLET, EARNINGS & PAYOUTS */}
-      {studioTab === 'wallet' && dashboard && (
+      {/* TAB 2: WALLET, EARNINGS, TAX (W-8BEN/W-9), BANK (IBAN) & 2FA SECURITY */}
+      {studioTab === 'wallet' && (
         <div className="space-y-6">
+        <CreatorFinanceSecurityHub lang={lang} />
+        {dashboard && (
+        <>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-5">
             <div className="flex items-center justify-between text-zinc-400 text-xs font-medium">
@@ -679,6 +683,8 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
           </div>
         </div>
       )}
+        </>
+        )}
         </div>
       )}
 

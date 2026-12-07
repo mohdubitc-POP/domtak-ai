@@ -250,6 +250,33 @@ Designed so creators can leave and return anytime (`يروح ويرجع`) with d
    - **Global & MENA Creators (Jordan, Egypt, KSA, Morocco, etc.):** **Tipalti** or **Payoneer Enterprise** or **Wise Business API** (supports 190+ countries in local currency via IBAN/SWIFT/local rails with automated **W-8BEN / W-8BEN-E** collection & OFAC sanctions screening).
 3. **Compliance & Payout Safety Gates:**
    - Payouts unlock ONLY after: **Email Verified + KYC Approved + 2FA Enabled (TOTP or WhatsApp) + Tax Form Signed (W-9 for US / W-8BEN for non-US)** + **14-day anti-fraud clearing hold** on ad/tip revenue.
+4. **Bank Account / IBAN Ownership Verification (Already Have Stripe + Wise Business!):**
+   - **Rule:** Zero third-party bank accounts — `account_holder_name` MUST strictly match the verified KYC Legal Name (or verified Studio/Label entity name).
+   - **Local Rails (US ACH / EU SEPA / UK Faster Payments / Stripe Connect / Wise local):** **Micro-Deposit Verification** (send 2 random cent amounts like `$0.17` & `$0.43` or a `DOMTAK-XXXXXX` memo code; creator confirms exact amounts inside DomTak before bank is marked `verified`).
+   - **SWIFT / MENA IBANs (Jordan, Egypt, KSA, etc. where wire fees make micro-deposits expensive):** Creator uploads official **Bank IBAN Certificate / Statement PDF** from their banking app → **`Gemini 3.8 Flash Vision`** auto-verifies that the Legal Name + IBAN match their approved KYC ID → Admin 1-click approves!
+5. **Deployment Discipline:** Always batch changes locally and deploy ONLY once an entire milestone batch is finished and explicitly approved by the user.
+
+---
+
+## 12. Enterprise Secrets Vault & Dynamic Integrations Architecture (Batch 2 Spec)
+- **Zero Plaintext Secrets in Code, GitHub, or Frontend:**
+  - All third-party API keys are entered via **Admin Dashboard → Integrations & Secrets** and stored **AES-256-GCM encrypted** in `admin_secrets` (using `DOMTAK_MASTER_KEY` mounted from **Google Cloud Secret Manager**) with optional direct sync to **GCP Secret Manager** (`secretmanager.googleapis.com` on `ubitcbro-domtak`).
+  - Once saved, the API **never** returns raw secret values to the browser — only masked status (`sk_live_••••9x2A`, `Configured ✅`) + live "Test Connection" button.
+- **Dynamic Integrations Managed in Admin:**
+  1. **Stripe:** `STRIPE_PUBLISHABLE_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_MODE` (`sandbox`/`live`).
+  2. **Company WhatsApp OTP Utility:** `WHATSAPP_OTP_API_URL`, `WHATSAPP_OTP_API_KEY`, `WHATSAPP_OTP_SENDER` (connects directly to owner's existing company WhatsApp OTP utility).
+  3. **Wise Business Payouts:** `WISE_API_TOKEN`, `WISE_PROFILE_ID`.
+  4. **Email SMTP (Email OTP):** `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`.
+  5. **Dynamic Platform Settings (`admin_settings` table):** `welcome_credits`, `kyc_trigger_usd`, `min_payout_usd`, `payout_hold_days`, `require_2fa_for_payouts`.
+- **Batch 2 Completed & Deployed (`36` DB Tables Total):**
+  1. **Tables 32–36:** `admin_secrets` (AES-256-GCM encrypted vault), `admin_settings` (dynamic taxes/fees/thresholds), `user_security_2fa` (WhatsApp/Email OTP 2FA), `creator_payout_profiles` (W-8BEN/W-9 + IBAN/SWIFT + Gemini Vision certificate match), `admin_team_roles` (RBAC team permissions).
+  2. **Backend (`server/src/secretsSettings.js` + `server/src/index.js`):** `encryptSecret()`, `decryptSecret()`, `saveAdminSecret()`, `listMaskedSecrets()`, `listAdminSettings()`, `updateAdminSetting()`, `sendCompanyWhatsAppOtp()`, `computeCreatorMonthlyStatement()`; routes `/api/admin/secrets`, `/api/admin/settings`, `/api/admin/bank-profiles/:userId/review`, `/api/admin/team`, `/api/admin/users/:userId/credits`, `/api/auth/change-password`, `/api/auth/2fa/*`, `/api/creator/payout-summary`, `/api/creator/tax-form`, `/api/creator/bank-account`.
+  3. **Frontend (`AdminDashboard.tsx` + `CreatorFinanceSecurityHub.tsx`):** Encrypted Secrets Vault tab, Dynamic Tax/Fee/Threshold Settings tab, Bank IBAN review table, Team RBAC & Users Credit Control tab, Creator Monthly Earnings Statement (with Top Countries, US Tax 0% vs 30%, Transfer Fees, Net Payout), Electronic W-8BEN/W-9 signing, IBAN Certificate upload, Change Password, and Company WhatsApp/Email 2FA!
+- **Next Batch (Batch 3):** Deep-dive into the **Ad Brain (`/ads` formats, placements, dynamic pricing, targeting)** + **User Behavior & Recommendation Brain (`Taks` / Series / Music / Videos)**, followed by live Stripe Checkout + PostgreSQL + locking `/admin` with Super-Admin RBAC gate.
+
+
+
+
 
 
 
