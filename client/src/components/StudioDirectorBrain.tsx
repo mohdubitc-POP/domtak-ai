@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Sparkles,
   Mic,
@@ -10,7 +10,6 @@ import {
   Wand2,
   CheckCircle2,
   Loader2,
-  Volume2,
   Film,
   Send,
   Tv,
@@ -18,7 +17,17 @@ import {
   Smile,
   Globe,
   MessageSquare,
-  Users
+  Users,
+  Plus,
+  ArrowLeft,
+  FolderOpen,
+  RefreshCw,
+  Rocket,
+  Sliders,
+  Trash2,
+  ArrowUp,
+  ArrowDown,
+  Headphones
 } from 'lucide-react';
 import type { Artist } from '../types';
 import type { Lang } from '../i18n';
@@ -26,16 +35,6 @@ import type { Lang } from '../i18n';
 interface StudioDirectorBrainProps {
   lang: Lang;
   artists: Artist[];
-}
-
-interface ConceptSuggestion {
-  id: string;
-  titleAr: string;
-  titleEn: string;
-  pitchAr: string;
-  pitchEn: string;
-  stageOrLocation: string;
-  recommended?: boolean;
 }
 
 interface DirectorScene {
@@ -49,82 +48,215 @@ interface DirectorScene {
   ltxPrompt: string;
 }
 
-interface BrainResult {
-  directorReply?: string;
-  voiceTranscript?: string;
-  songAnalysis?: {
-    detectedLyricsExcerpt?: string;
-    dialect?: string;
-    mood?: string;
-    detectedInstruments?: string[];
-    estimatedBpm?: number;
-  };
-  suggestions?: ConceptSuggestion[];
-  directorPlan?: {
-    format?: string;
-    projectTitle?: string;
+interface StudioEpisode {
+  id: string;
+  seasonNumber: number;
+  episodeNumber: number;
+  title: string;
+  status: 'draft' | 'published';
+  publishedEpisodeId?: string | null;
+  scenes?: DirectorScene[];
+}
+
+interface StudioProject {
+  id: string;
+  artistId?: string | null;
+  creatorName: string;
+  format: string;
+  title: string;
+  titleAr: string;
+  description: string;
+  coverUrl?: string | null;
+  audioUrl?: string | null;
+  videoUrl?: string | null;
+  status: 'draft' | 'published';
+  publishedRefType?: string | null;
+  publishedRefId?: string | null;
+  effects: { lut: string; transition: string; subtitles: boolean };
+  plan: {
     selectedConcept?: string;
     resolution?: { width: number; height: number; fps: number };
     crowdTalkIntro?: { enabled: boolean; dialect: string; text: string };
     characters?: { name: string; role: string; fluxPortraitPrompt: string }[];
     masterFluxPrompt?: string;
-    stageWideFluxPrompt?: string;
     scenes?: DirectorScene[];
   };
+  chatHistory: { role: 'user' | 'director'; text: string }[];
+  episodes: StudioEpisode[];
+  updatedAt: string;
+}
+
+interface ConceptSuggestion {
+  id: string;
+  titleAr: string;
+  titleEn: string;
+  pitchAr: string;
+  pitchEn: string;
+  recommended?: boolean;
 }
 
 const FORMAT_CARDS = [
-  { id: 'ai_series', ar: 'مسلسل AI', en: 'AI Series', descAr: 'مواسم، حلقات، شخصيات وحوار مشهد بمشهد', descEn: 'Seasons, episodes, characters & dialogue', icon: Tv, needsMusic: false },
-  { id: 'music_video', ar: 'فيديو كليب', en: 'Music Video', descAr: 'قصة وسيناريو درامي على كلمات الأغنية', descEn: 'Story-driven music video from lyrics', icon: Film, needsMusic: true },
-  { id: 'taks_9_16', ar: 'تَكّات / ريلز', en: 'Taks / Reels 9:16', descAr: 'فيديو عمودي سريع 9:16 بخطّاف قوي', descEn: 'High-retention 9:16 vertical shorts', icon: Smartphone, needsMusic: true },
-  { id: 'live_concert', ar: 'حفلة لايف', en: 'Live Stage', descAr: 'مسرح DOMTAK + فرقة متزامنة + جمهور', descEn: 'DOMTAK stage + synced band + crowd', icon: Music, needsMusic: true },
-  { id: 'comedy_sketch', ar: 'سكيتش كوميدي', en: 'Comedy Sketch', descAr: 'مشاهد وحوار كوميدي وتوقيت ذكي', descEn: 'Character comedy & punchline beats', icon: Smile, needsMusic: false },
-  { id: 'documentary', ar: 'وثائقي / فيلم', en: 'Documentary', descAr: 'سرد صوتي وفصول سينمائية', descEn: 'Narrated documentary & short film', icon: Globe, needsMusic: false }
+  { id: 'ai_series', ar: 'مسلسل AI', en: 'AI Series', descAr: 'مواسم وحلقات منفصلة + شخصيات ثابتة', descEn: 'Seasons, episodes & locked cast', icon: Tv, needsMusic: false },
+  { id: 'audio_song', ar: 'أغنية صوتية + غلاف', en: 'Audio Song + Cover', descAr: 'ولّد أو ارفع أغنيتك + صمّم غلافها', descEn: 'Generate/upload audio + AI cover', icon: Headphones, needsMusic: true },
+  { id: 'music_video', ar: 'فيديو كليب', en: 'Music Video', descAr: 'سيناريو ومشاهد على كلمات الأغنية', descEn: 'Narrative video synced to song', icon: Film, needsMusic: true },
+  { id: 'taks_9_16', ar: 'تَكّات / ريلز 9:16', en: 'Taks / Reels 9:16', descAr: 'فيديو عمودي سريع 15–30 ثانية', descEn: 'Fast 9:16 vertical short', icon: Smartphone, needsMusic: true },
+  { id: 'live_concert', ar: 'حفلة لايف', en: 'Live Concert', descAr: 'مسرح DOMTAK + فرقة + جمهور', descEn: 'DOMTAK stage + band + crowd', icon: Music, needsMusic: true },
+  { id: 'short_film', ar: 'فيلم قصير', en: 'Short Film', descAr: 'قصة سينمائية قصيرة 2–5 دقائق', descEn: '2–5 min cinematic short film', icon: Clapperboard, needsMusic: false },
+  { id: 'feature_film', ar: 'فيلم كامل', en: 'Feature Film', descAr: 'فصول ومشاهد ممتدة + شخصيات', descEn: 'Multi-act film production', icon: Globe, needsMusic: false },
+  { id: 'comedy_sketch', ar: 'سكيتش / وثائقي', en: 'Sketch / Doc', descAr: 'كوميديا أو وثائقي بسرد صوتي', descEn: 'Comedy sketch or documentary', icon: Smile, needsMusic: false }
 ] as const;
+
+const LUT_OPTIONS = [
+  { id: 'golden_stage', ar: 'ذهبي سينمائي (DOMTAK)', en: 'Golden Stage' },
+  { id: 'neon_rain', ar: 'نيون ليلي ومطر', en: 'Neon Rain' },
+  { id: 'cinema_film', ar: 'فيلم 35mm كلاسيكي', en: '35mm Cinema' },
+  { id: 'natural', ar: 'ألوان طبيعية صافية', en: 'Natural Clean' }
+];
+
+const TRANSITION_OPTIONS = [
+  { id: 'cut', ar: 'قطع سينمائي مباشر (Cut)', en: 'Sharp Cut' },
+  { id: 'crossfade', ar: 'تلاشي ناعم (Crossfade)', en: 'Smooth Crossfade' },
+  { id: 'beat_flash', ar: 'فلاش على الإيقاع (Beat Flash)', en: 'Beat Flash' }
+];
 
 export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, artists }) => {
   const isAr = lang === 'ar';
 
-  // Selected Universal Format
-  const [format, setFormat] = useState<string>('ai_series');
-  const activeFormat = FORMAT_CARDS.find((f) => f.id === format) || FORMAT_CARDS[0];
+  // Saved Projects Library State
+  const [projects, setProjects] = useState<StudioProject[]>([]);
+  const [loadingProjects, setLoadingProjects] = useState(true);
+  const [activeProject, setActiveProject] = useState<StudioProject | null>(null);
+  const [showNewModal, setShowNewModal] = useState(false);
+  const [newFormat, setNewFormat] = useState<string>('ai_series');
+  const [newTitle, setNewTitle] = useState('');
 
-  // Project Metadata (adapts to Series / Music Video / Reels / Sketch / Doc / Live)
-  const [projectTitle, setProjectTitle] = useState('');
-  const [seasonNumber, setSeasonNumber] = useState(1);
-  const [episodeNumber, setEpisodeNumber] = useState(1);
-  const [charactersText, setCharactersText] = useState('');
-  const [artistName, setArtistName] = useState(artists[0]?.name || 'The Shadow');
+  // Active Episode (for AI Series)
+  const [activeEpisodeId, setActiveEpisodeId] = useState<string | null>(null);
 
-  // Optional Vertex AI Lyria Music Generator (for Music Video / Live / Reels)
+  // Vertex Lyria Music Generator
   const [musicPrompt, setMusicPrompt] = useState('');
   const [generatingMusic, setGeneratingMusic] = useState(false);
-  const [generatedAudioUrl, setGeneratedAudioUrl] = useState<string | null>(null);
-  const [generatedLyriaPrompt, setGeneratedLyriaPrompt] = useState<string | null>(null);
 
   // Multimodal Inputs
   const [songFile, setSongFile] = useState<File | null>(null);
   const [refImageFile, setRefImageFile] = useState<File | null>(null);
   const [textBrief, setTextBrief] = useState('');
+  const [suggestions, setSuggestions] = useState<ConceptSuggestion[]>([]);
 
-  // Step-by-Step Interactive Conversation with Gemini Brain
-  const [chatHistory, setChatHistory] = useState<{ role: 'user' | 'director'; text: string }[]>([]);
-
-  // Voice Note Recorder (Audio-to-Text)
+  // Voice Note Recorder
   const [recording, setRecording] = useState(false);
   const [voiceBlob, setVoiceBlob] = useState<Blob | null>(null);
   const [transcribing, setTranscribing] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
 
-  // Director Brain Output
+  // Actions Loading & Messages
   const [directing, setDirecting] = useState(false);
-  const [brainResult, setBrainResult] = useState<BrainResult | null>(null);
+  const [regenSceneNum, setRegenSceneNum] = useState<number | null>(null);
+  const [publishing, setPublishing] = useState(false);
+  const [aiCoverPrompt, setAiCoverPrompt] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [dispatchMsg, setDispatchMsg] = useState<string | null>(null);
+
+  const loadProjects = async () => {
+    try {
+      const res = await fetch('/api/studio/projects');
+      const data = await res.json();
+      if (res.ok) setProjects(data.projects || []);
+    } finally {
+      setLoadingProjects(false);
+    }
+  };
+
+  useEffect(() => {
+    loadProjects();
+  }, []);
+
+  const openProject = (proj: StudioProject) => {
+    setActiveProject(proj);
+    setActiveEpisodeId(proj.episodes?.[0]?.id || null);
+    setSuggestions([]);
+    setAiCoverPrompt(null);
+    setStatusMsg(null);
+    setErrorMsg(null);
+  };
+
+  const handleCreateProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTitle.trim()) return;
+    setErrorMsg(null);
+    const res = await fetch('/api/studio/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        format: newFormat,
+        title: newTitle.trim(),
+        titleAr: newTitle.trim(),
+        artistId: artists[0]?.id || null,
+        creatorName: artists[0]?.name || 'DomTak Creator'
+      })
+    });
+    const data = await res.json();
+    if (res.ok && data.project) {
+      setProjects((prev) => [data.project, ...prev]);
+      openProject(data.project);
+      setNewTitle('');
+      setShowNewModal(false);
+    }
+  };
+
+  const patchActiveProject = async (updates: Partial<StudioProject>) => {
+    if (!activeProject) return;
+    const res = await fetch(`/api/studio/projects/${activeProject.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updates)
+    });
+    const data = await res.json();
+    if (res.ok && data.project) {
+      setActiveProject(data.project);
+      setProjects((prev) => prev.map((p) => (p.id === data.project.id ? data.project : p)));
+    }
+  };
+
+  const handleDeleteProject = async (id: string) => {
+    await fetch(`/api/studio/projects/${id}`, { method: 'DELETE' });
+    setProjects((prev) => prev.filter((p) => p.id !== id));
+    if (activeProject?.id === id) setActiveProject(null);
+  };
+
+  const handleUploadProjectMedia = async (file: File, kind: 'cover' | 'audio') => {
+    if (!activeProject) return;
+    setStatusMsg(null);
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('kind', kind);
+    const res = await fetch(`/api/studio/projects/${activeProject.id}/media`, { method: 'POST', body: fd });
+    const data = await res.json();
+    if (res.ok && data.project) {
+      setActiveProject(data.project);
+      setProjects((prev) => prev.map((p) => (p.id === data.project.id ? data.project : p)));
+      setStatusMsg(kind === 'cover' ? (isAr ? 'تم رفع الغلاف وحفظه في المشروع!' : 'Cover saved!') : isAr ? 'تم رفع الصوت وحفظه!' : 'Audio saved!');
+    }
+  };
+
+  const handleGenerateAiCoverConcept = async () => {
+    if (!activeProject) return;
+    setErrorMsg(null);
+    const res = await fetch(`/api/studio/projects/${activeProject.id}/ai-cover`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ description: activeProject.description })
+    });
+    const data = await res.json();
+    if (res.ok && data.coverFluxPrompt) {
+      setAiCoverPrompt(data.coverFluxPrompt);
+      setStatusMsg(isAr ? 'جهّز Gemini برومبت الغلاف الاحترافي (Positive-Only FLUX)!' : 'Gemini crafted your AI Cover prompt!');
+    }
+  };
 
   const handleGenerateMusic = async () => {
-    if (!musicPrompt.trim()) return;
+    if (!activeProject || !musicPrompt.trim()) return;
     setGeneratingMusic(true);
     setErrorMsg(null);
     try {
@@ -135,10 +267,10 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Music generation failed');
-      setGeneratedAudioUrl(data.audioUrl);
-      setGeneratedLyriaPrompt(data.lyriaPrompt);
+      await patchActiveProject({ audioUrl: data.audioUrl });
+      setStatusMsg(isAr ? 'تم توليد الأغنية عبر Vertex AI Lyria وحفظها في المشروع!' : 'Generated via Vertex Lyria & saved to project!');
     } catch (e: any) {
-      setErrorMsg(e?.message || 'Vertex AI Lyria error');
+      setErrorMsg(e?.message || 'Vertex Lyria error');
     } finally {
       setGeneratingMusic(false);
     }
@@ -170,12 +302,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
           const data = await res.json();
           if (res.ok && data.transcript) {
             setTextBrief((prev) => (prev ? `${prev}\n${data.transcript}` : data.transcript));
-            if (data.detectedFormat && FORMAT_CARDS.some((f) => f.id === data.detectedFormat)) {
-              setFormat(data.detectedFormat);
-            }
           }
-        } catch {
-          // Keep voiceBlob attached so /api/brain/direct hears it directly
         } finally {
           setTranscribing(false);
         }
@@ -184,557 +311,699 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
       mr.start();
       setRecording(true);
     } catch {
-      setErrorMsg(isAr ? 'يرجى السماح بصلاحية الميكروفون لتسجيل طلبك بالصوت.' : 'Please allow microphone access.');
+      setErrorMsg(isAr ? 'يرجى السماح بصلاحية الميكروفون.' : 'Please allow microphone access.');
     }
   };
 
-  const handleRunDirectorBrain = async (selectedConceptTitle = '') => {
+  const handleRunGeminiDirector = async (selectedConceptTitle = '') => {
+    if (!activeProject) return;
     setDirecting(true);
     setErrorMsg(null);
-    setDispatchMsg(null);
-    const userMessage = selectedConceptTitle
-      ? `${isAr ? 'اخترت الفكرة:' : 'Selected concept:'} ${selectedConceptTitle}`
-      : textBrief.trim() || (projectTitle ? `${activeFormat.ar}: ${projectTitle}` : `${isAr ? 'اقترح لي أفكار ومشاهد لـ' : 'Suggest concepts for'} ${activeFormat.en}`);
+    setStatusMsg(null);
 
-    const nextHistory = [...chatHistory, { role: 'user' as const, text: userMessage }];
+    const activeEp = activeProject.episodes.find((ep) => ep.id === activeEpisodeId);
+    const userMsg =
+      selectedConceptTitle ||
+      textBrief.trim() ||
+      (isAr ? `اقترح أفكار ومشاهد لـ ${activeProject.title}` : `Direct scenes for ${activeProject.title}`);
 
     try {
       const fd = new FormData();
-      fd.append('artistName', artistName);
-      fd.append('format', format);
-      if (projectTitle.trim()) fd.append('projectTitle', projectTitle.trim());
-      fd.append('seasonNumber', String(seasonNumber));
-      fd.append('episodeNumber', String(episodeNumber));
-      if (charactersText.trim()) fd.append('charactersText', charactersText.trim());
+      fd.append('artistName', activeProject.creatorName);
+      fd.append('format', activeProject.format);
+      fd.append('projectTitle', activeProject.title);
+      if (activeEp) {
+        fd.append('seasonNumber', String(activeEp.seasonNumber));
+        fd.append('episodeNumber', String(activeEp.episodeNumber));
+      }
       if (textBrief.trim()) fd.append('textBrief', textBrief.trim());
       if (selectedConceptTitle) fd.append('selectedConceptTitle', selectedConceptTitle);
-      if (chatHistory.length > 0) fd.append('conversationHistory', JSON.stringify(chatHistory));
+      if (activeProject.chatHistory.length > 0) {
+        fd.append('conversationHistory', JSON.stringify(activeProject.chatHistory));
+      }
       if (songFile) fd.append('songAudio', songFile);
       if (voiceBlob) fd.append('voiceBrief', voiceBlob, 'voice-brief.webm');
       if (refImageFile) fd.append('referenceImage', refImageFile);
 
       const res = await fetch('/api/brain/direct', { method: 'POST', body: fd });
-      const data: BrainResult & { error?: string } = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Director Brain failed');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gemini Director failed');
 
-      setBrainResult(data);
-      const replyText =
+      setSuggestions(data.suggestions || []);
+      const reply =
         data.directorReply ||
         (isAr
-          ? `جهّزتلك خطة الإخراج (${data.directorPlan?.scenes?.length || 0} مشاهد) — احكيلي أي تعديل بالصوت أو الكتابة وبنحدّثها خطوة بخطوة!`
-          : `Prepared ${data.directorPlan?.scenes?.length || 0} scenes — tell me any refinement by voice or text!`);
-      setChatHistory([...nextHistory, { role: 'director', text: replyText }]);
+          ? `تم تحديث ${data.directorPlan?.scenes?.length || 0} مشاهد في المشروع!`
+          : `Updated ${data.directorPlan?.scenes?.length || 0} scenes!`);
+
+      const nextHistory = [
+        ...activeProject.chatHistory,
+        { role: 'user' as const, text: userMsg },
+        { role: 'director' as const, text: reply }
+      ];
+
+      // If AI Series, also attach scenes onto the active Episode
+      let nextEpisodes = activeProject.episodes;
+      if (activeProject.format === 'ai_series' && activeEp && data.directorPlan?.scenes) {
+        nextEpisodes = activeProject.episodes.map((ep) =>
+          ep.id === activeEp.id ? { ...ep, scenes: data.directorPlan.scenes } : ep
+        );
+      }
+
+      await patchActiveProject({
+        plan: data.directorPlan || activeProject.plan,
+        chatHistory: nextHistory,
+        episodes: nextEpisodes
+      });
       setTextBrief('');
       setVoiceBlob(null);
     } catch (e: any) {
-      setErrorMsg(e?.message || 'Vertex AI Gemini Director error');
+      setErrorMsg(e?.message || 'Gemini Director error');
     } finally {
       setDirecting(false);
     }
   };
 
-  const handleDispatchToModal = async () => {
-    if (!brainResult?.directorPlan) return;
-    setDispatchMsg(null);
+  const handleRegenerateSingleScene = async (sceneNumber: number) => {
+    if (!activeProject) return;
+    setRegenSceneNum(sceneNumber);
+    setErrorMsg(null);
     try {
-      const res = await fetch('/api/engine/jobs', {
+      const res = await fetch(`/api/studio/projects/${activeProject.id}/scenes/${sceneNumber}/regenerate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: format,
-          artistName,
-          prompt: brainResult.directorPlan.masterFluxPrompt || projectTitle || format,
-          payload: brainResult.directorPlan
-        })
+        body: JSON.stringify({ instruction: textBrief.trim() })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Dispatch failed');
-      setDispatchMsg(
-        isAr
-          ? `تم اعتماد خطة الإخراج وإرسالها لمحرك DomTak بنجاح (Job: ${data.job?.id || 'queued'})!`
-          : `Director plan queued on DomTak Media Engine (Job: ${data.job?.id || 'queued'})!`
-      );
+      if (!res.ok) throw new Error(data.error || 'Scene regenerate failed');
+      setActiveProject(data.project);
+      setProjects((prev) => prev.map((p) => (p.id === data.project.id ? data.project : p)));
+      setStatusMsg(isAr ? `تمت إعادة توليد المشهد #${sceneNumber} لوحده بنجاح!` : `Scene #${sceneNumber} regenerated!`);
     } catch (e: any) {
-      setErrorMsg(e?.message || 'Failed to dispatch plan');
+      setErrorMsg(e?.message || 'Scene regeneration failed');
+    } finally {
+      setRegenSceneNum(null);
     }
   };
 
-  return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="rounded-3xl bg-zinc-900/90 border border-zinc-800 p-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+  const handleMoveScene = async (index: number, direction: -1 | 1) => {
+    if (!activeProject?.plan?.scenes) return;
+    const arr = [...activeProject.plan.scenes];
+    const target = index + direction;
+    if (target < 0 || target >= arr.length) return;
+    [arr[index], arr[target]] = [arr[target], arr[index]];
+    const renumbered = arr.map((s, i) => ({ ...s, sceneNumber: i + 1 }));
+    await patchActiveProject({ plan: { ...activeProject.plan, scenes: renumbered } });
+  };
+
+  const handleAddEpisode = async () => {
+    if (!activeProject) return;
+    const nextNum = activeProject.episodes.length + 1;
+    const newEp: StudioEpisode = {
+      id: `ep-${Date.now().toString(36)}`,
+      seasonNumber: 1,
+      episodeNumber: nextNum,
+      title: isAr ? `الحلقة ${nextNum}` : `Episode ${nextNum}`,
+      status: 'draft',
+      publishedEpisodeId: null,
+      scenes: []
+    };
+    const nextEps = [...activeProject.episodes, newEp];
+    await patchActiveProject({ episodes: nextEps });
+    setActiveEpisodeId(newEp.id);
+  };
+
+  const handlePublish = async (episodeId?: string) => {
+    if (!activeProject) return;
+    setPublishing(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`/api/studio/projects/${activeProject.id}/publish`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ episodeId })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Publish failed');
+      setActiveProject(data.project);
+      setProjects((prev) => prev.map((p) => (p.id === data.project.id ? data.project : p)));
+      setStatusMsg(
+        episodeId
+          ? isAr
+            ? 'تم نشر الحلقة مباشرة على صفحة المسلسل في DomTak.ai! ✅'
+            : 'Episode published live to DomTak.ai! ✅'
+          : isAr
+          ? 'تم نشر المشروع مباشرة على صفحتك في DomTak.ai! ✅'
+          : 'Project published live to your DomTak.ai page! ✅'
+      );
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Publish failed');
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const getFormatMeta = (id: string) => FORMAT_CARDS.find((f) => f.id === id) || FORMAT_CARDS[0];
+
+  // =========================================================================
+  // VIEW A: MY SAVED PROJECTS LIBRARY (DRAFT & PUBLISHED — LEAVE & RETURN!)
+  // =========================================================================
+  if (!activeProject) {
+    return (
+      <div className="space-y-6">
+        <div className="rounded-3xl bg-zinc-900/90 border border-zinc-800 p-6 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-violet-600 to-fuchsia-600 flex items-center justify-center shadow-lg">
               <Sparkles className="w-6 h-6 text-white" />
             </div>
             <div>
               <h2 className="text-xl font-extrabold text-white">
-                {isAr ? 'عقل المخرج AI الشامل — لكل خدمات DomTak' : 'Universal AI Director Brain — All DomTak Formats'}
+                {isAr ? 'استوديو DomTak AI — مشاريعي المحفوظة (Gemini Brain)' : 'DomTak AI Studio — My Saved Projects (Gemini Brain)'}
               </h2>
               <p className="text-xs text-zinc-400 mt-0.5">
                 {isAr
-                  ? 'مسلسلات AI، فيديو كليب، تَكّات/ريلز، حفلات لايف، سكيتشات كوميدية، ووثائقيات — يمشي معك Gemini خطوة بخطوة مشهد بمشهد بالصوت أو الكتابة!'
-                  : 'AI Series, Music Videos, Taks/Reels, Live Concerts, Comedy Sketches & Documentaries — Gemini directs with you step-by-step via voice or text.'}
+                  ? 'كل مشروع ينحفظ كـ مسودة (Draft) لتروح وترجع عليه بأي وقت، تعدّل وتعيد أي مشهد، وتنشره على صفحتك بضغطة زر!'
+                  : 'Every project saves as a Draft so you can leave & resume anytime, edit/regenerate any scene, and publish with one click.'}
               </p>
             </div>
           </div>
-          <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-            Vertex AI • Gemini 3 + Lyria
-          </span>
+          <button
+            type="button"
+            onClick={() => setShowNewModal(true)}
+            className="px-5 py-3 rounded-2xl bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:opacity-95 text-white font-extrabold text-sm flex items-center gap-2 shadow-xl cursor-pointer"
+          >
+            <Plus className="w-5 h-5" />
+            {isAr ? 'مشروع جديد' : 'New Project'}
+          </button>
         </div>
-      </div>
 
-      {/* STEP 0: 6-Format Universal Picker */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-        {FORMAT_CARDS.map((card) => {
-          const Icon = card.icon;
-          const active = format === card.id;
-          return (
-            <button
-              key={card.id}
-              type="button"
-              onClick={() => {
-                setFormat(card.id);
-                setChatHistory([]);
-                setBrainResult(null);
-              }}
-              className={`text-start p-3.5 rounded-2xl border transition cursor-pointer space-y-1.5 ${
-                active
-                  ? 'bg-violet-600/20 border-violet-500 shadow-lg'
-                  : 'bg-zinc-900/80 border-zinc-800 hover:border-zinc-700'
-              }`}
-            >
-              <Icon className={`w-5 h-5 ${active ? 'text-violet-300' : 'text-zinc-400'}`} />
-              <div className="font-extrabold text-xs text-white">{isAr ? card.ar : card.en}</div>
-              <div className="text-[11px] text-zinc-400 leading-snug">{isAr ? card.descAr : card.descEn}</div>
-            </button>
-          );
-        })}
-      </div>
+        {/* New Project Modal / Inline Drawer */}
+        {showNewModal && (
+          <form onSubmit={handleCreateProject} className="rounded-3xl bg-zinc-900 border border-violet-500/40 p-6 space-y-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-extrabold text-base text-white">
+                {isAr ? 'اختر نوع المشروع الجديد (يُحفظ كمسودة أولاً):' : 'Choose Your New Project Type (Starts as Draft):'}
+              </h3>
+              <button type="button" onClick={() => setShowNewModal(false)} className="text-xs text-zinc-400 hover:text-white cursor-pointer">
+                {isAr ? 'إلغاء' : 'Cancel'}
+              </button>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              {FORMAT_CARDS.map((card) => {
+                const Icon = card.icon;
+                const selected = newFormat === card.id;
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => setNewFormat(card.id)}
+                    className={`text-start p-3.5 rounded-2xl border transition cursor-pointer space-y-1.5 ${
+                      selected ? 'bg-violet-600/20 border-violet-500' : 'bg-zinc-950 border-zinc-800 hover:border-zinc-700'
+                    }`}
+                  >
+                    <Icon className={`w-5 h-5 ${selected ? 'text-violet-300' : 'text-zinc-400'}`} />
+                    <div className="font-extrabold text-xs text-white">{isAr ? card.ar : card.en}</div>
+                    <div className="text-[11px] text-zinc-400">{isAr ? card.descAr : card.descEn}</div>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex flex-col sm:flex-row gap-3">
+              <input
+                type="text"
+                required
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                placeholder={isAr ? 'اكتب اسم المشروع / المسلسل / الأغنية / الفيلم...' : 'Enter project / series / song / film title...'}
+                className="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-4 py-3 text-sm text-white"
+              />
+              <button
+                type="submit"
+                className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm cursor-pointer"
+              >
+                {isAr ? 'إنشاء المسودة والدخول للاستوديو' : 'Create Draft & Open Studio'}
+              </button>
+            </div>
+          </form>
+        )}
 
-      {errorMsg && (
-        <div className="rounded-2xl bg-rose-500/15 border border-rose-500/30 p-4 text-sm text-rose-300 font-medium">
-          {errorMsg}
-        </div>
-      )}
-
-      {dispatchMsg && (
-        <div className="rounded-2xl bg-emerald-500/15 border border-emerald-500/30 p-4 text-sm text-emerald-300 font-semibold flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" /> {dispatchMsg}
-        </div>
-      )}
-
-      {/* OPTIONAL: Vertex AI Lyria Music Generator (shown for Music Video / Live Concert / Reels) */}
-      {activeFormat.needsMusic && (
-        <div className="rounded-3xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-4">
-          <div className="flex items-center gap-2 font-bold text-white">
-            <Music className="w-5 h-5 text-violet-400" />
-            <span>{isAr ? 'توليد موسيقى/أغنية جديدة عبر Vertex AI Lyria (اختياري)' : 'Generate New Track via Vertex AI Lyria (Optional)'}</span>
+        {/* Saved Projects Grid */}
+        {loadingProjects ? (
+          <div className="rounded-3xl bg-zinc-900/60 border border-zinc-800 p-12 text-center text-sm text-zinc-400">
+            {isAr ? 'جاري تحميل مشاريعك...' : 'Loading your studio projects...'}
           </div>
-          <div className="flex flex-col md:flex-row gap-3">
+        ) : projects.length === 0 ? (
+          <div className="rounded-3xl bg-zinc-900/60 border border-dashed border-zinc-700 p-12 text-center space-y-3">
+            <FolderOpen className="w-10 h-10 text-violet-400 mx-auto" />
+            <div className="font-bold text-white text-base">
+              {isAr ? 'ما عندك مشاريع بعد — ابدأ أول مشروع هسا!' : 'No saved projects yet — start your first one!'}
+            </div>
+            <p className="text-xs text-zinc-400 max-w-md mx-auto">
+              {isAr
+                ? 'سواء بدك تعمل مسلسل بحلقات، أغنية صوتية مع غلاف، فيديو كليب، تَكّات 9:16، أو فيلم قصير — كل شي بينحفظ هون.'
+                : 'Series with episodes, audio songs with AI covers, music videos, 9:16 Taks, or short films — everything saves here.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowNewModal(true)}
+              className="px-5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs cursor-pointer"
+            >
+              + {isAr ? 'إنشاء أول مشروع' : 'Create First Project'}
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {projects.map((p) => {
+              const meta = getFormatMeta(p.format);
+              const Icon = meta.icon;
+              return (
+                <div
+                  key={p.id}
+                  className="rounded-2xl bg-zinc-900/90 border border-zinc-800 hover:border-violet-500/60 overflow-hidden flex flex-col justify-between transition"
+                >
+                  <div className="h-32 bg-gradient-to-br from-violet-900/60 via-zinc-900 to-zinc-950 relative p-3 flex flex-col justify-between">
+                    {p.coverUrl && <img src={p.coverUrl} alt={p.title} className="absolute inset-0 w-full h-full object-cover opacity-75" />}
+                    <div className="relative z-10 flex items-center justify-between gap-2">
+                      <span className="px-2.5 py-0.5 rounded-full bg-black/65 text-[11px] font-bold text-white flex items-center gap-1">
+                        <Icon className="w-3 h-3" /> {isAr ? meta.ar : meta.en}
+                      </span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                          p.status === 'published' ? 'bg-emerald-600 text-white' : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        }`}
+                      >
+                        {p.status === 'published' ? (isAr ? 'منشور ✅' : 'Published ✅') : isAr ? 'مسودة (Draft)' : 'Draft'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="p-4 space-y-3">
+                    <div>
+                      <h3 className="font-extrabold text-white text-base truncate">{p.title}</h3>
+                      <div className="text-[11px] text-zinc-400 mt-0.5">
+                        {p.format === 'ai_series'
+                          ? `${p.episodes.length} ${isAr ? 'حلقات' : 'episodes'}`
+                          : `${p.plan?.scenes?.length || 0} ${isAr ? 'مشاهد' : 'scenes'}`}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openProject(p)}
+                        className="flex-1 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs cursor-pointer"
+                      >
+                        {isAr ? 'فتح ومتابعة العمل' : 'Open & Resume'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteProject(p.id)}
+                        className="p-2 rounded-xl bg-zinc-800 hover:bg-rose-600 text-zinc-400 hover:text-white transition cursor-pointer"
+                        title={isAr ? 'حذف' : 'Delete'}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VIEW B: ACTIVE PROJECT WORKSPACE (COVER, EPISODES, GEMINI, MONTAGE, PUBLISH)
+  // =========================================================================
+  const meta = getFormatMeta(activeProject.format);
+  const scenes = activeProject.plan?.scenes || [];
+
+  return (
+    <div className="space-y-6">
+      {/* Top Workspace Bar: Back + Title + Status + One-Click Publish */}
+      <div className="rounded-3xl bg-zinc-900/90 border border-zinc-800 p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setActiveProject(null)}
+            className="p-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-violet-500/20 text-violet-300">
+                {isAr ? meta.ar : meta.en}
+              </span>
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                  activeProject.status === 'published'
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'bg-amber-500/20 text-amber-300'
+                }`}
+              >
+                {activeProject.status === 'published' ? (isAr ? 'منشور على صفحتك ✅' : 'Published ✅') : isAr ? 'مسودة محفوظة (Draft)' : 'Saved Draft'}
+              </span>
+            </div>
+            <h2 className="text-lg font-extrabold text-white truncate mt-1">{activeProject.title}</h2>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <label className="px-3.5 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer">
+            <ImageIcon className="w-4 h-4 text-cyan-400" />
+            {isAr ? 'رفع غلاف (Cover)' : 'Upload Cover'}
+            <input
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => e.target.files?.[0] && handleUploadProjectMedia(e.target.files[0], 'cover')}
+            />
+          </label>
+          <button
+            type="button"
+            onClick={handleGenerateAiCoverConcept}
+            className="px-3.5 py-2.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 text-xs font-bold text-violet-300 flex items-center gap-1.5 cursor-pointer"
+          >
+            <Wand2 className="w-4 h-4" />
+            {isAr ? 'تصميم غلاف AI' : 'AI Cover'}
+          </button>
+          <button
+            type="button"
+            onClick={() => handlePublish()}
+            disabled={publishing}
+            className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold text-xs flex items-center gap-2 shadow-lg cursor-pointer"
+          >
+            {publishing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
+            {activeProject.status === 'published'
+              ? isAr
+                ? 'تحديث النشر'
+                : 'Update Published'
+              : isAr
+              ? 'نشر على صفحتي (Publish)'
+              : 'Publish to My Page'}
+          </button>
+        </div>
+      </div>
+
+      {errorMsg && <div className="rounded-2xl bg-rose-500/15 border border-rose-500/30 p-3.5 text-xs text-rose-300 font-semibold">{errorMsg}</div>}
+      {statusMsg && (
+        <div className="rounded-2xl bg-emerald-500/15 border border-emerald-500/30 p-3.5 text-xs text-emerald-300 font-semibold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" /> {statusMsg}
+        </div>
+      )}
+      {aiCoverPrompt && (
+        <div className="rounded-2xl bg-violet-500/10 border border-violet-500/30 p-3.5 text-xs text-zinc-200">
+          <strong className="text-violet-300">{isAr ? 'برومبت الغلاف المولّد من Gemini:' : 'AI Cover Prompt:'}</strong> {aiCoverPrompt}
+        </div>
+      )}
+
+      {/* IF AI SERIES: SEASONS & EPISODES MANAGER (PUBLISH EACH EPISODE WITH ONE CLICK!) */}
+      {activeProject.format === 'ai_series' && (
+        <div className="rounded-3xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="font-bold text-sm text-white flex items-center gap-2">
+              <Tv className="w-4 h-4 text-fuchsia-400" />
+              {isAr ? 'حلقات المسلسل (انشر المسلسل أولاً ثم انشر كل حلقة بضغطة زر):' : 'Series Episodes (Publish Series, then Publish Each Episode):'}
+            </div>
+            <button
+              type="button"
+              onClick={handleAddEpisode}
+              className="px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> {isAr ? 'إضافة حلقة جديدة' : 'Add Episode'}
+            </button>
+          </div>
+          <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
+            {activeProject.episodes.map((ep) => {
+              const selected = ep.id === activeEpisodeId;
+              return (
+                <div
+                  key={ep.id}
+                  onClick={() => setActiveEpisodeId(ep.id)}
+                  className={`shrink-0 rounded-2xl border p-3 flex items-center gap-3 cursor-pointer transition ${
+                    selected ? 'bg-violet-600/20 border-violet-500' : 'bg-zinc-950 border-zinc-800 hover:border-zinc-700'
+                  }`}
+                >
+                  <div>
+                    <div className="text-xs font-extrabold text-white">
+                      S{ep.seasonNumber} • {ep.title}
+                    </div>
+                    <div className="text-[10px] text-zinc-400">
+                      {ep.status === 'published' ? (isAr ? 'منشورة ✅' : 'Published ✅') : isAr ? 'مسودة' : 'Draft'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handlePublish(ep.id);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    {ep.status === 'published' ? (isAr ? 'منشورة' : 'Live') : isAr ? 'نشر الحلقة' : 'Publish Ep'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* IF AUDIO/MUSIC FORMAT: VERTEX LYRIA MUSIC OR AUDIO UPLOAD */}
+      {meta.needsMusic && (
+        <div className="rounded-3xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-3">
+          <div className="font-bold text-sm text-white flex items-center gap-2">
+            <Music className="w-4 h-4 text-violet-400" />
+            {isAr ? 'الصوت والموسيقى (ولّد بـ Vertex Lyria أو ارفع أغنيتك)' : 'Audio & Music (Generate via Vertex Lyria or Upload)'}
+          </div>
+          <div className="flex flex-col md:flex-row gap-2.5">
             <input
               type="text"
               value={musicPrompt}
               onChange={(e) => setMusicPrompt(e.target.value)}
-              placeholder={
-                isAr
-                  ? 'مثال: موسيقى روك-بوب عربية حماسية مع جيتار إلكتروني ودرامز، 105 BPM...'
-                  : 'e.g. Emotional Arabic rock-pop ballad with electric guitar, live drums, 105 BPM...'
-              }
-              className="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-4 py-3 text-sm text-white"
+              placeholder={isAr ? 'اوصف الموسيقى لتوليدها بـ Vertex Lyria...' : 'Describe music to generate via Vertex Lyria...'}
+              className="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white"
             />
             <button
               type="button"
               onClick={handleGenerateMusic}
               disabled={generatingMusic || !musicPrompt.trim()}
-              className="px-5 py-3 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer shrink-0"
+              className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
               {generatingMusic ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
-              {isAr ? 'توليد موسيقى (Lyria-002)' : 'Generate Music (Lyria-002)'}
+              {isAr ? 'توليد (Lyria)' : 'Generate'}
             </button>
+            <label className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+              <Upload className="w-4 h-4 text-cyan-400" />
+              {isAr ? 'رفع أغنية' : 'Upload Audio'}
+              <input
+                type="file"
+                accept="audio/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) {
+                    setSongFile(f);
+                    handleUploadProjectMedia(f, 'audio');
+                  }
+                }}
+              />
+            </label>
           </div>
-          {generatedAudioUrl && (
-            <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 space-y-2">
-              <audio controls src={generatedAudioUrl} className="w-full" />
-              {generatedLyriaPrompt && <p className="text-[11px] text-zinc-400">Prompt: {generatedLyriaPrompt}</p>}
-            </div>
-          )}
+          {activeProject.audioUrl && <audio controls src={activeProject.audioUrl} className="w-full" />}
         </div>
       )}
 
-      {/* Adaptive Project Setup + Multimodal Director Workspace */}
-      <div className="rounded-3xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-5">
-        <div className="flex items-center gap-2 font-bold text-white">
-          <Clapperboard className="w-5 h-5 text-cyan-400" />
-          <span>
-            {isAr
-              ? `إعداد مشروع: ${activeFormat.ar} (يمشي معك Gemini خطوة بخطوة)`
-              : `Project Setup: ${activeFormat.en} (Step-by-Step with Gemini)`}
-          </span>
-        </div>
-
-        {/* Dynamic Fields by Format */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className={format === 'ai_series' ? 'md:col-span-1' : 'md:col-span-2'}>
-            <label className="block text-xs font-semibold text-zinc-400 mb-1.5">
-              {format === 'ai_series'
-                ? isAr
-                  ? 'اسم المسلسل'
-                  : 'Series Name'
-                : isAr
-                ? 'عنوان العمل / الفكرة'
-                : 'Project / Video Title'}
-            </label>
-            <input
-              type="text"
-              value={projectTitle}
-              onChange={(e) => setProjectTitle(e.target.value)}
-              placeholder={
-                format === 'ai_series'
-                  ? isAr
-                    ? 'مثال: ظلال عمّان'
-                    : 'e.g. Shadows of Amman'
-                  : isAr
-                  ? 'مثال: كليب خذلتني / ريلز تشويقي...'
-                  : 'e.g. Midnight Rain Music Video...'
-              }
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white"
-            />
+      {/* GEMINI BRAIN STEP-BY-STEP CO-DIRECTOR */}
+      <div className="rounded-3xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-bold text-sm text-white flex items-center gap-2">
+            <MessageSquare className="w-4 h-4 text-violet-400" />
+            {isAr ? 'عقل المخرج Gemini (يمشي معك خطوة بخطوة بالصوت أو الكتابة)' : 'Gemini Co-Director (Step-by-Step via Voice or Text)'}
           </div>
-
-          {format === 'ai_series' ? (
-            <>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-400 mb-1.5">{isAr ? 'الموسم' : 'Season'}</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={seasonNumber}
-                    onChange={(e) => setSeasonNumber(Number(e.target.value) || 1)}
-                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 text-sm text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-400 mb-1.5">{isAr ? 'الحلقة' : 'Episode'}</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={episodeNumber}
-                    onChange={(e) => setEpisodeNumber(Number(e.target.value) || 1)}
-                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 text-sm text-white"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-zinc-400 mb-1.5">
-                  {isAr ? 'الشخصيات الرئيسية (اختياري)' : 'Main Characters (Optional)'}
-                </label>
-                <input
-                  type="text"
-                  value={charactersText}
-                  onChange={(e) => setCharactersText(e.target.value)}
-                  placeholder={isAr ? 'مثال: طارق (بطل)، ليلى (محققة)' : 'e.g. Tariq, Layla'}
-                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white"
-                />
-              </div>
-            </>
-          ) : (
-            <div>
-              <label className="block text-xs font-semibold text-zinc-400 mb-1.5">
-                {isAr ? 'الفنان / البطل' : 'Artist / Lead Talent'}
-              </label>
-              <input
-                type="text"
-                value={artistName}
-                onChange={(e) => setArtistName(e.target.value)}
-                className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white"
-              />
-            </div>
-          )}
+          <div className="flex items-center gap-2">
+            <label className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer">
+              <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
+              {refImageFile ? refImageFile.name.slice(0, 14) : isAr ? 'صورة Reference' : 'Reference Img'}
+              <input type="file" accept="image/*" className="hidden" onChange={(e) => setRefImageFile(e.target.files?.[0] || null)} />
+            </label>
+            <button
+              type="button"
+              onClick={toggleRecording}
+              disabled={transcribing}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                recording ? 'bg-rose-600 text-white animate-pulse' : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+              }`}
+            >
+              {transcribing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : recording ? <Square className="w-3.5 h-3.5 fill-current" /> : <Mic className="w-3.5 h-3.5" />}
+              {recording ? (isAr ? 'إيقاف وتفريغ' : 'Stop') : isAr ? 'احكِ بالصوت' : 'Voice Brief'}
+            </button>
+          </div>
         </div>
 
-        {/* File uploads: Audio (optional) + Reference Image (optional) */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <label className="flex items-center gap-3 p-4 rounded-2xl bg-zinc-950 border border-dashed border-zinc-700 hover:border-violet-500 cursor-pointer transition">
-            <Upload className="w-5 h-5 text-violet-400 shrink-0" />
-            <div className="min-w-0">
-              <div className="text-sm font-bold text-white truncate">
-                {songFile
-                  ? songFile.name
-                  : activeFormat.needsMusic
-                  ? isAr
-                    ? 'ارفع الأغنية ليسمعها Gemini (MP3 / WAV)'
-                    : 'Upload Song Audio for Gemini'
-                  : isAr
-                  ? 'ملف صوت / حوار مرجعي (اختياري)'
-                  : 'Audio / Dialogue Reference (Optional)'}
-              </div>
-              <div className="text-xs text-zinc-400">
-                {isAr ? 'يقرأ الكلمات واللهجة والآلات تلقائياً' : 'Auto-reads lyrics, dialect & instruments'}
-              </div>
-            </div>
-            <input type="file" accept="audio/*" className="hidden" onChange={(e) => setSongFile(e.target.files?.[0] || null)} />
-          </label>
-
-          <label className="flex items-center gap-3 p-4 rounded-2xl bg-zinc-950 border border-dashed border-zinc-700 hover:border-cyan-500 cursor-pointer transition">
-            <ImageIcon className="w-5 h-5 text-cyan-400 shrink-0" />
-            <div className="min-w-0">
-              <div className="text-sm font-bold text-white truncate">
-                {refImageFile ? refImageFile.name : isAr ? 'صورة مرجعية Reference للشخصية أو المكان (اختياري)' : 'Character or Location Reference Image (Optional)'}
-              </div>
-              <div className="text-xs text-zinc-400">
-                {isAr ? 'يثبت الشخصية أو الجو البصري بـ FLUX Kontext' : 'Locks character or visual mood via Kontext'}
-              </div>
-            </div>
-            <input type="file" accept="image/*" className="hidden" onChange={(e) => setRefImageFile(e.target.files?.[0] || null)} />
-          </label>
-        </div>
-
-        {/* Step-by-Step Conversation Thread with Gemini Brain */}
-        {chatHistory.length > 0 && (
-          <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 space-y-3 max-h-60 overflow-y-auto">
-            <div className="text-xs font-bold text-violet-300 flex items-center gap-1.5">
-              <MessageSquare className="w-3.5 h-3.5" />
-              {isAr ? 'محادثة الإخراج خطوة بخطوة مع Gemini Brain:' : 'Step-by-Step Co-Direction with Gemini Brain:'}
-            </div>
-            {chatHistory.map((m, idx) => (
+        {activeProject.chatHistory.length > 0 && (
+          <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-2 max-h-52 overflow-y-auto">
+            {activeProject.chatHistory.map((m, i) => (
               <div
-                key={idx}
-                className={`p-3 rounded-xl text-xs leading-relaxed ${
-                  m.role === 'user'
-                    ? 'bg-violet-600/15 border border-violet-500/30 text-white'
-                    : 'bg-zinc-900 border border-zinc-800 text-zinc-200'
+                key={i}
+                className={`p-2.5 rounded-xl text-xs leading-relaxed ${
+                  m.role === 'user' ? 'bg-violet-600/15 border border-violet-500/30 text-white' : 'bg-zinc-900 border border-zinc-800 text-zinc-200'
                 }`}
               >
-                <span className="font-extrabold me-1.5">
-                  {m.role === 'user' ? (isAr ? 'أنت:' : 'You:') : isAr ? 'المخرج AI:' : 'AI Director:'}
-                </span>
+                <strong className="me-1.5">{m.role === 'user' ? (isAr ? 'أنت:' : 'You:') : isAr ? 'Gemini المخرج:' : 'Gemini:'}</strong>
                 {m.text}
               </div>
             ))}
           </div>
         )}
 
-        {/* Voice-to-Text Mic + Step-by-Step Prompt Input */}
-        <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="text-xs font-semibold text-zinc-400">
-              {chatHistory.length > 0
-                ? isAr
-                  ? 'أكمل مع المخرج خطوة بخطوة (عدّل مشهد، غيّر حوار، أضف لقطة بالصوت أو الكتابة):'
-                  : 'Continue step-by-step (tweak a scene, change dialogue, add a shot by voice or text):'
-                : isAr
-                ? 'احكِ فكرتك بالصوت (Audio-to-Text) أو اكتبها — أو اتركها فاضية ليقترح لك Gemini 3 أفكار!'
-                : 'Speak your idea (Audio-to-Text), type it, or leave blank for 3 Gemini suggestions!'}
-            </label>
-            <button
-              type="button"
-              onClick={toggleRecording}
-              disabled={transcribing}
-              className={`px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-2 transition cursor-pointer ${
-                recording
-                  ? 'bg-rose-600 hover:bg-rose-500 text-white animate-pulse'
-                  : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30'
-              }`}
-            >
-              {transcribing ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  {isAr ? 'جاري تفريغ الصوت...' : 'Transcribing...'}
-                </>
-              ) : recording ? (
-                <>
-                  <Square className="w-4 h-4 fill-current" />
-                  {isAr ? 'إيقاف التسجيل وتفريغ الصوت' : 'Stop & Transcribe'}
-                </>
-              ) : (
-                <>
-                  <Mic className="w-4 h-4" />
-                  {isAr ? 'احكِ للمخرج بالصوت (Audio-to-Text)' : 'Speak to Director'}
-                </>
-              )}
-            </button>
-          </div>
-          <textarea
-            rows={3}
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          <input
+            type="text"
             value={textBrief}
             onChange={(e) => setTextBrief(e.target.value)}
             placeholder={
-              format === 'ai_series'
-                ? isAr
-                  ? 'مثال: الحلقة الأولى تبدأ بمطاردة في وسط البلد ليلاً، بعدين حوار متوتر في مقهى قديم...'
-                  : 'e.g. Episode 1 opens with a night chase downtown, then a tense dialogue in an old cafe...'
-                : isAr
-                ? 'احكِ بالمايك أو اكتب شو بدك بالمشهد — أو اتركه فاضي عشان Gemini يقترح عليك 3 أفكار!'
-                : 'Speak or type your vision — or leave blank for 3 AI concept suggestions!'
+              isAr
+                ? 'احكِ للمخرج شو بدك أو اتركه فاضي ليقترحلك 3 أفكار ومشاهد...'
+                : 'Tell Gemini what you want, or leave blank for 3 concepts...'
             }
-            className="w-full rounded-2xl bg-zinc-950 border border-zinc-800 px-4 py-3 text-sm text-white resize-none"
+            className="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-4 py-3 text-sm text-white"
           />
+          <button
+            type="button"
+            onClick={() => handleRunGeminiDirector('')}
+            disabled={directing}
+            className="px-5 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:opacity-95 disabled:opacity-50 text-white font-extrabold text-xs flex items-center justify-center gap-2 cursor-pointer shrink-0"
+          >
+            {directing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+            {isAr ? 'توجيه Gemini' : 'Ask Gemini'}
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => handleRunDirectorBrain('')}
-          disabled={directing}
-          className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:opacity-95 disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-xl cursor-pointer"
-        >
-          {directing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Sparkles className="w-5 h-5" />}
-          {directing
-            ? isAr
-              ? 'جاري التفكير وبناء المشاهد عبر Gemini 3...'
-              : 'Gemini 3 is directing your scenes...'
-            : chatHistory.length > 0
-            ? isAr
-              ? 'إرسال التعديل وتحديث المشاهد خطوة بخطوة'
-              : 'Send Refinement & Update Scenes'
-            : isAr
-            ? `ابدأ الإخراج مع Gemini Brain (${activeFormat.ar})`
-            : `Start Directing with Gemini Brain (${activeFormat.en})`}
-        </button>
+        {suggestions.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {suggestions.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => handleRunGeminiDirector(isAr ? c.titleAr : c.titleEn)}
+                className="text-start rounded-2xl bg-zinc-950 hover:border-violet-500 border border-zinc-800 p-3.5 space-y-1 cursor-pointer transition"
+              >
+                <div className="font-extrabold text-xs text-white">{isAr ? c.titleAr : c.titleEn}</div>
+                <p className="text-[11px] text-zinc-400">{isAr ? c.pitchAr : c.pitchEn}</p>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Director Output: Analysis + 3 Suggestions + Characters + Scene-by-Scene Storyboard */}
-      {brainResult && (
-        <div className="space-y-6">
-          {brainResult.songAnalysis && (brainResult.songAnalysis.detectedLyricsExcerpt || brainResult.songAnalysis.mood) && (
-            <div className="rounded-3xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-3">
-              <h3 className="font-bold text-white flex items-center gap-2">
-                <Volume2 className="w-5 h-5 text-emerald-400" />
-                {isAr ? 'تحليل Gemini Brain' : 'Gemini Brain Analysis'}
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3">
-                  <div className="text-zinc-400">{isAr ? 'اللهجة والمزاج' : 'Dialect & Mood'}</div>
-                  <div className="font-bold text-white mt-1">
-                    {brainResult.songAnalysis.dialect} • {brainResult.songAnalysis.mood}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3">
-                  <div className="text-zinc-400">{isAr ? 'العناصر / الآلات' : 'Elements / Instruments'}</div>
-                  <div className="font-bold text-cyan-300 mt-1">
-                    {(brainResult.songAnalysis.detectedInstruments || []).join(' • ') || activeFormat.ar}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3">
-                  <div className="text-zinc-400">{isAr ? 'الفكرة / الكلمات' : 'Theme / Lyrics'}</div>
-                  <div className="font-bold text-white mt-1 line-clamp-2">
-                    {brainResult.songAnalysis.detectedLyricsExcerpt || '—'}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {brainResult.suggestions && brainResult.suggestions.length > 0 && (
-            <div className="space-y-3">
-              <h3 className="font-bold text-white text-base">
-                {isAr ? 'اقتراحات المخرج (اضغط على أي فكرة لتوليد مشاهدها فوراً):' : 'Director Concept Suggestions (Click any):'}
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {brainResult.suggestions.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => handleRunDirectorBrain(isAr ? c.titleAr : c.titleEn)}
-                    className="text-start rounded-2xl bg-zinc-900/90 hover:border-violet-500 border border-zinc-800 p-4 space-y-2 transition cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-extrabold text-sm text-white">{isAr ? c.titleAr : c.titleEn}</span>
-                      {c.recommended && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/20 text-violet-300">
-                          {isAr ? 'موصى به' : 'Best Fit'}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-zinc-400 leading-relaxed">{isAr ? c.pitchAr : c.pitchEn}</p>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {brainResult.directorPlan && (
-            <div className="rounded-3xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h3 className="font-extrabold text-white flex items-center gap-2">
-                  <Film className="w-5 h-5 text-violet-400" />
-                  {isAr
-                    ? `السيناريو والمشاهد: ${brainResult.directorPlan.projectTitle || brainResult.directorPlan.selectedConcept || ''}`
-                    : `Storyboard: ${brainResult.directorPlan.projectTitle || brainResult.directorPlan.selectedConcept || ''}`}
-                  {brainResult.directorPlan.resolution && (
-                    <span className="text-xs font-semibold text-cyan-300">
-                      ({brainResult.directorPlan.resolution.width}×{brainResult.directorPlan.resolution.height})
-                    </span>
-                  )}
-                </h3>
-                <button
-                  type="button"
-                  onClick={handleDispatchToModal}
-                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 cursor-pointer"
-                >
-                  <Send className="w-4 h-4" />
-                  {isAr ? 'اعتماد وإرسال للتنفيذ على Modal H100' : 'Approve & Execute on Modal H100'}
-                </button>
-              </div>
-
-              {brainResult.directorPlan.characters && brainResult.directorPlan.characters.length > 0 && (
-                <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-2">
-                  <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                    <Users className="w-3.5 h-3.5" />
-                    {isAr ? 'الشخصيات المثبتة (Kontext Character Lock):' : 'Locked Characters:'}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {brainResult.directorPlan.characters.map((ch, idx) => (
-                      <span key={idx} className="px-3 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-xs text-white font-semibold">
-                        {ch.name} ({ch.role})
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {brainResult.directorPlan.crowdTalkIntro?.enabled && brainResult.directorPlan.crowdTalkIntro.text && (
-                <div className="rounded-2xl bg-violet-500/10 border border-violet-500/30 p-3.5 text-xs">
-                  <span className="font-bold text-violet-300">
-                    {isAr ? 'مقدمة الكلام مع الجمهور (Voice Clone): ' : 'Live Crowd-Talk Intro: '}
-                  </span>
-                  <span className="text-white">{brainResult.directorPlan.crowdTalkIntro.text}</span>
-                </div>
-              )}
-
-              <div className="space-y-2.5">
-                {(brainResult.directorPlan.scenes || []).map((sc) => (
-                  <div
-                    key={sc.sceneNumber}
-                    className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 space-y-1.5"
-                  >
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="px-2 py-0.5 rounded-md bg-violet-600 text-white text-[11px] font-bold">
-                        #{sc.sceneNumber}
-                      </span>
-                      <span className="text-xs font-bold text-white">{sc.cameraLabelAr || sc.type}</span>
-                      <span className="text-[11px] text-cyan-300 font-semibold">
-                        {sc.startSec}s → {sc.endSec}s
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-zinc-800 text-[10px] text-zinc-300">
-                        Audio: {sc.audioSource}
-                      </span>
-                    </div>
-                    {sc.dialogueOrLyrics && (
-                      <div className="text-xs font-semibold text-amber-300">
-                        💬 {sc.dialogueOrLyrics}
-                      </div>
-                    )}
-                    <p className="text-xs text-zinc-400 leading-relaxed">{sc.ltxPrompt}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+      {/* MINI-MONTAGE, EFFECTS & PER-SCENE REGENERATE */}
+      <div className="rounded-3xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="font-extrabold text-sm text-white flex items-center gap-2">
+            <Sliders className="w-4 h-4 text-cyan-400" />
+            {isAr ? `المونتاج والمؤثرات والمشاهد (${scenes.length} مشاهد)` : `Mini-Montage, Effects & Scenes (${scenes.length})`}
+          </div>
+          {/* Effects Bar */}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={activeProject.effects?.lut || 'golden_stage'}
+              onChange={(e) => patchActiveProject({ effects: { ...activeProject.effects, lut: e.target.value } })}
+              className="rounded-xl bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-xs text-white"
+            >
+              {LUT_OPTIONS.map((l) => (
+                <option key={l.id} value={l.id}>{isAr ? l.ar : l.en}</option>
+              ))}
+            </select>
+            <select
+              value={activeProject.effects?.transition || 'cut'}
+              onChange={(e) => patchActiveProject({ effects: { ...activeProject.effects, transition: e.target.value } })}
+              className="rounded-xl bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-xs text-white"
+            >
+              {TRANSITION_OPTIONS.map((tr) => (
+                <option key={tr.id} value={tr.id}>{isAr ? tr.ar : tr.en}</option>
+              ))}
+            </select>
+            <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(activeProject.effects?.subtitles)}
+                onChange={(e) => patchActiveProject({ effects: { ...activeProject.effects, subtitles: e.target.checked } })}
+              />
+              {isAr ? 'ترجمة/كلمات' : 'Subtitles'}
+            </label>
+          </div>
         </div>
-      )}
+
+        {activeProject.plan?.characters && activeProject.plan.characters.length > 0 && (
+          <div className="flex items-center gap-2 flex-wrap text-xs">
+            <span className="text-amber-300 font-bold flex items-center gap-1">
+              <Users className="w-3.5 h-3.5" /> {isAr ? 'الشخصيات:' : 'Cast:'}
+            </span>
+            {activeProject.plan.characters.map((ch, idx) => (
+              <span key={idx} className="px-2.5 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-white font-semibold">
+                {ch.name}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {scenes.length === 0 ? (
+          <div className="rounded-2xl bg-zinc-950 border border-dashed border-zinc-800 p-8 text-center text-xs text-zinc-400">
+            {isAr
+              ? 'اضغط «توجيه Gemini» فوق عشان يبني لك المشاهد خطوة بخطوة وتقدر تعيد توليد أي مشهد لوحده!'
+              : 'Click "Ask Gemini" above to generate your scenes — then reorder or regenerate any single scene!'}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {scenes.map((sc, idx) => (
+              <div key={sc.sceneNumber} className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="space-y-1 flex-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="px-2 py-0.5 rounded-md bg-violet-600 text-white text-[11px] font-bold">#{sc.sceneNumber}</span>
+                    <span className="text-xs font-bold text-white">{sc.cameraLabelAr || sc.type}</span>
+                    <span className="text-[11px] text-cyan-300 font-semibold">{sc.startSec}s → {sc.endSec}s</span>
+                    <span className="px-2 py-0.5 rounded-full bg-zinc-800 text-[10px] text-zinc-300">{sc.audioSource}</span>
+                  </div>
+                  {sc.dialogueOrLyrics && <div className="text-xs font-semibold text-amber-300">💬 {sc.dialogueOrLyrics}</div>}
+                  <p className="text-xs text-zinc-400 leading-relaxed">{sc.ltxPrompt}</p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleMoveScene(idx, -1)}
+                    disabled={idx === 0}
+                    className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 text-white cursor-pointer"
+                    title={isAr ? 'تقديم المشهد' : 'Move Up'}
+                  >
+                    <ArrowUp className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleMoveScene(idx, 1)}
+                    disabled={idx === scenes.length - 1}
+                    className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 text-white cursor-pointer"
+                    title={isAr ? 'تأخير المشهد' : 'Move Down'}
+                  >
+                    <ArrowDown className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRegenerateSingleScene(sc.sceneNumber)}
+                    disabled={regenSceneNum === sc.sceneNumber}
+                    className="px-3 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {regenSceneNum === sc.sceneNumber ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                    {isAr ? 'إعادة هذا المشهد' : 'Regen Scene'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

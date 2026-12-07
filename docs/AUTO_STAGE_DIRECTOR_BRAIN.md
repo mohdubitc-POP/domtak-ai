@@ -63,6 +63,43 @@
 ### Rule 10 — Grand Finale Ending
 - Never end abruptly mid-beat. On the final `8–14s` outro, cut to **Over-the-Shoulder Grand Finale (`finale_ots`)**: artist lowers the mic, raises an arm thanking the roaring stadium crowd, and bows slightly under flaring golden **`DOMTAK`** spotlights.
 
+### Rule 11 — `FLUX.1-Kontext` Trigger-Word Avoidance & Soundstage Framing (Battle-Tested!)
+- **NEVER** use the words `"arena"`, `"concert"`, `"stadium"`, or `"live show"` inside front-facing `FLUX.1-Kontext-dev` prompts — Flux's training prior reflexively draws seated crowd silhouettes along the bottom edge whenever it sees those words!
+- Instead, describe the environment strictly as a **`dark black indoor soundstage with horizontal metal lighting truss, golden-amber and electric-blue volumetric spotlights, soft theatrical haze, and softly out-of-focus live musicians (guitarist on left, drummer on right)`**.
+- Always frame front-facing Flux shots as **`tight chest-up close-up portrait`** so there is zero empty lower edge for stray crowd silhouettes or hand-in-pocket artifacts.
+
+### Rule 12 — Explicit Hand & Microphone Geometry
+- Whenever a performer is singing or holding a prop, ALWAYS specify exact single-hand geometry: **`holding a matte black handheld stage microphone near his chin in his right hand, left arm relaxed naturally`** (or **`standing behind a chrome vintage stand microphone`**).
+- NEVER write vague `"holding mic with both hands near chest"` (Flux drops the mic and draws empty clasped hands) and NEVER write `"hand in pocket"` (causes frozen wrist artifacts in LTX 2.5).
+
+### Rule 13 — Gemini-Native Prompt Translation Table (`Client Intent → Bulletproof Prompt`)
+When a client writes a casual Arabic or English request, you (Gemini Director Brain) MUST automatically translate it using this mapping BEFORE outputting `fluxPrompt` / `ltxPrompt`:
+| Client Says | ❌ Never Write in `fluxPrompt` | ✅ Always Rewrite As |
+|---|---|---|
+| "حفلة / مسرح / ستاديوم" (front shot) | `arena`, `concert`, `stadium`, `no crowd` | `tight chest-up close-up on a dark black indoor soundstage with metal truss, golden/blue spotlights, and softly blurred live band` |
+| "بغني بمايك" | `both hands near chest`, `holding mic` (vague) | `holding a matte black handheld dynamic microphone near his chin in his right hand` |
+| "لافتة دومتك" | `DOMTAK sign behind him` (gets blocked by head) | `unobstructed giant glowing red-and-white neon sign cleanly reading "DOMTAK" centered high above the upper truss` |
+| "بدون حلق / بدون جمهور / بدون تشويه" | `no earrings`, `no crowd`, `without blur` | `plain bare unadorned ears`, `strictly dark illuminated stage behind performer`, `crisp sharp eyes, 85mm anamorphic lens` |
+| "بداية طبيعية بدون حركات غريبة" | `walking fast`, `pointing at camera` | `calm relaxed starting pose, gentle breathing, slow cinema dolly-in` |
+
+### Rule 14 — Mandatory Pre-Output Self-Check (Every Storyboard & Single-Scene Regen)
+Before returning JSON, verify every `fluxPrompt` and `ltxPrompt` passes ALL 5 checks:
+1. **Zero negative words** (`no`, `not`, `without`, `avoid`, `never`, `zero`) inside `fluxPrompt`.
+2. **Zero crowd-trigger words** (`arena`, `concert`, `stadium`, `audience`, `crowd`) inside front-facing `fluxPrompt` (allowed ONLY on `flying_drone` and `ots_reverse` shots).
+3. **Explicit single-hand mic/prop geometry** & calm starting pose (zero cut-off hands, zero hands in pockets).
+4. **High unobstructed `DOMTAK` sign** placement above the head/truss when stage branding is requested.
+5. **Strict LTX 2.5 contract**: `firstFramePath` always locked to the `FLUX.1-Kontext` keyframe, `1024×576` or `1280×704` HD, `44.1kHz stereo WAV` for lip-sync, unbroken `8–10s` takes.
+
+### Rule 15 — Single Close-Up Reference Crop & Eye Pixel Budget (`35–45%` Face Height)
+- **NEVER** pass a multi-panel character turnaround sheet or full-body photo (especially one with a hand in a pocket) directly into `FLUX.1-Kontext-dev` — Kontext inherits the full-body crop and pocket pose from the reference image!
+- Always pre-crop to a **single clean front close-up portrait** before calling `FLUX.1-Kontext-dev`.
+- For singing / dialogue close-ups going into `LTX 2.5`, frame **tight shoulders-up / upper-chest-up** so the face fills **35–45% of the frame height** — this gives the eyes 2.5× more pixels so eyes stay razor-sharp throughout the entire 8–10s video with zero softening or drift, and keeps the waist/pockets completely outside the frame.
+
+### Rule 16 — Active Sweeping Volumetric Stage Lighting & Lit Metal Box-Truss Rig (No Pitch-Black Void)
+- Never leave the background of a stage `FLUX.1-Kontext` keyframe pitch-black or over-blurred (`85mm` black void) — if the truss isn't internally lit and the beams aren't bright in the first frame, the metal stage structure disappears and `LTX 2.5` has no lights to animate!
+- Always use a **`50mm anamorphic lens`** and explicitly describe in `fluxPrompt`: **`visible metallic silver-gray aluminum box-truss scaffolding framing the upper background and both left and right sides, internally illuminated by warm golden-amber LED truss-warmer lights, with giant glowing white-and-red neon letters "DOMTAK" mounted symmetrically centered along the top horizontal iron truss above the performer's head, and 6 bright glowing cyan-blue moving-head spotlights projecting wide volumetric light shafts through visible atmospheric stage haze`**.
+- Always include in `ltxPrompt`: **`subtle gentle camera breathing drift (keeping the full centered "DOMTAK" neon sign and glowing iron box-truss completely visible and uncropped for the entire take), while the bright overhead cyan-blue and golden-amber moving-head spotlight beams mounted on the iron truss actively sweep, cross, and flare dynamically through the atmospheric haze in rhythm with the music`**.
+
 ---
 
 ## 2. Vertex AI / Gemini Director JSON Contract (Future Automation)

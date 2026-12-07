@@ -10,7 +10,9 @@ const __dirname = path.dirname(__filename);
 const GCP_PROJECT = process.env.GCP_PROJECT_ID || 'ubitcbro-domtak';
 const GCP_LOCATION = process.env.VERTEX_LOCATION || 'us-central1';
 const GEMINI_LOCATION = process.env.VERTEX_GEMINI_LOCATION || 'global';
-const GEMINI_MODEL = process.env.VERTEX_GEMINI_MODEL || 'gemini-3-flash-preview';
+const GEMINI_FLASH_MODEL = process.env.VERTEX_GEMINI_FLASH_MODEL || 'gemini-3.8-flash';
+const GEMINI_PRO_MODEL = process.env.VERTEX_GEMINI_PRO_MODEL || 'gemini-4-neon';
+const GEMINI_PRO_FALLBACK_MODEL = process.env.VERTEX_GEMINI_PRO_FALLBACK_MODEL || 'gemini-4-argon';
 const LYRIA_MODEL = process.env.VERTEX_LYRIA_MODEL || 'lyria-002';
 
 // Load our permanent 10-rule Director Brain specification
@@ -70,13 +72,20 @@ export function getBrainStatus() {
     provider: 'Google Cloud Vertex AI',
     project: GCP_PROJECT,
     location: GCP_LOCATION,
-    geminiModel: GEMINI_MODEL,
+    geminiProModel: GEMINI_PRO_MODEL,
+    geminiProFallbackModel: GEMINI_PRO_FALLBACK_MODEL,
+    geminiFlashModel: GEMINI_FLASH_MODEL,
     musicModel: LYRIA_MODEL,
     rulesLoaded: fs.existsSync(BRAIN_RULES_PATH),
+    routing: {
+      deepDirecting: `${GEMINI_PRO_MODEL} (fallback: ${GEMINI_PRO_FALLBACK_MODEL})`,
+      fastAndVoice: GEMINI_FLASH_MODEL,
+      music: LYRIA_MODEL
+    },
     capabilities: [
       'vertex_lyria_music_generation',
-      'gemini_multimodal_song_listening',
-      'gemini_voice_note_audio_to_text',
+      'gemini_4_neon_deep_director',
+      'gemini_3_8_flash_voice_audio_to_text',
       'gemini_reference_image_lock',
       'auto_3_creative_suggestions',
       'rule_enforced_flux_kontext_ltx25_storyboard'
@@ -85,12 +94,18 @@ export function getBrainStatus() {
 }
 
 /**
- * Low-level Vertex AI Gemini 2.5 Flash call with multimodal parts (text + audio + image).
+ * Low-level Vertex AI Gemini call with smart model selection (Pro for deep directing, Flash for fast/voice tasks).
  */
-async function callVertexGemini({ systemInstruction, parts, responseMimeType = 'application/json', temperature = 0.7 }) {
+async function callVertexGemini({
+  model = GEMINI_FLASH_MODEL,
+  systemInstruction,
+  parts,
+  responseMimeType = 'application/json',
+  temperature = 0.7
+}) {
   const token = await getVertexAccessToken();
   const host = GEMINI_LOCATION === 'global' ? 'aiplatform.googleapis.com' : `${GEMINI_LOCATION}-aiplatform.googleapis.com`;
-  const url = `https://${host}/v1/projects/${GCP_PROJECT}/locations/${GEMINI_LOCATION}/publishers/google/models/${GEMINI_MODEL}:generateContent`;
+  const modelsToTry = model === GEMINI_PRO_MODEL ? [GEMINI_PRO_MODEL, GEMINI_PRO_FALLBACK_MODEL] : [model];
 
   const body = {
     contents: [{ role: 'user', parts }],
@@ -103,27 +118,37 @@ async function callVertexGemini({ systemInstruction, parts, responseMimeType = '
     body.systemInstruction = { parts: [{ text: systemInstruction }] };
   }
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(body)
-  });
+  let lastErr = null;
+  for (let i = 0; i < modelsToTry.length; i++) {
+    const activeModel = modelsToTry[i];
+    const url = `https://${host}/v1/projects/${GCP_PROJECT}/locations/${GEMINI_LOCATION}/publishers/google/models/${activeModel}:generateContent`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(body)
+    });
 
-  if (!res.ok) {
+    if (res.ok) {
+      const data = await res.json();
+      const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+      if (responseMimeType === 'application/json') {
+        const cleaned = text.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+        return JSON.parse(cleaned);
+      }
+      return text;
+    }
+
     const errText = await res.text();
-    throw new Error(`Vertex Gemini error (${res.status}): ${errText.slice(0, 500)}`);
+    lastErr = new Error(`Vertex Gemini (${activeModel}) error (${res.status}): ${errText.slice(0, 500)}`);
+    if ((res.status === 429 || res.status >= 500) && i + 1 < modelsToTry.length) {
+      continue;
+    }
+    throw lastErr;
   }
-
-  const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-  if (responseMimeType === 'application/json') {
-    const cleaned = text.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-    return JSON.parse(cleaned);
-  }
-  return text;
+  throw lastErr;
 }
 
 /**
@@ -347,10 +372,58 @@ Return STRICT JSON matching this exact schema:
   }
 }`;
 
+  // Smart Brain Router: Use Flagship Gemini 3.1 Pro for deep creative directing (Series, Films, Music Videos, Live Concerts, Docs)
+  // and fast/cheap Gemini 3 Flash for quick vertical Taks/Reels & simple sketches!
+  const usePro = ['ai_series', 'feature_film', 'short_film', 'music_video', 'live_concert', 'documentary'].includes(format);
   return callVertexGemini({
+    model: usePro ? GEMINI_PRO_MODEL : GEMINI_FLASH_MODEL,
     systemInstruction,
     parts,
     responseMimeType: 'application/json',
     temperature: 0.65
+  });
+}
+
+/**
+ * Step 4: Regenerate ONLY a single scene via Gemini 3 Flash (for Per-Scene Regenerate in Montage!).
+ */
+export async function regenerateSingleScene({ projectTitle, format, scene, instruction = '' }) {
+  return callVertexGemini({
+    systemInstruction: `You are DomTak.ai Scene Doctor (Gemini 3 Flash). Rewrite ONLY this single scene while strictly obeying DomTak production rules (positive-only visuals, calm first frame, no crowd behind performers, sharp eyes, consistent characters).
+Return STRICT JSON:
+{
+  "sceneNumber": ${Number(scene.sceneNumber || 1)},
+  "startSec": ${Number(scene.startSec || 0)},
+  "endSec": ${Number(scene.endSec || 8)},
+  "type": "${scene.type || 'dialogue'}",
+  "cameraLabelAr": "عنوان اللقطة المحدّث بالعربي",
+  "dialogueOrLyrics": "الحوار أو الكلمات المحدّثة إن وجدت",
+  "audioSource": "${scene.audioSource || 'music_bed'}",
+  "ltxPrompt": "New improved single-paragraph cinematic LTX 2.5 prompt"
+}`,
+    parts: [
+      {
+        text: `Project: ${projectTitle} (${format})\nCurrent Scene JSON: ${JSON.stringify(scene)}\nCreator Change Request: ${instruction || 'Make this scene visually fresher, more cinematic, with a stronger camera angle while keeping the same characters and continuity.'}`
+      }
+    ],
+    responseMimeType: 'application/json',
+    temperature: 0.75
+  });
+}
+
+/**
+ * Step 5: Generate an AI Cover Art Prompt for any Song / Series / Film / Reel via Gemini 3 Flash.
+ */
+export async function generateCoverPrompt({ title, format, description = '' }) {
+  return callVertexGemini({
+    systemInstruction:
+      'You are an award-winning album & film poster art director. Return STRICT JSON: {"coverFluxPrompt":"Positive-only FLUX.1-dev cover art prompt (NO negative words, ultra-sharp editorial typography or clean visual focal point)","gradient":"from-violet-700 via-fuchsia-900 to-zinc-950"}',
+    parts: [
+      {
+        text: `Create a stunning cover art concept for "${title}" (format: ${format}). Context: ${description}`
+      }
+    ],
+    responseMimeType: 'application/json',
+    temperature: 0.7
   });
 }

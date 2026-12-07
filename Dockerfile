@@ -12,6 +12,7 @@ WORKDIR /app
 COPY server/package*.json ./server/
 RUN cd server && npm ci --omit=dev
 COPY server/ ./server/
+COPY docs/AUTO_STAGE_DIRECTOR_BRAIN.md ./docs/AUTO_STAGE_DIRECTOR_BRAIN.md
 COPY --from=client-builder /app/client/dist ./client/dist
 
 ENV PORT=8080

@@ -359,3 +359,27 @@ CREATE TABLE IF NOT EXISTS media_jobs (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+-- 24. DomTak Creator Studio v3.0 Persistent Projects (Draft-first Workspace -> One-Click Publish)
+CREATE TABLE IF NOT EXISTS creator_projects (
+  id TEXT PRIMARY KEY,
+  artist_id TEXT,
+  creator_name TEXT NOT NULL DEFAULT 'DomTak Creator',
+  format TEXT NOT NULL DEFAULT 'music_video',
+  title TEXT NOT NULL,
+  title_ar TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  cover_url TEXT,
+  audio_url TEXT,
+  video_url TEXT,
+  status TEXT NOT NULL DEFAULT 'draft',
+  published_ref_type TEXT,
+  published_ref_id TEXT,
+  credits_spent INTEGER NOT NULL DEFAULT 0,
+  effects_json TEXT NOT NULL DEFAULT '{}',
+  plan_json TEXT NOT NULL DEFAULT '{}',
+  chat_history_json TEXT NOT NULL DEFAULT '[]',
+  episodes_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);

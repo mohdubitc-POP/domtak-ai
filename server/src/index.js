@@ -17,8 +17,10 @@ import { bootstrapPostgresSchema, getPostgresStatus } from './postgres.js';
 import { decideAdForListener } from './adEngine.js';
 import { compileDomTakPrompts, dispatchToModalEngine, getMediaEngineStatus } from './mediaEngine.js';
 import {
+  generateCoverPrompt,
   generateVertexMusic,
   getBrainStatus,
+  regenerateSingleScene,
   runDirectorBrain,
   transcribeVoiceBrief
 } from './vertexBrain.js';
@@ -1593,6 +1595,335 @@ app.post(
     }
   }
 );
+
+// --- DOMTAK CREATOR STUDIO v3.0 (PERSISTENT DRAFT PROJECTS, EPISODES, COVER, PER-SCENE REGEN & ONE-CLICK PUBLISH) ---
+function mapStudioProjectRow(r) {
+  if (!r) return null;
+  const safeParse = (s, fb) => {
+    try {
+      return JSON.parse(s || '');
+    } catch {
+      return fb;
+    }
+  };
+  return {
+    id: r.id,
+    artistId: r.artist_id,
+    creatorName: r.creator_name,
+    format: r.format,
+    title: r.title,
+    titleAr: r.title_ar || r.title,
+    description: r.description || '',
+    coverUrl: r.cover_url || null,
+    audioUrl: r.audio_url || null,
+    videoUrl: r.video_url || null,
+    status: r.status || 'draft',
+    publishedRefType: r.published_ref_type || null,
+    publishedRefId: r.published_ref_id || null,
+    creditsSpent: Number(r.credits_spent || 0),
+    effects: safeParse(r.effects_json, { lut: 'golden_stage', transition: 'cut', subtitles: true }),
+    plan: safeParse(r.plan_json, {}),
+    chatHistory: safeParse(r.chat_history_json, []),
+    episodes: safeParse(r.episodes_json, []),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at
+  };
+}
+
+app.get('/api/studio/projects', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM creator_projects ORDER BY updated_at DESC LIMIT 60').all();
+  res.json({ projects: rows.map(mapStudioProjectRow) });
+});
+
+app.post('/api/studio/projects', (req, res) => {
+  const d = req.body || {};
+  const id = `proj-${uuidv4().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  const format = d.format || 'music_video';
+  const title = (d.title || 'Untitled Project').trim();
+  const initialEpisodes =
+    format === 'ai_series'
+      ? [
+          {
+            id: `ep-${uuidv4().slice(0, 6)}`,
+            seasonNumber: 1,
+            episodeNumber: 1,
+            title: d.episodeTitle || 'الحلقة 1',
+            status: 'draft',
+            publishedEpisodeId: null,
+            scenes: []
+          }
+        ]
+      : [];
+
+  db.prepare(
+    `INSERT INTO creator_projects
+     (id, artist_id, creator_name, format, title, title_ar, description, cover_url, audio_url, video_url, status, effects_json, plan_json, chat_history_json, episodes_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    d.artistId || null,
+    d.creatorName || 'DomTak Creator',
+    format,
+    title,
+    d.titleAr || title,
+    d.description || '',
+    d.coverUrl || null,
+    d.audioUrl || null,
+    d.videoUrl || null,
+    JSON.stringify(d.effects || { lut: 'golden_stage', transition: 'cut', subtitles: true }),
+    JSON.stringify(d.plan || {}),
+    JSON.stringify(d.chatHistory || []),
+    JSON.stringify(initialEpisodes),
+    now,
+    now
+  );
+  const row = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(id);
+  res.status(201).json({ ok: true, project: mapStudioProjectRow(row) });
+});
+
+app.patch('/api/studio/projects/:id', (req, res) => {
+  const existing = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Project not found' });
+  const d = req.body || {};
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE creator_projects SET
+      title = ?, title_ar = ?, description = ?, cover_url = ?, audio_url = ?, video_url = ?,
+      effects_json = ?, plan_json = ?, chat_history_json = ?, episodes_json = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(
+    d.title !== undefined ? d.title : existing.title,
+    d.titleAr !== undefined ? d.titleAr : existing.title_ar,
+    d.description !== undefined ? d.description : existing.description,
+    d.coverUrl !== undefined ? d.coverUrl : existing.cover_url,
+    d.audioUrl !== undefined ? d.audioUrl : existing.audio_url,
+    d.videoUrl !== undefined ? d.videoUrl : existing.video_url,
+    d.effects !== undefined ? JSON.stringify(d.effects) : existing.effects_json,
+    d.plan !== undefined ? JSON.stringify(d.plan) : existing.plan_json,
+    d.chatHistory !== undefined ? JSON.stringify(d.chatHistory) : existing.chat_history_json,
+    d.episodes !== undefined ? JSON.stringify(d.episodes) : existing.episodes_json,
+    now,
+    req.params.id
+  );
+  const row = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(req.params.id);
+  res.json({ ok: true, project: mapStudioProjectRow(row) });
+});
+
+app.delete('/api/studio/projects/:id', (req, res) => {
+  db.prepare('DELETE FROM creator_projects WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+// Upload custom cover OR audio directly onto a saved Studio Project
+app.post('/api/studio/projects/:id/media', brainUpload.single('file'), (req, res) => {
+  const existing = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Project not found' });
+  if (!req.file?.buffer) return res.status(400).json({ error: 'File is required' });
+  const kind = req.body?.kind === 'audio' ? 'audio' : 'cover';
+  const ext = path.extname(req.file.originalname || '') || (kind === 'audio' ? '.mp3' : '.jpg');
+  const fileName = `studio-${kind}-${uuidv4().slice(0, 8)}${ext}`;
+  const targetDir = kind === 'audio' ? AUDIO_DIR : COVERS_DIR;
+  fs.writeFileSync(path.join(targetDir, fileName), req.file.buffer);
+  const publicUrl = kind === 'audio' ? `/uploads/audio/${fileName}` : `/uploads/covers/${fileName}`;
+  const col = kind === 'audio' ? 'audio_url' : 'cover_url';
+  db.prepare(`UPDATE creator_projects SET ${col} = ?, updated_at = ? WHERE id = ?`).run(
+    publicUrl,
+    new Date().toISOString(),
+    req.params.id
+  );
+  const row = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(req.params.id);
+  res.json({ ok: true, url: publicUrl, project: mapStudioProjectRow(row) });
+});
+
+// AI Cover Art Generator via Gemini 3 Flash + Modal FLUX.1-dev
+app.post('/api/studio/projects/:id/ai-cover', async (req, res) => {
+  try {
+    const existing = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Project not found' });
+    const proj = mapStudioProjectRow(existing);
+    const coverSpec = await generateCoverPrompt({
+      title: proj.title,
+      format: proj.format,
+      description: req.body?.description || proj.description || proj.plan?.selectedConcept || ''
+    });
+    res.json({ ok: true, ...coverSpec });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'AI Cover generation failed' });
+  }
+});
+
+// Per-Scene Regenerate (regenerate ONLY 1 scene without re-rendering the whole project!)
+app.post('/api/studio/projects/:id/scenes/:sceneNum/regenerate', async (req, res) => {
+  try {
+    const existing = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Project not found' });
+    const proj = mapStudioProjectRow(existing);
+    const sceneNum = Number(req.params.sceneNum);
+    const scenes = proj.plan?.scenes || [];
+    const idx = scenes.findIndex((s) => Number(s.sceneNumber) === sceneNum);
+    if (idx === -1) return res.status(404).json({ error: 'Scene not found' });
+
+    const updatedScene = await regenerateSingleScene({
+      projectTitle: proj.title,
+      format: proj.format,
+      scene: scenes[idx],
+      instruction: req.body?.instruction || ''
+    });
+    scenes[idx] = { ...scenes[idx], ...updatedScene, sceneNumber: sceneNum };
+    const nextPlan = { ...proj.plan, scenes };
+    db.prepare('UPDATE creator_projects SET plan_json = ?, updated_at = ? WHERE id = ?').run(
+      JSON.stringify(nextPlan),
+      new Date().toISOString(),
+      req.params.id
+    );
+    const row = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(req.params.id);
+    res.json({ ok: true, scene: scenes[idx], project: mapStudioProjectRow(row) });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Scene regeneration failed' });
+  }
+});
+
+// One-Click Publish Project (or Specific Episode of a Series!) to Live DomTak.ai Platform!
+app.post('/api/studio/projects/:id/publish', (req, res) => {
+  const existing = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Project not found' });
+  const proj = mapStudioProjectRow(existing);
+  const now = new Date().toISOString();
+  const { episodeId } = req.body || {};
+
+  // Ensure valid creator/artist ID
+  const fallbackArtist = db.prepare('SELECT id, name FROM artists LIMIT 1').get();
+  const artistId = proj.artistId || fallbackArtist?.id || 'artist-nova9';
+  const creatorName = proj.creatorName || fallbackArtist?.name || 'DomTak Creator';
+
+  // CASE A: Publish an AI Series (and optionally a specific Episode!)
+  if (proj.format === 'ai_series') {
+    let seriesId = proj.publishedRefId;
+    if (!seriesId) {
+      seriesId = `series-${uuidv4().slice(0, 8)}`;
+      const maxSeason = Math.max(1, ...proj.episodes.map((ep) => Number(ep.seasonNumber || 1)));
+      db.prepare(
+        `INSERT INTO series (id, creator_id, creator_name, title, title_ar, description, description_ar, poster_url, banner_url, genre, genre_ar, language, release_year, total_seasons, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AI Drama Series', 'مسلسل AI أصلي', 'Arabic', 2026, ?, ?)`
+      ).run(
+        seriesId,
+        artistId,
+        creatorName,
+        proj.title,
+        proj.titleAr || proj.title,
+        proj.description || proj.plan?.selectedConcept || 'AI Original Series on DomTak.ai',
+        proj.description || proj.plan?.selectedConcept || 'مسلسل AI أصلي على دُم تَك',
+        proj.coverUrl || null,
+        proj.coverUrl || null,
+        maxSeason,
+        now
+      );
+    }
+
+    let episodes = [...proj.episodes];
+    if (episodeId) {
+      const epIdx = episodes.findIndex((e) => e.id === episodeId);
+      if (epIdx !== -1) {
+        const ep = episodes[epIdx];
+        const liveEpId = ep.publishedEpisodeId || `ep-live-${uuidv4().slice(0, 8)}`;
+        if (!ep.publishedEpisodeId) {
+          db.prepare(
+            `INSERT INTO series_episodes (id, series_id, season_number, episode_number, title, title_ar, synopsis, synopsis_ar, video_url, thumbnail_url, duration_sec, views_count, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+          ).run(
+            liveEpId,
+            seriesId,
+            Number(ep.seasonNumber || 1),
+            Number(ep.episodeNumber || 1),
+            ep.title || `Episode ${ep.episodeNumber || 1}`,
+            ep.title || `الحلقة ${ep.episodeNumber || 1}`,
+            ep.synopsis || proj.description || '',
+            ep.synopsis || proj.description || '',
+            ep.videoUrl || proj.videoUrl || 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
+            proj.coverUrl || null,
+            300,
+            now
+          );
+        }
+        episodes[epIdx] = { ...ep, status: 'published', publishedEpisodeId: liveEpId };
+      }
+    }
+
+    db.prepare(
+      `UPDATE creator_projects SET status = 'published', published_ref_type = 'series', published_ref_id = ?, episodes_json = ?, updated_at = ? WHERE id = ?`
+    ).run(seriesId, JSON.stringify(episodes), now, proj.id);
+
+    const row = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(proj.id);
+    return res.json({
+      ok: true,
+      publishedTo: episodeId ? 'series_episode' : 'series',
+      publishedId: seriesId,
+      project: mapStudioProjectRow(row)
+    });
+  }
+
+  // CASE B: Publish a 9:16 Tak / Reel directly to TaksFeed!
+  if (proj.format === 'taks_9_16') {
+    const takId = proj.publishedRefId || `tak-${uuidv4().slice(0, 8)}`;
+    if (!proj.publishedRefId) {
+      db.prepare(
+        `INSERT INTO taks (id, creator_id, creator_name, title, title_ar, caption, caption_ar, video_url, poster_url, category, mood, language, duration_sec, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Music Video', 'Trending', 'Arabic', 24, ?)`
+      ).run(
+        takId,
+        artistId,
+        creatorName,
+        proj.title,
+        proj.titleAr || proj.title,
+        proj.description || proj.plan?.selectedConcept || '',
+        proj.description || proj.plan?.selectedConcept || '',
+        proj.videoUrl || 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+        proj.coverUrl || null,
+        now
+      );
+    }
+    db.prepare(
+      `UPDATE creator_projects SET status = 'published', published_ref_type = 'tak', published_ref_id = ?, updated_at = ? WHERE id = ?`
+    ).run(takId, now, proj.id);
+    const row = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(proj.id);
+    return res.json({ ok: true, publishedTo: 'taks', publishedId: takId, project: mapStudioProjectRow(row) });
+  }
+
+  // CASE C: Publish Audio Song / Music Video / Live Concert / Short Film / Feature Film / Comedy Sketch / Documentary to Tracks!
+  const categoryMap = {
+    audio_song: 'Music Video',
+    music_video: 'Music Video',
+    live_concert: 'Music Video',
+    short_film: 'AI Short Film',
+    feature_film: 'AI Short Film',
+    comedy_sketch: 'AI Comedy Sketches',
+    documentary: 'AI Documentary'
+  };
+  const trackId = proj.publishedRefId || `track-${uuidv4().slice(0, 8)}`;
+  const hasVideo = proj.format !== 'audio_song' ? 1 : 0;
+  if (!proj.publishedRefId) {
+    db.prepare(
+      `INSERT INTO tracks (id, artist_id, title, genre, category, release_type, duration_sec, audio_url, video_url, has_video, cover_url, cover_gradient, is_ai_generated, ai_model_used, license_price_usd, plays_count, likes_count, created_at)
+       VALUES (?, ?, ?, 'AI Pop', ?, 'Single', 180, ?, ?, ?, ?, 'from-violet-700 via-fuchsia-900 to-zinc-950', 1, 'DomTak Gemini + LTX 2.5', 49, 0, 0, ?)`
+    ).run(
+      trackId,
+      artistId,
+      proj.title,
+      categoryMap[proj.format] || 'Music Video',
+      proj.audioUrl || '/uploads/audio/demo.mp3',
+      hasVideo ? proj.videoUrl || 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4' : null,
+      hasVideo,
+      proj.coverUrl || null,
+      now
+    );
+  }
+  db.prepare(
+    `UPDATE creator_projects SET status = 'published', published_ref_type = 'track', published_ref_id = ?, updated_at = ? WHERE id = ?`
+  ).run(trackId, now, proj.id);
+  const row = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(proj.id);
+  res.json({ ok: true, publishedTo: 'tracks', publishedId: trackId, project: mapStudioProjectRow(row) });
+});
 
 // --- DOMTAK INDEPENDENT MEDIA ENGINE (PROMPT DIRECTOR + MODAL JOBS) ---
 app.get('/api/engine/status', (_req, res) => {
