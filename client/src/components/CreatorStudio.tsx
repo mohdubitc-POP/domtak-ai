@@ -27,6 +27,7 @@ import type { Artist, DashboardData, RoyaltySplit, Track } from '../types';
 import { createArtist, fetchCreatorAnalytics, requestPayout, uploadTrack } from '../api';
 import type { Lang } from '../i18n';
 import { StudioSeriesTaksManager } from './StudioSeriesTaksManager';
+import { StudioDirectorBrain } from './StudioDirectorBrain';
 
 interface CreatorStudioProps {
   lang: Lang;
@@ -46,7 +47,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
   onOpenArtistPage
 }) => {
   const ar = lang === 'ar';
-  const [studioTab, setStudioTab] = useState<'analytics' | 'wallet' | 'upload' | 'series_taks' | 'roster'>('analytics');
+  const [studioTab, setStudioTab] = useState<'analytics' | 'wallet' | 'upload' | 'series_taks' | 'ai_director' | 'roster'>('analytics');
   const [analytics, setAnalytics] = useState<{
     byMode: { audio: number; video: number; car_mode: number };
     topCountries: { country: string; total: number; videoViews: number; audioPlays: number; sharePercent: number }[];
@@ -355,6 +356,18 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
         >
           <Video className="w-4 h-4 text-fuchsia-400" />
           {ar ? 'المسلسلات وتَكّات' : 'Series & Taks'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setStudioTab('ai_director')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
+            studioTab === 'ai_director'
+              ? 'border-violet-500 text-white bg-zinc-900/70'
+              : 'border-transparent text-zinc-400 hover:text-white'
+          }`}
+        >
+          <Sparkles className="w-4 h-4 text-violet-400" />
+          {ar ? 'عقل المخرج AI (Vertex)' : 'AI Director Brain'}
         </button>
         <button
           type="button"
@@ -1205,6 +1218,9 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
 
       {/* TAB 5: SERIES (SEASONS & EPISODES) + TAKS PUBLISHER */}
       {studioTab === 'series_taks' && <StudioSeriesTaksManager lang={lang} artists={artists} />}
+
+      {/* TAB 6: VERTEX AI DIRECTOR BRAIN (LYRIA MUSIC + GEMINI MULTIMODAL + VOICE-TO-TEXT) */}
+      {studioTab === 'ai_director' && <StudioDirectorBrain lang={lang} artists={artists} />}
     </div>
   );
 };

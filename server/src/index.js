@@ -16,6 +16,12 @@ import { createSignedUploadUrl, getStorageStatus } from './storage.js';
 import { bootstrapPostgresSchema, getPostgresStatus } from './postgres.js';
 import { decideAdForListener } from './adEngine.js';
 import { compileDomTakPrompts, dispatchToModalEngine, getMediaEngineStatus } from './mediaEngine.js';
+import {
+  generateVertexMusic,
+  getBrainStatus,
+  runDirectorBrain,
+  transcribeVoiceBrief
+} from './vertexBrain.js';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -1494,6 +1500,99 @@ app.get('/api/tracks/:id/up-next', (req, res) => {
 
   res.json({ upNext: ranked });
 });
+
+// --- DOMTAK VERTEX AI DIRECTOR BRAIN (LYRIA-002 MUSIC + GEMINI 2.5 MULTIMODAL + VOICE-TO-TEXT) ---
+const brainUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024 }
+});
+
+app.get('/api/brain/status', (_req, res) => {
+  res.json(getBrainStatus());
+});
+
+app.post('/api/brain/music/generate', async (req, res) => {
+  try {
+    const { prompt, negativePrompt, seed } = req.body || {};
+    if (!prompt || !String(prompt).trim()) {
+      return res.status(400).json({ error: 'Music prompt is required' });
+    }
+    const result = await generateVertexMusic({
+      prompt: String(prompt).trim(),
+      negativePrompt: negativePrompt ? String(negativePrompt) : '',
+      seed,
+      uploadsDir: AUDIO_DIR
+    });
+    res.json({
+      ...result,
+      audioUrl: `/uploads/audio/${result.fileName}`
+    });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Vertex AI Lyria music generation failed' });
+  }
+});
+
+app.post('/api/brain/transcribe', brainUpload.single('voice'), async (req, res) => {
+  try {
+    if (!req.file?.buffer) {
+      return res.status(400).json({ error: 'Voice audio file is required (field: voice)' });
+    }
+    const result = await transcribeVoiceBrief({
+      buffer: req.file.buffer,
+      mimeType: req.file.mimetype || 'audio/webm'
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Voice transcription failed' });
+  }
+});
+
+app.post(
+  '/api/brain/direct',
+  brainUpload.fields([
+    { name: 'songAudio', maxCount: 1 },
+    { name: 'voiceBrief', maxCount: 1 },
+    { name: 'referenceImage', maxCount: 1 }
+  ]),
+  async (req, res) => {
+    try {
+      const files = req.files || {};
+      const songFile = files.songAudio?.[0];
+      const voiceFile = files.voiceBrief?.[0];
+      const refFile = files.referenceImage?.[0];
+
+      let conversationHistory = [];
+      if (req.body?.conversationHistory) {
+        try {
+          conversationHistory = JSON.parse(req.body.conversationHistory);
+        } catch {
+          conversationHistory = [];
+        }
+      }
+
+      const result = await runDirectorBrain({
+        songBuffer: songFile?.buffer || null,
+        songMime: songFile?.mimetype || 'audio/mpeg',
+        voiceBuffer: voiceFile?.buffer || null,
+        voiceMime: voiceFile?.mimetype || 'audio/webm',
+        refImageBuffer: refFile?.buffer || null,
+        refImageMime: refFile?.mimetype || 'image/jpeg',
+        textBrief: req.body?.textBrief || '',
+        artistName: req.body?.artistName || 'DomTak Artist',
+        projectTitle: req.body?.projectTitle || '',
+        seasonNumber: Number(req.body?.seasonNumber || 1),
+        episodeNumber: Number(req.body?.episodeNumber || 1),
+        charactersText: req.body?.charactersText || '',
+        conversationHistory,
+        format: req.body?.format || 'music_video',
+        selectedConceptTitle: req.body?.selectedConceptTitle || ''
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(500).json({ error: err?.message || 'Vertex AI Director Brain failed' });
+    }
+  }
+);
 
 // --- DOMTAK INDEPENDENT MEDIA ENGINE (PROMPT DIRECTOR + MODAL JOBS) ---
 app.get('/api/engine/status', (_req, res) => {

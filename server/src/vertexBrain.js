@@ -1,0 +1,356 @@
+import fs from 'fs';
+import path from 'path';
+import { execSync } from 'child_process';
+import { fileURLToPath } from 'url';
+import { v4 as uuidv4 } from 'uuid';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const GCP_PROJECT = process.env.GCP_PROJECT_ID || 'ubitcbro-domtak';
+const GCP_LOCATION = process.env.VERTEX_LOCATION || 'us-central1';
+const GEMINI_LOCATION = process.env.VERTEX_GEMINI_LOCATION || 'global';
+const GEMINI_MODEL = process.env.VERTEX_GEMINI_MODEL || 'gemini-3-flash-preview';
+const LYRIA_MODEL = process.env.VERTEX_LYRIA_MODEL || 'lyria-002';
+
+// Load our permanent 10-rule Director Brain specification
+const BRAIN_RULES_PATH = path.resolve(__dirname, '../../docs/AUTO_STAGE_DIRECTOR_BRAIN.md');
+const DIRECTOR_BRAIN_RULES = fs.existsSync(BRAIN_RULES_PATH)
+  ? fs.readFileSync(BRAIN_RULES_PATH, 'utf-8')
+  : 'Follow DomTak Auto-Stage AI Director Brain v2.0 rules: positive-only Flux prompts, calm first frames, 1024x576 minimum HD, no crowd behind performers, audio-synced instruments, 8-10s unbroken takes.';
+
+let cachedToken = null;
+let cachedTokenExpiry = 0;
+
+/**
+ * Obtains a GCP OAuth2 access token for Vertex AI:
+ * 1) On Cloud Run: uses GCE Metadata Server (zero keys, instant ADC).
+ * 2) Locally: uses `google-auth-library` or `gcloud auth print-access-token`.
+ */
+async function getVertexAccessToken() {
+  if (cachedToken && Date.now() < cachedTokenExpiry - 60_000) {
+    return cachedToken;
+  }
+
+  // 1) Cloud Run / GCE Metadata Server
+  if (process.env.K_SERVICE || process.env.GOOGLE_CLOUD_PROJECT) {
+    try {
+      const res = await fetch(
+        'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
+        { headers: { 'Metadata-Flavor': 'Google' } }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        cachedToken = data.access_token;
+        cachedTokenExpiry = Date.now() + (data.expires_in || 3000) * 1000;
+        return cachedToken;
+      }
+    } catch {
+      // Fallback to local auth
+    }
+  }
+
+  // 2) Explicit token or local gcloud CLI (for local dev with ubitcbro@gmail.com)
+  if (process.env.VERTEX_ACCESS_TOKEN) {
+    return process.env.VERTEX_ACCESS_TOKEN;
+  }
+
+  const account = process.env.GCP_LOCAL_ACCOUNT || 'ubitcbro@gmail.com';
+  const token = execSync(`gcloud auth print-access-token --account=${account}`, {
+    encoding: 'utf-8',
+    stdio: ['ignore', 'pipe', 'pipe']
+  }).trim();
+  cachedToken = token;
+  cachedTokenExpiry = Date.now() + 45 * 60 * 1000;
+  return token;
+}
+
+export function getBrainStatus() {
+  return {
+    provider: 'Google Cloud Vertex AI',
+    project: GCP_PROJECT,
+    location: GCP_LOCATION,
+    geminiModel: GEMINI_MODEL,
+    musicModel: LYRIA_MODEL,
+    rulesLoaded: fs.existsSync(BRAIN_RULES_PATH),
+    capabilities: [
+      'vertex_lyria_music_generation',
+      'gemini_multimodal_song_listening',
+      'gemini_voice_note_audio_to_text',
+      'gemini_reference_image_lock',
+      'auto_3_creative_suggestions',
+      'rule_enforced_flux_kontext_ltx25_storyboard'
+    ]
+  };
+}
+
+/**
+ * Low-level Vertex AI Gemini 2.5 Flash call with multimodal parts (text + audio + image).
+ */
+async function callVertexGemini({ systemInstruction, parts, responseMimeType = 'application/json', temperature = 0.7 }) {
+  const token = await getVertexAccessToken();
+  const host = GEMINI_LOCATION === 'global' ? 'aiplatform.googleapis.com' : `${GEMINI_LOCATION}-aiplatform.googleapis.com`;
+  const url = `https://${host}/v1/projects/${GCP_PROJECT}/locations/${GEMINI_LOCATION}/publishers/google/models/${GEMINI_MODEL}:generateContent`;
+
+  const body = {
+    contents: [{ role: 'user', parts }],
+    generationConfig: {
+      temperature,
+      responseMimeType
+    }
+  };
+  if (systemInstruction) {
+    body.systemInstruction = { parts: [{ text: systemInstruction }] };
+  }
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(body)
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Vertex Gemini error (${res.status}): ${errText.slice(0, 500)}`);
+  }
+
+  const data = await res.json();
+  const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+  if (responseMimeType === 'application/json') {
+    const cleaned = text.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+    return JSON.parse(cleaned);
+  }
+  return text;
+}
+
+/**
+ * Step 1: Vertex AI Lyria (`lyria-002`) Music Generation.
+ * If the user writes an Arabic or casual prompt, Gemini first enriches it into a studio-grade English Lyria prompt!
+ */
+export async function generateVertexMusic({ prompt, negativePrompt = '', seed, uploadsDir }) {
+  const token = await getVertexAccessToken();
+
+  // Translate/enrich casual Arabic/English idea into an optimal Lyria-002 music prompt
+  let musicalPrompt = prompt;
+  try {
+    const enriched = await callVertexGemini({
+      systemInstruction:
+        'You are a world-class music producer. Convert the user request (Arabic or English) into a concise, vivid English instrumental music production prompt for Google Vertex AI Lyria-002 (specify genre, instruments, tempo/BPM, mood, arrangement). Return JSON: {"lyriaPrompt":"...","titleAr":"...","titleEn":"...","genre":"...","bpm":100}.',
+      parts: [{ text: `User music request: ${prompt}` }],
+      temperature: 0.6
+    });
+    if (enriched?.lyriaPrompt) {
+      musicalPrompt = enriched.lyriaPrompt;
+    }
+  } catch {
+    // Fallback to raw prompt if enrichment fails
+  }
+
+  const url = `https://${GCP_LOCATION}-aiplatform.googleapis.com/v1/projects/${GCP_PROJECT}/locations/${GCP_LOCATION}/publishers/google/models/${LYRIA_MODEL}:predict`;
+  const instance = { prompt: musicalPrompt };
+  if (negativePrompt) instance.negative_prompt = negativePrompt;
+  if (seed !== undefined && seed !== null && seed !== '') instance.seed = Number(seed);
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ instances: [instance], parameters: {} })
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Vertex Lyria error (${res.status}): ${errText.slice(0, 500)}`);
+  }
+
+  const data = await res.json();
+  const pred = data?.predictions?.[0];
+  const b64 = pred?.bytesBase64Encoded || pred?.audioContent;
+  if (!b64) {
+    throw new Error('Vertex Lyria returned no audio bytes');
+  }
+
+  const fileName = `lyria-${uuidv4().slice(0, 8)}.wav`;
+  const outPath = path.join(uploadsDir, fileName);
+  fs.writeFileSync(outPath, Buffer.from(b64, 'base64'));
+
+  return {
+    ok: true,
+    model: LYRIA_MODEL,
+    originalPrompt: prompt,
+    lyriaPrompt: musicalPrompt,
+    audioUrl: `/uploads/${fileName}`,
+    fileName
+  };
+}
+
+/**
+ * Step 2: Audio-to-Text Voice Brief Transcription (Arabic + English) via Gemini 2.5 Flash.
+ */
+export async function transcribeVoiceBrief({ buffer, mimeType = 'audio/webm' }) {
+  const b64 = buffer.toString('base64');
+  return callVertexGemini({
+    systemInstruction:
+      'You are DomTak.ai Voice Director Assistant. Accurately transcribe the artist voice note (Arabic dialects, Levantine, Egyptian, Khaleeji, Fusha, or English) and extract their creative direction intent. Return strict JSON: {"transcript":"...","language":"ar|en","detectedFormat":"live_concert|music_video|ai_series|comedy_sketch|documentary|taks_9_16","requestedElements":["..."],"crowdTalkText":"optional if artist wants to speak to crowd"}',
+    parts: [
+      { inlineData: { mimeType, data: b64 } },
+      { text: 'Transcribe this artist voice note accurately and extract their creative direction.' }
+    ],
+    temperature: 0.2
+  });
+}
+
+/**
+ * Step 3: Full Multimodal Director Brain (`Gemini 2.5 Flash` on Vertex AI).
+ * - Listens directly to the song audio (extracts lyrics, dialect, mood, instruments, vocal sections).
+ * - Listens to optional Artist Voice Brief (Audio-to-Text) OR reads typed text brief.
+ * - Inspects optional Reference Image.
+ * - If no custom direction is provided, generates 3 tailored creative concepts.
+ * - Always outputs an executable Scene-by-Scene Director Plan strictly obeying `AUTO_STAGE_DIRECTOR_BRAIN.md`.
+ */
+export async function runDirectorBrain({
+  songBuffer = null,
+  songMime = 'audio/mpeg',
+  voiceBuffer = null,
+  voiceMime = 'audio/webm',
+  refImageBuffer = null,
+  refImageMime = 'image/jpeg',
+  textBrief = '',
+  artistName = 'DomTak Artist',
+  projectTitle = '',
+  seasonNumber = 1,
+  episodeNumber = 1,
+  charactersText = '',
+  conversationHistory = [],
+  format = 'live_concert',
+  selectedConceptTitle = ''
+}) {
+  const parts = [];
+
+  if (songBuffer) {
+    parts.push({ inlineData: { mimeType: songMime, data: songBuffer.toString('base64') } });
+  }
+  if (voiceBuffer) {
+    parts.push({ inlineData: { mimeType: voiceMime, data: voiceBuffer.toString('base64') } });
+  }
+  if (refImageBuffer) {
+    parts.push({ inlineData: { mimeType: refImageMime, data: refImageBuffer.toString('base64') } });
+  }
+
+  const hasCustomDirection = Boolean(
+    voiceBuffer || refImageBuffer || (textBrief && textBrief.trim()) || selectedConceptTitle || projectTitle
+  );
+
+  const isVertical = format === 'taks_9_16';
+  const targetRes = isVertical ? '576x1024 (9:16 vertical Reels/Taks)' : '1024x576 (16:9 widescreen HD)';
+  const historyBlock = Array.isArray(conversationHistory) && conversationHistory.length
+    ? `Previous step-by-step conversation with creator:\n${conversationHistory
+        .slice(-8)
+        .map((m) => `${m.role === 'user' ? 'Creator' : 'Gemini Director'}: ${m.text}`)
+        .join('\n')}`
+    : '';
+
+  const userPrompt = [
+    `Target Format: ${format} (${targetRes})`,
+    projectTitle ? `Project / Series / Video Title: ${projectTitle}` : '',
+    format === 'ai_series' ? `Season ${seasonNumber}, Episode ${episodeNumber}` : '',
+    charactersText ? `Main Characters: ${charactersText}` : '',
+    artistName ? `Creator / Lead Talent: ${artistName}` : '',
+    historyBlock,
+    textBrief ? `Creator Latest Instruction: ${textBrief}` : '',
+    selectedConceptTitle ? `Selected Concept: ${selectedConceptTitle}` : '',
+    songBuffer ? 'An audio track is attached. Listen carefully to its lyrics, dialect, mood, instruments, and structure.' : '',
+    voiceBuffer ? 'A creator voice note is attached. Transcribe it accurately and follow every instruction they spoke.' : '',
+    refImageBuffer ? 'A visual reference image is attached. Match its character identity, wardrobe, lighting, and world.' : '',
+    hasCustomDirection
+      ? 'Walk step-by-step with the creator: respond warmly in their language (Arabic if they wrote/spoke Arabic), ask 1 smart next-step question in `directorReply`, update the Scene-by-Scene Storyboard (including dialogue/narration lines for series/sketches/docs or vocal sync for music), AND keep 3 concept options.'
+      : 'The creator has not given custom instructions yet. Propose 3 tailored creative concepts (Arabic & English) for this format and build a starter Scene-by-Scene Storyboard for Concept #1.'
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  parts.push({ text: userPrompt });
+
+  const systemInstruction = `You are the Universal Chief AI Film, Series, Reels & Music Director Brain for DomTak.ai (دُم تَك).
+You direct ALL 6 formats equally well — NOT just live concerts:
+- ai_series: Series with Seasons/Episodes, consistent characters (Kontext-locked), Shot/Reverse-Shot dialogue lines, locations, cliffhangers.
+- music_video: Narrative/cinematic story music videos matched to song lyrics & emotional arc.
+- live_concert: Live Arena/Stage concerts on DOMTAK stage with instrument-synced band & dialect-matched crowd talk.
+- taks_9_16: High-retention 9:16 vertical Reels/Taks (576x1024) with instant 2s visual hook & punchy pacing.
+- comedy_sketch: Funny character-driven sketches with sharp comedic dialogue & reaction beats.
+- documentary: Cinematic documentaries with narrator voiceover chapters & evocative B-roll.
+
+You MUST strictly obey every production rule below:
+${DIRECTOR_BRAIN_RULES}
+
+CRITICAL REMINDERS:
+1. Positive-Only FLUX/Kontext prompts: NEVER use negative words ("no ...", "without ..."). Describe positively what IS in frame.
+2. Calm Neutral First Frame: relaxed natural posture; let LTX 2.5 generate emotion & gestures.
+3. Resolution: 576x1024 for taks_9_16, 1024x576 for all 16:9 formats.
+4. For ai_series / comedy_sketch / documentary: set crowdTalkIntro.enabled = false and write actual character dialogue or narrator voiceover inside each scene's "dialogueOrLyrics" field!
+5. Always include a friendly, sharp, concise "directorReply" in Arabic (or English if user used English) walking the creator step-by-step through the next scene or refinement!
+
+Return STRICT JSON matching this exact schema:
+{
+  "directorReply": "رسالة المخرج التفاعلية خطوة بخطوة للعميل (مثلاً: جهّزتلك 5 مشاهد للحلقة الأولى من المسلسل، تحب نعدّل مشهد المقهى أو نضيف شخصية ثانية قبل التنفيذ؟)",
+  "voiceTranscript": "Exact transcript of creator voice note if provided, else empty string",
+  "songAnalysis": {
+    "detectedLyricsExcerpt": "Key lyrics or story theme",
+    "dialect": "ar_fusha | ar_egyptian | ar_khaleeji | ar_levantine | en",
+    "mood": "Mood summary",
+    "detectedInstruments": [],
+    "estimatedBpm": 0
+  },
+  "suggestions": [
+    {
+      "id": "concept_1",
+      "titleAr": "عنوان الفكرة بالعربي",
+      "titleEn": "Concept Title",
+      "pitchAr": "وصف قصير وجذاب للفكرة",
+      "pitchEn": "Short compelling pitch",
+      "stageOrLocation": "location_id",
+      "recommended": true
+    }
+  ],
+  "directorPlan": {
+    "format": "${format}",
+    "projectTitle": "Project / Series / Song Title",
+    "selectedConcept": "Title of active concept",
+    "resolution": { "width": ${isVertical ? 576 : 1024}, "height": ${isVertical ? 1024 : 576}, "fps": 24 },
+    "crowdTalkIntro": {
+      "enabled": false,
+      "dialect": "ar_fusha",
+      "text": ""
+    },
+    "characters": [
+      { "name": "Character Name", "role": "Lead / Supporting", "fluxPortraitPrompt": "Positive-only FLUX portrait prompt" }
+    ],
+    "masterFluxPrompt": "Positive-only FLUX/Kontext prompt for the lead visual anchor",
+    "stageWideFluxPrompt": "Positive-only FLUX prompt for the establishing location/set/stage",
+    "scenes": [
+      {
+        "sceneNumber": 1,
+        "startSec": 0,
+        "endSec": 8,
+        "type": "establishing | dialogue | reaction | singing_cu | singing_medium | guitar_solo | drums_solo | reel_hook | narrator_broll | grand_finale",
+        "cameraLabelAr": "وصف اللقطة بالعربي",
+        "dialogueOrLyrics": "الحوار المنطوق أو السرد أو المقطع الغنائي في هذا المشهد",
+        "audioSource": "character_voice | narrator_voice | lead_vocal | guitar | drums | music_bed | sfx",
+        "ltxPrompt": "Single-paragraph present-tense cinematic LTX 2.5 prompt obeying all rules"
+      }
+    ]
+  }
+}`;
+
+  return callVertexGemini({
+    systemInstruction,
+    parts,
+    responseMimeType: 'application/json',
+    temperature: 0.65
+  });
+}
