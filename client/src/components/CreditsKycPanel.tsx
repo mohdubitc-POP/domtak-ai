@@ -10,8 +10,10 @@ import {
   X,
   PlusCircle,
   Loader2,
-  Receipt
+  Receipt,
+  Tag
 } from 'lucide-react';
+import { DomTakSelect } from './DomTakSelect';
 
 interface CreditPack {
   id: string;
@@ -79,6 +81,8 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
   const [approvingKyc, setApprovingKyc] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [promoCode, setPromoCode] = useState('');
+  const [promoInfo, setPromoInfo] = useState<{ code: string; discountPercent: number; bonusCredits: number } | null>(null);
 
   // KYC form fields
   const [fullLegalName, setFullLegalName] = useState('');
@@ -113,6 +117,24 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
     fetchWallet();
   }, []);
 
+  const handleApplyPromo = async () => {
+    if (!promoCode.trim()) return;
+    setErr(null);
+    const res = await fetch(`/api/credits/promo/${encodeURIComponent(promoCode.trim())}`);
+    const data = await res.json();
+    if (res.ok && data.promo) {
+      setPromoInfo(data.promo);
+      setMsg(
+        isAr
+          ? `تم تفعيل كود الخصم ${data.promo.code} (${data.promo.discountPercent}% خصم + ${data.promo.bonusCredits} كريديت هدية)!`
+          : `Promo ${data.promo.code} applied (${data.promo.discountPercent}% off + ${data.promo.bonusCredits} bonus credits)!`
+      );
+    } else {
+      setPromoInfo(null);
+      setErr(isAr ? 'كود الخصم غير صالح أو منتهي.' : 'Invalid or expired promo code.');
+    }
+  };
+
   const handleTopup = async (packId: string) => {
     setBusyPackId(packId);
     setErr(null);
@@ -121,7 +143,7 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
       const res = await fetch('/api/credits/topup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ packId })
+        body: JSON.stringify({ packId, promoCode: promoInfo?.code || '' })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Top-up failed');
@@ -129,8 +151,8 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
       onWalletUpdated?.(data.wallet);
       setMsg(
         isAr
-          ? `تم شحن +${data.pack.credits.toLocaleString()} كريديت بنجاح! رصيدك الآن ${data.balanceAfter.toLocaleString()} كريديت.`
-          : `Added +${data.pack.credits.toLocaleString()} credits! New balance: ${data.balanceAfter.toLocaleString()}.`
+          ? `تم شحن +${(data.totalCreditsAdded || data.pack.credits).toLocaleString()} كريديت بنجاح! رصيدك الآن ${data.balanceAfter.toLocaleString()} كريديت.`
+          : `Added +${(data.totalCreditsAdded || data.pack.credits).toLocaleString()} credits! New balance: ${data.balanceAfter.toLocaleString()}.`
       );
     } catch (e: any) {
       setErr(e?.message || 'Top-up failed');
@@ -292,7 +314,27 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
                 </div>
               </div>
 
-              {/* 3 Credit Packs */}
+              {/* Promo Code Bar (100% Dynamic from Admin Discounts Table) */}
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Tag className="w-3.5 h-3.5 text-amber-400 absolute top-1/2 -translate-y-1/2 start-3" />
+                  <input
+                    value={promoCode}
+                    onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+                    placeholder={isAr ? 'عندك كود خصم؟ (مثال: DOMTAK20)' : 'Have a promo code? (e.g. DOMTAK20)'}
+                    className="w-full rounded-xl bg-zinc-900 border border-zinc-800 ps-9 pe-3 py-2 text-xs text-white font-mono"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleApplyPromo}
+                  className="px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-extrabold cursor-pointer"
+                >
+                  {isAr ? 'تطبيق الخصم' : 'Apply'}
+                </button>
+              </div>
+
+              {/* Dynamic Credit Packs */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {wallet.packs.map((pack) => (
                   <div
@@ -440,15 +482,16 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-zinc-300 mb-1">{isAr ? 'نوع الوثيقة' : 'Document Type'}</label>
-                      <select
+                      <DomTakSelect
+                        dir={isAr ? 'rtl' : 'ltr'}
                         value={idDocumentType}
-                        onChange={(e) => setIdDocumentType(e.target.value as any)}
-                        className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs text-white"
-                      >
-                        <option value="national_id">{isAr ? 'بطاقة هوية وطنية' : 'National ID'}</option>
-                        <option value="passport">{isAr ? 'جواز سفر' : 'Passport'}</option>
-                        <option value="drivers_license">{isAr ? 'رخصة قيادة' : "Driver's License"}</option>
-                      </select>
+                        onChange={(v) => setIdDocumentType(v as any)}
+                        options={[
+                          { value: 'national_id', label: isAr ? 'بطاقة هوية وطنية' : 'National ID' },
+                          { value: 'passport', label: isAr ? 'جواز سفر' : 'Passport' },
+                          { value: 'drivers_license', label: isAr ? 'رخصة قيادة' : "Driver's License" }
+                        ]}
+                      />
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-zinc-300 mb-1">{isAr ? 'آخر 4 أرقام من الوثيقة' : 'Last 4 Digits of ID'}</label>

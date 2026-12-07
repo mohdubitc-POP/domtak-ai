@@ -404,3 +404,57 @@ CREATE TABLE IF NOT EXISTS kyc_verifications (
   reviewed_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_kyc_user ON kyc_verifications(user_id, submitted_at DESC);
+
+-- 28. Dynamic Admin Credit Packs
+CREATE TABLE IF NOT EXISTS admin_credit_packs (
+  id TEXT PRIMARY KEY,
+  name_en TEXT NOT NULL,
+  name_ar TEXT NOT NULL,
+  credits INTEGER NOT NULL,
+  price_usd DOUBLE PRECISION NOT NULL,
+  badge_en TEXT NOT NULL DEFAULT '',
+  badge_ar TEXT NOT NULL DEFAULT '',
+  is_popular INTEGER NOT NULL DEFAULT 0,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+
+-- 29. Dynamic Admin Service Pricing
+CREATE TABLE IF NOT EXISTS admin_service_pricing (
+  action_type TEXT PRIMARY KEY,
+  label_en TEXT NOT NULL,
+  label_ar TEXT NOT NULL,
+  credits INTEGER NOT NULL,
+  api_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+  provider TEXT NOT NULL DEFAULT 'domtak',
+  is_active INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL
+);
+
+-- 30. Dynamic Admin Discounts & Promo Codes
+CREATE TABLE IF NOT EXISTS admin_discounts (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  description_en TEXT NOT NULL DEFAULT '',
+  description_ar TEXT NOT NULL DEFAULT '',
+  discount_percent INTEGER NOT NULL DEFAULT 0,
+  bonus_credits INTEGER NOT NULL DEFAULT 0,
+  max_uses INTEGER NOT NULL DEFAULT 1000,
+  used_count INTEGER NOT NULL DEFAULT 0,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  expires_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+-- 31. Email OTP Verification Codes (Auto-Login After Code Confirmation)
+CREATE TABLE IF NOT EXISTS email_verifications (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  email TEXT NOT NULL,
+  code TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  verified_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_email_verifications_email ON email_verifications(email, created_at DESC);

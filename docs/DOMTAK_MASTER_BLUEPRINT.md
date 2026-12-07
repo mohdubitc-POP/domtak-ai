@@ -210,6 +210,47 @@ Designed so creators can leave and return anytime (`يروح ويرجع`) with d
 ### 9.4 Frontend Studio UI (`client/src/components/`)
 - **`CreatorStudio.tsx`:** Defaults directly to the **`ai_director` (`استوديو الإنتاج AI`)** tab as Tab #1 when opening Creator Studio.
 - **`StudioDirectorBrain.tsx`:** Persistent Draft/Published projects library, 8 formats, Series Episodes manager, Gemini 4 Neon Director chat + voice mic, per-scene **`صورة FLUX`** & **`ريندر H100`** buttons with live progress bar, `✓ Auto-QC` badge, inline image & HD video previews, one-click Publish, and live **Credits Wallet & KYC** pills in the header.
-- **`CreditsKycPanel.tsx`:** Bilingual modal with Credits Wallet (balance, 3 packs, pricing table, transaction ledger) & Creator KYC tab (ID + selfie upload, voice consent, live status, admin quick-approve).
+- **`CreditsKycPanel.tsx`:** Bilingual modal with Credits Wallet (balance, dynamic packs, promo code input, pricing table, transaction ledger) & Creator KYC tab (ID + selfie upload, voice consent, custom `DomTakSelect`, live status, admin quick-approve).
+
+---
+
+## 10. Zero-Hardcoding Policy, Dynamic Admin Tables (`/admin`), Custom Menus & Email OTP Auto-Login
+- **Strict Zero-Hardcoding Rule:** Zero hardcoded secrets, passwords, credit prices, pack prices, or discount codes in runtime code — everything is stored in database tables (`31` tables total) or environment variables.
+- **Dynamic Admin Tables (`server/src/schema.sql` & `schema.postgres.sql`):**
+  - **Table 28 (`admin_credit_packs`):** Dynamic credit packs (`name_ar`, `name_en`, `credits`, `price_usd`, `badge_ar/en`, `is_popular`, `is_active`, `sort_order`).
+  - **Table 29 (`admin_service_pricing`):** Dynamic per-service credit price + real API/GPU cost USD + provider + active toggle.
+  - **Table 30 (`admin_discounts`):** Dynamic promo/discount codes (`code`, `discount_percent`, `bonus_credits`, `max_uses`, `used_count`, `is_active`, `expires_at`).
+  - **Table 31 (`email_verifications`):** Random 6-digit email OTP verification codes (`crypto.randomInt(100000, 999999)`, 15-min expiry).
+- **Dynamic Admin CRUD APIs (`server/src/index.js`):**
+  - `GET /api/admin/config`, `POST/DELETE /api/admin/packs`, `POST/DELETE /api/admin/services`, `POST/DELETE /api/admin/discounts`, `GET /api/credits/promo/:code`.
+- **Admin Dashboard UI (`client/src/components/AdminDashboard.tsx` at `/admin`):**
+  - 5 table-driven tabs: **Credit Packs**, **Service Pricing (with live Margin %)**, **Discounts & Promo Codes**, **KYC Review Queue**, and **Live P&L Margin & Ledger**.
+- **Custom Styled Menus (`client/src/components/DomTakSelect.tsx`):**
+  - Custom glassmorphic DomTak dropdown component replacing native browser `<select>` elements across Auth, Credits/KYC, and Admin panels.
+- **Consumer Signup with Confirm Password + 6-Digit Email OTP Auto-Login (`ConsumerAuthModal.tsx` + `/api/auth/verify-email` + `/api/auth/resend-code`):**
+  - Users enter Password + Confirm Password → receive 6-digit OTP code → enter code once → **auto-logged-in immediately** with JWT token & 200 starter credits (no re-entering email/password!).
+- **Universal Platform Positioning (`App.tsx`):** Updated hero copy across Arabic & English to reflect **ALL virtual creators** (AI Series, Films, Music, Videos, Taks & Live Shows — not singing-only!).
+
+---
+
+## 11. Next Security & US-Company Financial Architecture (Planned & Approved Direction)
+
+### 11.1 Account Settings & Mandatory 2FA (Creators, Studios & Payouts)
+- **Self-Service Password Management:** Every user can change their password anytime from Account Settings (requires Current Password + New Password + Confirm New Password; invalidates old sessions if desired).
+- **Mandatory Two-Step Verification (2FA) for Creators, Labels & Studios** (required before wallet withdrawals, bank changes, or publishing monetized releases):
+  1. **Google Authenticator / TOTP (RFC 6238):** Zero-cost, works worldwide, QR code setup + 8 one-time recovery codes.
+  2. **Mobile Phone Verification (WhatsApp OTP / SMS):** Verified phone number via **Meta WhatsApp Business Cloud API** (ultra-low cost in MENA) or **Twilio Verify** fallback.
+
+### 11.2 Official US Company Payments & Global Payouts Architecture
+1. **Incoming Payments (Listeners, Creators Buying Credits, Advertisers):**
+   - **Stripe Checkout & Stripe Billing:** Credit/Debit Cards, Apple Pay, Google Pay for instant Credits & Subscriptions.
+   - **Advertisers (`/ads`):** Stripe Invoicing + ACH Direct Debit / Wire Transfer for agency & brand ad budgets (pre-funded Ad Wallet before campaigns serve impressions), plus automated **Stripe Tax**.
+2. **Outgoing Global Payouts (Paying Creators & Studios Legally from a US LLC / C-Corp):**
+   - **Tier 1 Countries (US, EU, UK, UAE, etc.):** **Stripe Connect Express** (instant local bank payouts + automated KYC + automated W-9/1099-NEC).
+   - **Global & MENA Creators (Jordan, Egypt, KSA, Morocco, etc.):** **Tipalti** or **Payoneer Enterprise** or **Wise Business API** (supports 190+ countries in local currency via IBAN/SWIFT/local rails with automated **W-8BEN / W-8BEN-E** collection & OFAC sanctions screening).
+3. **Compliance & Payout Safety Gates:**
+   - Payouts unlock ONLY after: **Email Verified + KYC Approved + 2FA Enabled (TOTP or WhatsApp) + Tax Form Signed (W-9 for US / W-8BEN for non-US)** + **14-day anti-fraud clearing hold** on ad/tip revenue.
+
+
 
 

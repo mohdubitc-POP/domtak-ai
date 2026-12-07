@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { X, AlertCircle } from 'lucide-react';
+import { X, AlertCircle, MailCheck, RefreshCw } from 'lucide-react';
 import type { AuthUser } from '../types';
 import type { Lang } from '../i18n';
-import { loginAccount, registerAccount } from '../api';
+import { loginAccount } from '../api';
 import { DomTakLogo } from './DomTakLogo';
+import { DomTakSelect } from './DomTakSelect';
 
 interface ConsumerAuthModalProps {
   lang: Lang;
@@ -11,40 +12,86 @@ interface ConsumerAuthModalProps {
   onAuthenticated: (user: AuthUser, token: string) => void;
 }
 
+const COUNTRIES = [
+  { value: 'Jordan', label: 'Jordan — الأردن' },
+  { value: 'Saudi Arabia', label: 'Saudi Arabia — السعودية' },
+  { value: 'United Arab Emirates', label: 'UAE — الإمارات' },
+  { value: 'Qatar', label: 'Qatar — قطر' },
+  { value: 'Egypt', label: 'Egypt — مصر' },
+  { value: 'United States', label: 'United States' },
+  { value: 'United Kingdom', label: 'United Kingdom' },
+  { value: 'Germany', label: 'Germany' }
+];
+
 export const ConsumerAuthModal: React.FC<ConsumerAuthModalProps> = ({
   lang,
   onClose,
   onAuthenticated
 }) => {
-  const [mode, setMode] = useState<'register' | 'login'>('register');
+  const isAr = lang === 'ar';
+  const [mode, setMode] = useState<'register' | 'login' | 'verify_otp'>('register');
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [country, setCountry] = useState(lang === 'ar' ? 'Saudi Arabia' : 'United States');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [country, setCountry] = useState(isAr ? 'Jordan' : 'United States');
+  const [otpCode, setOtpCode] = useState('');
+  const [demoOtpHint, setDemoOtpHint] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (mode === 'register' && password !== confirmPassword) {
+      setError(isAr ? 'كلمتا المرور غير متطابقتين!' : 'Passwords do not match!');
+      return;
+    }
+
     setLoading(true);
     try {
       if (mode === 'login') {
         const res = await loginAccount(email, password);
         onAuthenticated(res.user, res.token);
-      } else {
-        const res = await registerAccount({
-          role: 'listener',
-          displayName,
-          email,
-          password,
-          country,
-          acceptedTerms: true,
-          acceptedRightsPolicy: true
+        onClose();
+      } else if (mode === 'register') {
+        const res = await fetch('/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            role: 'listener',
+            displayName,
+            email,
+            password,
+            confirmPassword,
+            requireEmailCode: true,
+            country,
+            acceptedTerms: true,
+            acceptedRightsPolicy: true
+          })
         });
-        onAuthenticated(res.user, res.token);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Registration failed');
+        if (data.pendingVerification) {
+          setDemoOtpHint(data.demoCode || null);
+          setMode('verify_otp');
+        } else if (data.token && data.user) {
+          onAuthenticated(data.user, data.token);
+          onClose();
+        }
+      } else if (mode === 'verify_otp') {
+        const res = await fetch('/api/auth/verify-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, code: otpCode.trim() })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Invalid verification code');
+        // Auto-login immediately without re-entering email/password!
+        onAuthenticated(data.user, data.token);
+        onClose();
       }
-      onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed');
     } finally {
@@ -52,8 +99,23 @@ export const ConsumerAuthModal: React.FC<ConsumerAuthModalProps> = ({
     }
   };
 
+  const handleResendCode = async () => {
+    setError(null);
+    const res = await fetch('/api/auth/resend-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email })
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setDemoOtpHint(data.demoCode || null);
+    } else {
+      setError(data.error || 'Could not resend code');
+    }
+  };
+
   return (
-    <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+    <div dir={isAr ? 'rtl' : 'ltr'} className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
       <div className="w-full max-w-md rounded-3xl bg-zinc-900/95 border border-white/10 p-6 space-y-5 shadow-2xl">
         <div className="flex items-center justify-between">
           <DomTakLogo size="sm" showSubtitle={false} lang={lang} />
@@ -63,88 +125,149 @@ export const ConsumerAuthModal: React.FC<ConsumerAuthModalProps> = ({
         </div>
 
         <div>
-          <h3 className="text-xl font-bold text-white">
+          <h3 className="text-xl font-bold text-white flex items-center gap-2">
+            {mode === 'verify_otp' && <MailCheck className="w-5 h-5 text-emerald-400" />}
             {mode === 'register'
-              ? lang === 'ar'
-                ? 'حساب مستمع مجاني'
-                : 'Create Free Listener Account'
-              : lang === 'ar'
+              ? isAr
+                ? 'إنشاء حساب جديد مجاناً'
+                : 'Create Free Account'
+              : mode === 'verify_otp'
+              ? isAr
+                ? 'تأكيد البريد الإلكتروني'
+                : 'Verify Your Email'
+              : isAr
               ? 'تسجيل الدخول'
               : 'Welcome Back'}
           </h3>
           <p className="text-xs text-zinc-400 mt-1">
-            {lang === 'ar'
-              ? 'احفظ قوائم التشغيل، تابع فنانيك، واشترك بباقات دُم تَك+.'
-              : 'Save playlists for Car Mode, follow artists, and activate affordable plans.'}
+            {mode === 'verify_otp'
+              ? isAr
+                ? `أدخل الكود المكوّن من 6 أرقام المرسل إلى ${email} — رح تدخل تلقائياً بدون ما تعيد كلمة المرور.`
+                : `Enter the 6-digit code sent to ${email} — you'll be signed in automatically.`
+              : isAr
+              ? 'شاهد المسلسلات والأفلام وتابع المبدعين الافتراضيين، مع 200 كريديت هدية عند التسجيل.'
+              : 'Stream AI series, films & music, follow virtual creators, and get 200 starter credits.'}
           </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
-          {mode === 'register' && (
-            <div>
-              <label className="block text-xs text-zinc-400 mb-1">
-                {lang === 'ar' ? 'الاسم *' : 'Your Name *'}
-              </label>
-              <input
-                type="text"
-                required
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder={lang === 'ar' ? 'مثال: أحمد' : 'e.g. Alex M.'}
-                className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
-              />
-            </div>
-          )}
+          {mode === 'verify_otp' ? (
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">
+                  {isAr ? 'كود التأكيد (6 أرقام) *' : '6-Digit Verification Code *'}
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="123456"
+                  className="w-full text-center tracking-[0.5em] font-mono text-lg font-extrabold rounded-xl bg-zinc-950 border border-violet-500/60 px-3.5 py-3 text-white focus:outline-none focus:border-fuchsia-500"
+                />
+              </div>
 
-          <div>
-            <label className="block text-xs text-zinc-400 mb-1">
-              {lang === 'ar' ? 'البريد الإلكتروني *' : 'Email *'}
-            </label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
-            />
-          </div>
+              {demoOtpHint && (
+                <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-3 py-2 text-xs text-emerald-300 flex items-center justify-between">
+                  <span>{isAr ? 'كود التحقق التجريبي (Sandbox):' : 'Sandbox Verification Code:'}</span>
+                  <button
+                    type="button"
+                    onClick={() => setOtpCode(demoOtpHint)}
+                    className="font-mono font-black text-sm underline cursor-pointer"
+                  >
+                    {demoOtpHint}
+                  </button>
+                </div>
+              )}
 
-          <div>
-            <label className="block text-xs text-zinc-400 mb-1">
-              {lang === 'ar' ? 'كلمة المرور *' : 'Password *'}
-            </label>
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••"
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
-            />
-          </div>
-
-          {mode === 'register' && (
-            <div>
-              <label className="block text-xs text-zinc-400 mb-1">
-                {lang === 'ar' ? 'الدولة' : 'Country'}
-              </label>
-              <select
-                value={country}
-                onChange={(e) => setCountry(e.target.value)}
-                className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white"
+              <button
+                type="button"
+                onClick={handleResendCode}
+                className="text-xs text-cyan-300 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer"
               >
-                <option>Saudi Arabia</option>
-                <option>United Arab Emirates</option>
-                <option>Qatar</option>
-                <option>Jordan</option>
-                <option>Egypt</option>
-                <option>United States</option>
-                <option>United Kingdom</option>
-                <option>Germany</option>
-              </select>
+                <RefreshCw className="w-3.5 h-3.5" />
+                {isAr ? 'إعادة إرسال الكود' : 'Resend Code'}
+              </button>
             </div>
+          ) : (
+            <>
+              {mode === 'register' && (
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">
+                    {isAr ? 'الاسم *' : 'Your Name *'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder={isAr ? 'مثال: أحمد' : 'e.g. Alex M.'}
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">
+                  {isAr ? 'البريد الإلكتروني *' : 'Email *'}
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">
+                  {isAr ? 'كلمة المرور *' : 'Password *'}
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••"
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              {mode === 'register' && (
+                <>
+                  <div>
+                    <label className="block text-xs text-zinc-400 mb-1">
+                      {isAr ? 'تأكيد كلمة المرور *' : 'Confirm Password *'}
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="••••••"
+                      className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-zinc-400 mb-1">
+                      {isAr ? 'الدولة' : 'Country'}
+                    </label>
+                    <DomTakSelect
+                      dir={isAr ? 'rtl' : 'ltr'}
+                      value={country}
+                      onChange={setCountry}
+                      options={COUNTRIES}
+                    />
+                  </div>
+                </>
+              )}
+            </>
           )}
 
           {error && (
@@ -160,27 +283,33 @@ export const ConsumerAuthModal: React.FC<ConsumerAuthModalProps> = ({
           >
             {loading
               ? '...'
+              : mode === 'verify_otp'
+              ? isAr
+                ? 'تأكيد الكود والدخول فوراً ✓'
+                : 'Verify & Sign In Automatically ✓'
               : mode === 'register'
-              ? lang === 'ar'
-                ? 'إنشاء الحساب والبدء'
-                : 'Sign Up Free'
-              : lang === 'ar'
+              ? isAr
+                ? 'إرسال كود التأكيد على الإيميل'
+                : 'Continue & Verify Email'
+              : isAr
               ? 'دخول'
               : 'Sign In'}
           </button>
         </form>
 
-        <div className="text-center text-xs text-zinc-400">
-          {mode === 'register' ? (
-            <button onClick={() => setMode('login')} className="hover:text-white underline cursor-pointer">
-              {lang === 'ar' ? 'عندك حساب؟ سجل دخول' : 'Already have an account? Sign In'}
-            </button>
-          ) : (
-            <button onClick={() => setMode('register')} className="hover:text-white underline cursor-pointer">
-              {lang === 'ar' ? 'مستخدم جديد؟ أنشئ حساب مجاني' : 'New to DomTak.ai? Create free account'}
-            </button>
-          )}
-        </div>
+        {mode !== 'verify_otp' && (
+          <div className="text-center text-xs text-zinc-400">
+            {mode === 'register' ? (
+              <button onClick={() => setMode('login')} className="hover:text-white underline cursor-pointer">
+                {isAr ? 'عندك حساب؟ سجل دخول' : 'Already have an account? Sign In'}
+              </button>
+            ) : (
+              <button onClick={() => setMode('register')} className="hover:text-white underline cursor-pointer">
+                {isAr ? 'مستخدم جديد؟ أنشئ حساب مجاني' : 'New to DomTak.ai? Create free account'}
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

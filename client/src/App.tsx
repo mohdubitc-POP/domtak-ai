@@ -65,8 +65,9 @@ import { AdvertisersPortal } from './components/AdvertisersPortal';
 import { VideoCard } from './components/VideoCard';
 import { TaksFeed } from './components/TaksFeed';
 import { SeriesHub } from './components/SeriesHub';
+import { AdminDashboard } from './components/AdminDashboard';
 
-type PortalMode = 'consumer' | 'pro' | 'ads';
+type PortalMode = 'consumer' | 'pro' | 'ads' | 'admin';
 type ConsumerTab = 'discover' | 'taks' | 'series' | 'originals' | 'videos' | 'playlists' | 'personas' | 'pricing';
 
 const ORIGINALS_CATEGORIES = [
@@ -109,7 +110,13 @@ export default function App() {
     const saved = localStorage.getItem('domtak_theme');
     return saved === 'dark' ? 'dark' : 'light';
   });
-  const [portal, setPortal] = useState<PortalMode>('consumer');
+  const [portal, setPortal] = useState<PortalMode>(() => {
+    const p = window.location.pathname.toLowerCase();
+    if (p.startsWith('/admin')) return 'admin';
+    if (p.startsWith('/pro')) return 'pro';
+    if (p.startsWith('/ads')) return 'ads';
+    return 'consumer';
+  });
   const [authChecked, setAuthChecked] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [showConsumerAuth, setShowConsumerAuth] = useState(false);
@@ -444,6 +451,11 @@ export default function App() {
     );
   }
 
+  // PORTAL 4: Dedicated Dynamic Admin Dashboard (/admin — 100% DB-Driven Tables)
+  if (portal === 'admin') {
+    return <AdminDashboard lang={lang} onBack={() => setPortal('consumer')} />;
+  }
+
   // PORTAL 3: Dedicated Advertisers Portal & Ad-Serving API
   if (portal === 'ads') {
     return (
@@ -494,6 +506,12 @@ export default function App() {
               className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-200 flex items-center gap-1.5 cursor-pointer"
             >
               <Globe2 className="w-3.5 h-3.5 text-cyan-400" /> {lang === 'ar' ? 'English' : 'العربية'}
+            </button>
+            <button
+              onClick={() => setPortal('admin')}
+              className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-bold text-amber-300 flex items-center gap-1.5 cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" /> {lang === 'ar' ? 'الأدمن' : 'Admin'}
             </button>
             <button
               onClick={() => setPortal('consumer')}
@@ -1082,14 +1100,14 @@ export default function App() {
 
                       <h1 className="text-3xl sm:text-4xl md:text-5xl font-extrabold text-white tracking-tight leading-[1.15] drop-shadow-lg">
                         {lang === 'ar'
-                          ? 'اكتشف نجوم الغناء الافتراضيين، بالصوت والفيديو الكامل.'
-                          : 'Discover Virtual Music Stars in Pure Audio & Full HD Video.'}
+                          ? 'منصة المبدعين والفنانين الافتراضيين — مسلسلات، أفلام، موسيقى وتَكّات.'
+                          : 'The Home of Virtual Creators — AI Series, Films, Music & Taks.'}
                       </h1>
 
                       <p className="text-sm md:text-base text-zinc-200/90 leading-relaxed max-w-2xl">
                         {lang === 'ar'
-                          ? 'استمع بسلاسة على الموبايل واللابتوب ووضع السيارة، ادعم فنانيك مباشرة، أو انشر أغانيك كفنان أو شركة إنتاج.'
-                          : 'Stream seamlessly across mobile, laptop, and Car Mode, support creators directly, or publish as a Pro Artist or Record Label.'}
+                          ? 'شاهد المسلسلات والأفلام والكليبات والحفلات بالصوت والفيديو الكامل، أو أنتج أعمالك بالكامل من استوديو DomTak AI.'
+                          : 'Stream AI series, films, music videos, and live shows in pure audio & full HD video, or produce your own in DomTak AI Studio.'}
                       </p>
 
                       {/* Feature Glass Pills with Icons */}

@@ -33,11 +33,21 @@ import {
 } from './modalBridge.js';
 import {
   chargeCredits,
+  deleteDiscount,
+  deletePack,
+  deleteService,
   ensureWallet,
   getAdminMarginReport,
   getWalletSummary,
+  listAllDiscounts,
+  listAllPacks,
+  listAllServices,
   refundCredits,
-  topupCredits
+  topupCredits,
+  upsertDiscount,
+  upsertPack,
+  upsertService,
+  validatePromoCode
 } from './creditsKyc.js';
 
 const execFileAsync = promisify(execFile);
@@ -217,6 +227,8 @@ app.post('/api/auth/register', (req, res) => {
     role = 'artist',
     email,
     password,
+    confirmPassword,
+    requireEmailCode = false,
     displayName,
     handle,
     country = 'United States',
@@ -232,6 +244,9 @@ app.post('/api/auth/register', (req, res) => {
 
   if (!email || !password || !displayName) {
     return res.status(400).json({ error: 'Display name, email, and password are required.' });
+  }
+  if (confirmPassword !== undefined && String(password) !== String(confirmPassword)) {
+    return res.status(400).json({ error: 'Passwords do not match.' });
   }
   if (String(password).length < 6) {
     return res.status(400).json({ error: 'Password must be at least 6 characters.' });
@@ -326,13 +341,73 @@ app.post('/api/auth/register', (req, res) => {
     VALUES (?, ?, 'My Driving Mix', 'Audio-only favorites ready for Car Mode.', 1, ?)
   `).run(plId, userId, now);
 
-  // Automatically give every new user 200 starter credits ($2.00 value)
+  // Automatically give every new user starter credits from dynamic wallet
   const wallet = ensureWallet(userId, 200);
-
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
-  const token = signJwt({ sub: user.id, role: user.role });
 
+  if (requireEmailCode) {
+    const otpCode = String(crypto.randomInt(100000, 999999));
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    db.prepare(
+      `INSERT INTO email_verifications (id, user_id, email, code, expires_at, verified_at, created_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?)`
+    ).run(`otp-${uuidv4().slice(0, 8)}`, user.id, normalizedEmail, otpCode, expiresAt, now);
+
+    return res.status(201).json({
+      pendingVerification: true,
+      email: normalizedEmail,
+      // Returned in sandbox mode until SMTP_HOST is configured
+      demoCode: process.env.SMTP_HOST ? undefined : otpCode
+    });
+  }
+
+  const token = signJwt({ sub: user.id, role: user.role });
   res.status(201).json({ token, user: mapUserRow(user), artist: linkedArtist, wallet });
+});
+
+// Verify 6-Digit Email OTP & Auto-Login Immediately (NO re-entering email/password!)
+app.post('/api/auth/verify-email', (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const code = String(req.body?.code || '').trim();
+  if (!email || !code) return res.status(400).json({ error: 'Email and 6-digit verification code are required.' });
+
+  const row = db
+    .prepare('SELECT * FROM email_verifications WHERE email = ? AND verified_at IS NULL ORDER BY created_at DESC LIMIT 1')
+    .get(email);
+  if (!row) return res.status(404).json({ error: 'No pending verification code found for this email.' });
+  if (new Date(row.expires_at).getTime() < Date.now()) {
+    return res.status(400).json({ error: 'Verification code expired. Please request a new code.' });
+  }
+  if (row.code !== code) {
+    return res.status(400).json({ error: 'Invalid verification code. Please check and try again.' });
+  }
+
+  const now = new Date().toISOString();
+  db.prepare('UPDATE email_verifications SET verified_at = ? WHERE id = ?').run(now, row.id);
+  db.prepare("UPDATE users SET verification_status = CASE WHEN verification_status = 'pending_link' THEN 'email_verified' ELSE verification_status END WHERE id = ?").run(row.user_id);
+
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
+  if (!user) return res.status(404).json({ error: 'User not found.' });
+  const token = signJwt({ sub: user.id, role: user.role });
+  const wallet = getWalletSummary(user.id);
+  res.json({ ok: true, token, user: mapUserRow(user), wallet });
+});
+
+app.post('/api/auth/resend-code', (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  if (!email) return res.status(400).json({ error: 'Email is required.' });
+  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  if (!user) return res.status(404).json({ error: 'Account not found.' });
+
+  const now = new Date().toISOString();
+  const otpCode = String(crypto.randomInt(100000, 999999));
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+  db.prepare(
+    `INSERT INTO email_verifications (id, user_id, email, code, expires_at, verified_at, created_at)
+     VALUES (?, ?, ?, ?, ?, NULL, ?)`
+  ).run(`otp-${uuidv4().slice(0, 8)}`, user.id, email, otpCode, expiresAt, now);
+
+  res.json({ ok: true, email, demoCode: process.env.SMTP_HOST ? undefined : otpCode });
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -1924,14 +1999,80 @@ app.get('/api/credits/wallet', (req, res) => {
 });
 
 app.post('/api/credits/topup', (req, res) => {
-  const uid = getAuthUser(req)?.id || 'demo-creator';
-  const packId = req.body?.packId || 'pack_starter';
-  const result = topupCredits({ userId: uid, packId });
-  res.json({ ok: true, ...result, wallet: getWalletSummary(uid) });
+  try {
+    const uid = getAuthUser(req)?.id || 'demo-creator';
+    const packId = req.body?.packId || 'pack_starter';
+    const promoCode = req.body?.promoCode || '';
+    const result = topupCredits({ userId: uid, packId, promoCode });
+    res.json({ ok: true, ...result, wallet: getWalletSummary(uid) });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Top-up failed' });
+  }
+});
+
+app.get('/api/credits/promo/:code', (req, res) => {
+  const promo = validatePromoCode(req.params.code);
+  if (!promo) return res.status(404).json({ ok: false, error: 'Promo code invalid or expired' });
+  res.json({ ok: true, promo });
 });
 
 app.get('/api/credits/admin-margin', (_req, res) => {
   res.json({ ok: true, margin: getAdminMarginReport() });
+});
+
+// --- DYNAMIC ADMIN DASHBOARD CRUD (PACKS, SERVICE PRICING, DISCOUNTS, KYC) ---
+app.get('/api/admin/config', (_req, res) => {
+  const kycSubmissions = db.prepare('SELECT * FROM kyc_verifications ORDER BY submitted_at DESC LIMIT 50').all();
+  res.json({
+    ok: true,
+    packs: listAllPacks(false),
+    services: listAllServices(false),
+    discounts: listAllDiscounts(),
+    kycSubmissions,
+    margin: getAdminMarginReport()
+  });
+});
+
+app.post('/api/admin/packs', (req, res) => {
+  try {
+    const pack = upsertPack(req.body || {});
+    res.json({ ok: true, pack, packs: listAllPacks(false) });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Failed to save pack' });
+  }
+});
+
+app.delete('/api/admin/packs/:id', (req, res) => {
+  deletePack(req.params.id);
+  res.json({ ok: true, packs: listAllPacks(false) });
+});
+
+app.post('/api/admin/services', (req, res) => {
+  try {
+    const service = upsertService(req.body || {});
+    res.json({ ok: true, service, services: listAllServices(false) });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Failed to save service pricing' });
+  }
+});
+
+app.delete('/api/admin/services/:actionType', (req, res) => {
+  deleteService(req.params.actionType);
+  res.json({ ok: true, services: listAllServices(false) });
+});
+
+app.post('/api/admin/discounts', (req, res) => {
+  try {
+    const discount = upsertDiscount(req.body || {});
+    res.json({ ok: true, discount, discounts: listAllDiscounts() });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Failed to save discount' });
+  }
+});
+
+app.delete('/api/admin/discounts/:id', (req, res) => {
+  deleteDiscount(req.params.id);
+  res.json({ ok: true, discounts: listAllDiscounts() });
 });
 
 app.get('/api/kyc/status', (req, res) => {
