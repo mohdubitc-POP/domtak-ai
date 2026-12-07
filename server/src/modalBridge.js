@@ -120,8 +120,8 @@ export function startSceneRenderJob({
   const isVertical = aspectRatio === '9:16';
   const imgW = isVertical ? 704 : 1280;
   const imgH = isVertical ? 1280 : 704;
-  const vidW = isVertical ? 576 : 1024;
-  const vidH = isVertical ? 1024 : 576;
+  const vidW = isVertical ? 704 : 1280;
+  const vidH = isVertical ? 1280 : 704;
 
   const job = {
     id: jobId,
@@ -238,8 +238,8 @@ export function startSceneRenderJob({
         if (!finalImgRes) throw new Error('FLUX keyframe generation failed');
       }
 
-      // 2b) Optional End Frame (Last Keyframe) for smooth Start->End motion on LTX 2.5
-      if (mode === 'video' && !job.modalLastImagePath && String(endFluxPrompt || '').trim()) {
+      // 2b) Optional End Frame (Last Keyframe) — ONLY for silent non-lip-sync shots so audio-driven singing never freezes or jump-cuts!
+      if (mode === 'video' && !audioLocalPath && !job.modalLastImagePath && String(endFluxPrompt || '').trim()) {
         try {
           job.stage = 'generating_end_keyframe';
           job.stageLabelAr = 'جاري توليد صورة النهاية (End Frame) على FLUX.1-Kontext...';

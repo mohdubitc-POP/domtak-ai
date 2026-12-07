@@ -531,13 +531,13 @@ Return STRICT JSON:
       "audioStartSec": 0,
       "durationSec": 8,
       "dialogueOrLyrics": "",
-      "fluxPrompt": "Positive-only FLUX.2-klein-4B START keyframe prompt (85-105 words, zero negative words, zero crowd triggers on front shots, preserve exact hairstyle/face verbatim from @ref_X, explicit single-hand prop geometry)",
-      "endFluxPrompt": "Optional positive-only FLUX.2-klein-4B END keyframe prompt describing the final pose/camera framing at the end of this shot so LTX 2.5 interpolates smoothly from start to end (same character identity, same lighting)",
-      "ltxPrompt": "Unbroken 8s LTX 2.5 cinematic motion prompt bridging start keyframe to end keyframe"
+      "fluxPrompt": "Positive-only FLUX.2-klein-4B START keyframe prompt (85-105 words, zero negative words, zero crowd or random people behind the singer, preserve exact hairstyle/face verbatim from @ref_X, explicit single-hand prop geometry, clean balanced lighting without washing out text)",
+      "endFluxPrompt": "",
+      "ltxPrompt": "Unbroken 8s LTX 2.5 cinematic motion prompt: continuous natural singing lip movement, blinking, emotional head & shoulder rhythm, actively sweeping volumetric stage spotlights and drifting atmospheric haze across the background, smooth subtle camera push-in or arc"
     }
   ]
 }
-Generate 4 to 8 cohesive shots (or match the exact number of lines in prompts.txt if provided, max 12 shots). Set cumulative audioStartSec (0, 8, 16, 24...) matching each shot's durationSec. Pair each shot's refTag to one of the available @ref_X tags.`;
+CRITICAL: Leave "endFluxPrompt" as an EMPTY STRING "" for all singing, dialogue, and music video shots so LTX 2.5 has 100% natural continuous motion and lip-sync without jump-cuts or frozen backgrounds! Generate 4 to 8 cohesive shots (or match the exact number of lines in prompts.txt if provided, max 12 shots). Set cumulative audioStartSec (0, 8, 16, 24...) matching each shot's durationSec. Pair each shot's refTag to one of the available @ref_X tags.`;
 
   try {
     return await callVertexGemini({
