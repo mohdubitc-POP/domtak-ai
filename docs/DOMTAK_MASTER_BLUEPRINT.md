@@ -285,11 +285,46 @@ Designed so creators can leave and return anytime (`يروح ويرجع`) with d
      - Supports `.zip` pack upload OR multi-file drag-and-drop → Reference Asset Dock (`@ref_1..N`) → `Gemini 4 Neon` Vision Shot Blueprint → 1-Click Parallel Modal GPU Batch Render (`FLUX.1-Kontext` + `Gemini 3.8 Flash Vision` Auto-QC + `LTX 2.5 H100`) → automatic **FFmpeg Master HD MP4** export!
      - Dynamic pricing (`admin_service_pricing.auto_director_batch` = `150` credits) + dynamic tier gate (`admin_settings.auto_director_require_pro` for Creator Pro & Studio Label packs).
   2. **Light Mode UI Fixes:** High-contrast `DomTakSelect` dropdown in Light Mode (`client/src/index.css` & `DomTakSelect.tsx`) + visible `Sign In` toggle link in `ConsumerAuthModal.tsx`.
-- **Next Milestone (Batch 5 — Commercial Launch Readiness):**
-  1. Connect live **Stripe Checkout + Webhook** (reading keys dynamically from encrypted `admin_secrets`).
-  2. Connect persistent **Cloud SQL PostgreSQL (`DATABASE_URL`)** + **GCS Bucket** for permanent media/KYC storage.
-  3. Lock `/admin` & `/api/admin/*` with **First Super-Admin Bootstrap + JWT RBAC + 2FA Gate** (zero hardcoded credentials).
-  4. Full Project Master Export (`Export Full MP4` combining all rendered scenes + LUT + subtitles) & Wise Business Payouts API.
+- **Batch 5 Completed & Deployed (`domtak-00018-wnm`, `41` DB Tables Total — Production PostgreSQL + Global Cloudflare Edge + Apache 2.0 FLUX.2-klein-4B + Embedded Stripe Elements):**
+  1. **Permanent PostgreSQL 18 Database (`41` Tables Live):**
+     - Isolated database `domtak` + isolated user `domtak_user` on shared org server `ubitcbro-web:us-central1:ubitcbro-db` (ZERO changes to server specs, ZERO Load Balancer, ZERO extra DB server cost).
+     - `ubitcbro-domtak` moved into Organization `926560621932`; `domtak-api@ubitcbro-domtak.iam.gserviceaccount.com` granted `roles/cloudsql.client` on `ubitcbro-web`.
+     - Transparent write-through persistence & startup hydration in `server/src/postgres.js` + `server/src/db.js` + `server/src/schema.postgres.sql` (`41` tables including `cina_packs` and `cina_batches`).
+     - Permanent `DOMTAK_MASTER_KEY` configured on Cloud Run so AES-256-GCM encrypted secrets in `admin_secrets` persist across all restarts/redeploys.
+  2. **Global Edge CDN & Zero-Egress Media Storage (Cloudflare + R2):**
+     - **Cloudflare Account Login / Email:** `ubitcbro@gmail.com` (Google SSO)
+     - **Cloudflare Account ID:** `d2a40444433d2c5095a81be0e6af008e`
+     - **Cloudflare Zone (`domtak.ai`):** Active • Zone ID `660809bb254663ca56beb8428e14be79` • SSL/TLS: `Full` • Proxied (330+ Global Edges)
+     - **Cloudflare Nameservers (configured at GoDaddy):** `sureena.ns.cloudflare.com`, `vick.ns.cloudflare.com`
+     - **Cloudflare R2 Bucket:** `domtak-media` (Standard, Automatic / WEUR) • Custom Domain: `https://media.domtak.ai` (`Active`, Proxied)
+     - **R2 API Token Name:** `domtak-media-edge` (Object Read & Write scoped to `domtak-media`, encrypted in `/admin` `admin_secrets` vault — never stored in Git)
+     - **Edge Cache Headers (`server/src/index.js` + `server/src/storage.js`):** `/assets/*` & R2 media (`max-age=31536000, immutable`), public catalog APIs (`CDN-Cache-Control: public, max-age=60, stale-while-revalidate=300`), private/admin routes (`private, no-store`).
+  3. **100% Commercially Licensed GPU Pipeline (`modal/domtak_media_engine.py` + `CINA Director v2.0`):**
+     - Replaced non-commercial `FLUX.1-dev` / `FLUX.1-Kontext-dev` with **100% Apache 2.0 `black-forest-labs/FLUX.2-klein-4B`** (cached in `boostati-hf-cache`, running on **Modal L4 GPU** at ~\$0.01/image cold / ~\$0.001 warm, supporting 1–4 reference images).
+     - Upgraded `run_ltx25_video` (H100) to support optional **`lastFramePath`** (First + Last Frame conditioning) alongside `firstFramePath` + `vocalStemPath` (per-shot FFmpeg `48kHz PCM WAV` audio slicer in `server/src/autoDirectorBatch.js`).
+     - Optimized CINA Director storyboard planner (`server/src/vertexBrain.js`) from `gemini-4-neon` (~4 min) to **`gemini-4-hydrogen` (~19.8s)** with automatic fallback to **`gemini-3.8-flash` (~19.2s)**.
+  4. **Embedded Stripe Elements + Auto-Renew Webhook (`server/src/stripePayments.js` + `client/src/components/StripePaymentModal.tsx`):**
+     - In-app payment modal styled natively in DomTak's Dark/Light theme (3D Secure bank OTP pop-up inside modal, zero card data touches DomTak servers, reads keys dynamically from encrypted `/admin` vault).
+     - Works 100% without Webhook for instant purchases (`POST /api/stripe/create-payment-intent` + `POST /api/stripe/confirm-payment`) AND includes `POST /api/stripe/webhook` (HMAC-SHA256 verified) for optional monthly Auto-Renew subscriptions (`invoice.paid`).
+
+---
+
+## Live Production Accounts & Pricing Ledger (Zero-Idle Cost Architecture)
+
+| Service | Account / Resource | Idle Cost (No Traffic) | Pay-As-You-Go Usage Pricing |
+|---|---|---|---|
+| **Cloudflare DNS & Global Edge (330+ Cities)** | `ubitcbro@gmail.com` • Account `d2a40444433d2c5095a81be0e6af008e` • Zone `domtak.ai` (Free Plan) | **\$0.00 / mo** | **\$0.00** (Global Edge Cache, SSL, DDoS included free) |
+| **Cloudflare R2 Media Storage (`media.domtak.ai`)** | Bucket `domtak-media` • Token `domtak-media-edge` (in `/admin` vault) | **\$0.00 / mo** (first 10 GB free) | **\$0.00 Bandwidth / Egress forever** • Storage: **\$0.015 / GB / mo** (after 10 GB) • Class A (writes): 1M free, then **\$4.50 / 1M** • Class B (reads): 10M free, then **\$0.36 / 1M** |
+| **Cloudflare Stream Live (Future Live Concerts)** | Same Cloudflare account (`ubitcbro@gmail.com`) | **\$0.00 / mo** | **\$1.00 / 1,000 minutes** delivered live • **\$5.00 / 1,000 minutes** stored recordings |
+| **Google Cloud Run (`domtak.ai`)** | `ubitcbro@gmail.com` • Project `ubitcbro-domtak` (`us-central1`, `min=0, max=3, 1 vCPU, 512Mi`) | **\$0.00 / mo** (Scale-to-Zero) | Free tier (~2M req/mo), then per-millisecond CPU/RAM only during active requests |
+| **Google Cloud SQL (`domtak` DB)** | Shared org server `ubitcbro-web:us-central1:ubitcbro-db` (`POSTGRES_18`, user `domtak_user`) | **\$0.00 extra** | **\$0.00 extra** (existing org server, untouched) |
+| **Google Cloud Storage Backup** | Bucket `gs://ubitcbro-domtak-media` (`ubitcbro-domtak`) | **\$0.00 / mo** (empty/minimal) | **\$0.020 / GB / mo** (used only as fallback if R2 disabled) |
+| **Modal GPU Engine (`domtak-media-engine`)** | `mohdubitc-pop` (`scaledown_window=60`) | **\$0.00 / mo** (Scale-to-Zero) | `FLUX.2-klein-4B` (L4, Apache 2.0): **~\$0.001–\$0.01 / image** • `LTX 2.5` (H100, 8s HD Lip-Sync): **~\$0.11–\$0.14 / shot** |
+| **Google Vertex AI (`Gemini 4 / 3.8 Flash`)** | `ubitcbro-domtak` (`global`) | **\$0.00 / mo** | **~\$0.001–\$0.01** per storyboard plan or Vision Auto-QC check |
+| **GoDaddy Registrar (`domtak.ai`)** | `domtak.ai` → NS: `sureena.ns.cloudflare.com`, `vick.ns.cloudflare.com` | Annual domain renewal only | No DNS fees |
+
+- **Remaining Pre-Launch Step:**
+  - Lock `/admin` & `/api/admin/*` with **First Super-Admin Bootstrap + JWT RBAC + WhatsApp/Email 2FA Gate** (currently kept open per owner's instruction while configuring keys & pricing).
 
 
 
