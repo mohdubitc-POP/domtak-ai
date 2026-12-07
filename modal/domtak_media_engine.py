@@ -841,8 +841,9 @@ def fastapi_app():
         from fastapi.responses import FileResponse
         DOMTAK_OUT_VOL.reload()
         clean_rel = rel_path.lstrip("/")
-        target = (Path("/domtak_out") / clean_rel).resolve()
-        if not str(target).startswith("/domtak_out/") or not target.exists() or not target.is_file():
+        base = Path("/domtak_out").resolve()
+        target = (base / clean_rel).resolve()
+        if not str(target).startswith(str(base) + "/") or not target.exists() or not target.is_file():
             raise HTTPException(status_code=404, detail="File not found")
         ext = target.suffix.lower()
         media_map = {
