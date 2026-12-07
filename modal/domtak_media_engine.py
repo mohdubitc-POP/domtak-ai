@@ -838,14 +838,11 @@ def fastapi_app():
 
     @web.get("/files/{rel_path:path}")
     def download_file_endpoint(rel_path: str):
-        from fastapi.responses import FileResponse
-        DOMTAK_OUT_VOL.reload()
+        from fastapi.responses import StreamingResponse
         clean_rel = rel_path.lstrip("/")
-        base = Path("/domtak_out").resolve()
-        target = (base / clean_rel).resolve()
-        if not str(target).startswith(str(base) + "/") or not target.exists() or not target.is_file():
-            raise HTTPException(status_code=404, detail="File not found")
-        ext = target.suffix.lower()
+        if ".." in clean_rel or not clean_rel:
+            raise HTTPException(status_code=400, detail="Invalid path")
+        ext = Path(clean_rel).suffix.lower()
         media_map = {
             ".png": "image/png",
             ".jpg": "image/jpeg",
@@ -855,7 +852,11 @@ def fastapi_app():
             ".wav": "audio/wav",
             ".mp3": "audio/mpeg",
         }
-        return FileResponse(str(target), media_type=media_map.get(ext, "application/octet-stream"))
+        try:
+            chunks = list(DOMTAK_OUT_VOL.read_file(clean_rel))
+        except Exception:
+            raise HTTPException(status_code=404, detail="File not found")
+        return StreamingResponse(iter(chunks), media_type=media_map.get(ext, "application/octet-stream"))
 
     @web.post("/video")
     async def video_endpoint(request: Request, authorization: Optional[str] = Header(default=None)):
