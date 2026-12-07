@@ -11,6 +11,7 @@ const GCP_PROJECT = process.env.GCP_PROJECT_ID || 'ubitcbro-domtak';
 const GCP_LOCATION = process.env.VERTEX_LOCATION || 'us-central1';
 const GEMINI_LOCATION = process.env.VERTEX_GEMINI_LOCATION || 'global';
 const GEMINI_FLASH_MODEL = process.env.VERTEX_GEMINI_FLASH_MODEL || 'gemini-3.8-flash';
+const GEMINI_DIRECTOR_FAST_MODEL = process.env.VERTEX_GEMINI_DIRECTOR_FAST_MODEL || 'gemini-4-hydrogen';
 const GEMINI_PRO_MODEL = process.env.VERTEX_GEMINI_PRO_MODEL || 'gemini-4-neon';
 const GEMINI_PRO_FALLBACK_MODEL = process.env.VERTEX_GEMINI_PRO_FALLBACK_MODEL || 'gemini-4-argon';
 const LYRIA_MODEL = process.env.VERTEX_LYRIA_MODEL || 'lyria-002';
@@ -513,9 +514,7 @@ ${brief || 'Create a cinematic multi-shot visual production pairing each shot to
     ? `\n\nADDITIONAL PROJECT-SPECIFIC RULES (MUST ALSO BE OBEYED):\n${customRulesText}`
     : '';
 
-  return callVertexGemini({
-    model: GEMINI_PRO_MODEL,
-    systemInstruction: `You are CINA Director (سينا دايركتور — المخرج سينا), an elite autonomous multi-reference batch director for AI Music Videos, Series, Films, and Commercials.
+  const systemInstruction = `You are CINA Director (سينا دايركتور — المخرج سينا), an elite autonomous multi-reference batch director for AI Music Videos, Series, Films, and Commercials.
 You MUST obey ALL 17 universal rules below strictly:
 ${DIRECTOR_BRAIN_RULES}${extraRulesBlock}
 
@@ -532,15 +531,30 @@ Return STRICT JSON:
       "audioStartSec": 0,
       "durationSec": 8,
       "dialogueOrLyrics": "",
-      "fluxPrompt": "Positive-only FLUX.1-Kontext START keyframe prompt (85-105 words, zero negative words, zero crowd triggers on front shots, explicit single-hand prop geometry)",
-      "endFluxPrompt": "Optional positive-only FLUX.1-Kontext END keyframe prompt describing the final pose/camera framing at the end of this shot so LTX 2.5 interpolates smoothly from start to end (same character identity, same lighting)",
+      "fluxPrompt": "Positive-only FLUX.2-klein-4B START keyframe prompt (85-105 words, zero negative words, zero crowd triggers on front shots, preserve exact hairstyle/face verbatim from @ref_X, explicit single-hand prop geometry)",
+      "endFluxPrompt": "Optional positive-only FLUX.2-klein-4B END keyframe prompt describing the final pose/camera framing at the end of this shot so LTX 2.5 interpolates smoothly from start to end (same character identity, same lighting)",
       "ltxPrompt": "Unbroken 8s LTX 2.5 cinematic motion prompt bridging start keyframe to end keyframe"
     }
   ]
 }
-Generate 4 to 8 cohesive shots (or match the exact number of lines in prompts.txt if provided, max 12 shots). Set cumulative audioStartSec (0, 8, 16, 24...) matching each shot's durationSec. Pair each shot's refTag to one of the available @ref_X tags.`,
-    parts,
-    responseMimeType: 'application/json',
-    temperature: 0.65
-  });
+Generate 4 to 8 cohesive shots (or match the exact number of lines in prompts.txt if provided, max 12 shots). Set cumulative audioStartSec (0, 8, 16, 24...) matching each shot's durationSec. Pair each shot's refTag to one of the available @ref_X tags.`;
+
+  try {
+    return await callVertexGemini({
+      model: GEMINI_DIRECTOR_FAST_MODEL,
+      systemInstruction,
+      parts,
+      responseMimeType: 'application/json',
+      temperature: 0.65
+    });
+  } catch (err) {
+    console.warn(`[VertexBrain] ${GEMINI_DIRECTOR_FAST_MODEL} fallback -> ${GEMINI_FLASH_MODEL}:`, err?.message);
+    return callVertexGemini({
+      model: GEMINI_FLASH_MODEL,
+      systemInstruction,
+      parts,
+      responseMimeType: 'application/json',
+      temperature: 0.65
+    });
+  }
 }
