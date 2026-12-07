@@ -493,7 +493,7 @@ export function startAutoDirectorBatch({
         '-f', 'concat',
         '-safe', '0',
         '-i', concatTxt,
-        '-c:v', 'libx264', '-crf', '19', '-pix_fmt', 'yuv420p',
+        '-c:v', 'copy',
         '-c:a', 'aac', '-b:a', '192k',
         rawMaster
       ]);
