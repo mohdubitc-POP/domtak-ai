@@ -1801,7 +1801,7 @@ app.get('/api/modal/health', async (_req, res) => {
   }
 });
 
-app.get('/api/modal/files/*', async (req, res) => {
+app.get(/^\/api\/modal\/files\/(.+)$/, async (req, res) => {
   try {
     const relPath = req.params[0] || '';
     if (!relPath || relPath.includes('..')) return res.status(400).json({ error: 'Invalid path' });
