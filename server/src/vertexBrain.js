@@ -470,3 +470,70 @@ export async function analyzeAudiencePersonaWithGemini({ profile, recentEvents =
     temperature: 0.3
   });
 }
+
+/**
+ * Step 8: DomTak Auto-Director (Muse-Mode Multi-Reference Batch Storyboard Planner via Gemini 4 Neon Vision).
+ * Sees ALL uploaded reference images (@ref_1..N) + optional prompts.txt + user brief and outputs a
+ * shot-by-shot batch storyboard enforcing all 17 DomTak Director Rules.
+ */
+export async function planAutoDirectorBatchWithGemini({
+  brief = '',
+  promptsText = '',
+  format = 'music_video',
+  aspectRatio = '16:9',
+  assets = []
+}) {
+  const parts = [];
+  // Attach up to 6 reference images so Gemini 4 Neon Vision actually sees every character/location!
+  for (const asset of assets.slice(0, 6)) {
+    if (asset.localPath && fs.existsSync(asset.localPath)) {
+      const ext = path.extname(asset.localPath).toLowerCase();
+      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+      const b64 = fs.readFileSync(asset.localPath).toString('base64');
+      parts.push({ text: `Reference Asset ${asset.tag} (${asset.filename}):` });
+      parts.push({ inlineData: { mimeType: mime, data: b64 } });
+    }
+  }
+
+  const manifest = assets.map((a) => `${a.tag}: ${a.filename}`).join('\n');
+  parts.push({
+    text: `Format: ${format} (${aspectRatio})
+Available Reference Assets:
+${manifest || 'None (text-to-image)'}
+
+Optional prompts.txt / script from ZIP:
+${promptsText || '(none)'}
+
+Creator Brief:
+${brief || 'Create a cinematic multi-shot visual production pairing each shot to the best reference asset.'}`
+  });
+
+  return callVertexGemini({
+    model: GEMINI_PRO_MODEL,
+    systemInstruction: `You are DomTak Auto-Director (مخرج دومتاك الأوتوماتيكي), an elite autonomous multi-reference batch director.
+You MUST obey ALL 17 rules below strictly:
+${DIRECTOR_BRAIN_RULES}
+
+Return STRICT JSON:
+{
+  "projectTitleAr": "عنوان العمل بالعربي",
+  "projectTitleEn": "Project Title in English",
+  "directorSummaryAr": "ملخص إخراجي سريع بالعربي يشرح كيف ربطت المراجع باللقطات",
+  "shots": [
+    {
+      "shotNumber": 1,
+      "refTag": "@ref_1",
+      "cameraLabelAr": "لقطة قريبة سينمائية...",
+      "durationSec": 8,
+      "dialogueOrLyrics": "",
+      "fluxPrompt": "Positive-only FLUX.1-Kontext prompt (85-105 words, zero negative words, zero crowd triggers on front shots, explicit single-hand prop geometry)",
+      "ltxPrompt": "Unbroken 8s LTX 2.5 cinematic motion prompt matching the keyframe"
+    }
+  ]
+}
+Generate 4 to 8 cohesive shots (or match the exact number of lines in prompts.txt if provided, max 12 shots). Pair each shot's refTag to one of the available @ref_X tags.`,
+    parts,
+    responseMimeType: 'application/json',
+    temperature: 0.65
+  });
+}

@@ -43,7 +43,8 @@ const DEFAULT_SERVICES = [
   { actionType: 'scene_regen', credits: 5, apiCostUsd: 0.005, provider: 'vertex_gemini_3_8_flash', labelAr: 'إعادة كتابة مشهد واحد', labelEn: 'Regenerate Single Scene' },
   { actionType: 'flux_keyframe', credits: 10, apiCostUsd: 0.015, provider: 'modal_a100_flux_kontext', labelAr: 'صورة مشهد HD (FLUX.1-Kontext + Auto-QC)', labelEn: 'HD Keyframe (FLUX.1-Kontext + Auto-QC)' },
   { actionType: 'ltx25_video', credits: 30, apiCostUsd: 0.095, provider: 'modal_h100_ltx25', labelAr: 'فيديو مشهد HD (8–10ث على H100 + Lip-Sync)', labelEn: 'HD Scene Video (8–10s H100 + Lip-Sync)' },
-  { actionType: 'lyria_song', credits: 50, apiCostUsd: 0.08, provider: 'vertex_lyria', labelAr: 'توليد أغنية AI كاملة (Vertex Lyria)', labelEn: 'AI Music Track (Vertex Lyria)' }
+  { actionType: 'lyria_song', credits: 50, apiCostUsd: 0.08, provider: 'vertex_lyria', labelAr: 'توليد أغنية AI كاملة (Vertex Lyria)', labelEn: 'AI Music Track (Vertex Lyria)' },
+  { actionType: 'auto_director_batch', credits: 150, apiCostUsd: 0.45, provider: 'modal_h100_ltx25', labelAr: 'سينا دايركتور — المخرج سينا (Batch + Master MP4)', labelEn: 'CINA Director (Parallel Batch + Master MP4)' }
 ];
 
 let seededAdminTables = false;

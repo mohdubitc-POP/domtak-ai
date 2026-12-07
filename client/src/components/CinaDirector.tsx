@@ -1,0 +1,441 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Clapperboard,
+  Upload,
+  Sparkles,
+  Rocket,
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
+  Film,
+  Image as ImageIcon,
+  Music,
+  Download,
+  Lock
+} from 'lucide-react';
+import { DomTakSelect } from './DomTakSelect';
+
+interface RefAsset {
+  tag: string;
+  filename: string;
+  publicUrl: string;
+}
+
+interface BlueprintShot {
+  shotNumber: number;
+  refTag: string;
+  refPreviewUrl?: string;
+  cameraLabelAr: string;
+  durationSec: number;
+  dialogueOrLyrics?: string;
+  fluxPrompt: string;
+  ltxPrompt: string;
+}
+
+interface CinaDirectorProps {
+  lang: 'ar' | 'en';
+  apiBase?: string;
+}
+
+/**
+ * Standalone Portable React Module: "CINA Director" (سينا دايركتور — المخرج سينا).
+ * Drop into any React app with: <CinaDirector lang="ar" apiBase="/api/cina-director" />
+ */
+export const CinaDirector: React.FC<CinaDirectorProps> = ({
+  lang,
+  apiBase = '/api/cina-director'
+}) => {
+  const isAr = lang === 'ar';
+  const [access, setAccess] = useState<{ allowed: boolean; currentTier: string; batchCostCredits: number; balanceCredits: number } | null>(null);
+  const [packId, setPackId] = useState<string | null>(null);
+  const [assets, setAssets] = useState<RefAsset[]>([]);
+  const [audioAsset, setAudioAsset] = useState<{ filename: string; publicUrl: string } | null>(null);
+  const [promptsText, setPromptsText] = useState('');
+  const [brief, setBrief] = useState('');
+  const [format, setFormat] = useState('music_video');
+  const [aspectRatio, setAspectRatio] = useState('16:9');
+
+  const [uploading, setUploading] = useState(false);
+  const [planning, setPlanning] = useState(false);
+  const [blueprint, setBlueprint] = useState<{ projectTitleAr: string; projectTitleEn: string; directorSummaryAr: string; shots: BlueprintShot[] } | null>(null);
+
+  const [batch, setBatch] = useState<any>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const authHeaders = (): Record<string, string> => {
+    const token = localStorage.getItem('domtak_token');
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  };
+
+  useEffect(() => {
+    fetch(`${apiBase}/access`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.ok) setAccess(d);
+      })
+      .catch(() => {});
+  }, [apiBase]);
+
+  const handleUploadPack = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setUploading(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const fd = new FormData();
+      Array.from(fileList).forEach((f) => fd.append('files', f));
+      const res = await fetch(`${apiBase}/ingest`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: fd
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Upload failed');
+      setPackId(data.packId);
+      setAssets(data.assets || []);
+      setAudioAsset(data.audioAsset || null);
+      if (data.promptsText) setPromptsText(data.promptsText);
+      setMsg(
+        isAr
+          ? `تم استيراد الحزمة بنجاح: ${data.assets?.length || 0} صور مرجعية (@ref_1..${data.assets?.length || 0})${data.audioAsset ? ' + ملف صوت' : ''}!`
+          : `Pack imported: ${data.assets?.length || 0} reference images${data.audioAsset ? ' + audio' : ''}!`
+      );
+    } catch (e: any) {
+      setErr(e?.message || 'Upload error');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleBuildBlueprint = async () => {
+    setPlanning(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await fetch(`${apiBase}/blueprint`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ packId, brief, format, aspectRatio, promptsText })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Blueprint failed');
+      setBlueprint(data.blueprint);
+      setMsg(
+        isAr
+          ? `جهّز لك المخرج سينا خطة من ${data.blueprint.shots.length} مشاهد مربوطة بالمراجع — راجعها واضغط ريندر دفعة واحدة!`
+          : `CINA Director blueprint ready (${data.blueprint.shots.length} reference-linked shots)!`
+      );
+    } catch (e: any) {
+      setErr(e?.message || 'Blueprint error');
+    } finally {
+      setPlanning(false);
+    }
+  };
+
+  const handleRenderBatch = async () => {
+    if (!blueprint?.shots?.length) return;
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await fetch(`${apiBase}/render-batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ packId, shots: blueprint.shots, aspectRatio })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Batch render failed to start');
+      setBatch(data.batch);
+
+      const batchId = data.batch.id;
+      const poll = async () => {
+        try {
+          const pr = await fetch(`${apiBase}/batch/${batchId}`);
+          const pd = await pr.json();
+          if (pr.ok && pd.batch) {
+            setBatch(pd.batch);
+            if (pd.batch.status === 'running') {
+              window.setTimeout(poll, 4000);
+            } else if (pd.batch.status === 'completed') {
+              setMsg(isAr ? 'أنجز المخرج سينا الفيديو النهائي (Master HD MP4) بنجاح! 🎬' : 'CINA Master HD MP4 rendered & stitched! 🎬');
+            } else if (pd.batch.status === 'failed') {
+              setErr(pd.batch.error || 'Batch failed');
+            }
+          }
+        } catch {
+          window.setTimeout(poll, 5000);
+        }
+      };
+      window.setTimeout(poll, 4000);
+    } catch (e: any) {
+      setErr(e?.message || 'Batch error');
+    }
+  };
+
+  const refOptions = [
+    { value: '', label: isAr ? 'بدون صورة مرجعية (Text-to-Image)' : 'No Reference (Text-to-Image)' },
+    ...assets.map((a) => ({ value: a.tag, label: `${a.tag} — ${a.filename}` }))
+  ];
+
+  return (
+    <div dir={isAr ? 'rtl' : 'ltr'} className="space-y-6">
+      {/* Flagship CINA Director Header */}
+      <div className="rounded-3xl bg-gradient-to-r from-zinc-900 via-violet-950/50 to-fuchsia-950/40 border border-violet-500/30 p-6 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-fuchsia-600 via-violet-600 to-amber-500 flex items-center justify-center shadow-xl">
+            <Clapperboard className="w-6 h-6 text-white" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-xl font-black text-white">
+                {isAr ? 'سينا دايركتور — المخرج سينا' : 'CINA Director'}
+              </h2>
+              <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-extrabold">
+                CINA ENGINE • PRO & STUDIO
+              </span>
+            </div>
+            <p className="text-xs text-zinc-300 mt-1">
+              {isAr
+                ? 'ارفع ملف .zip (أو صور مراجع + صوت + prompts.txt) ← المخرج سينا يربط كل مشهد بمرجعه ← ريندر كل المشاهد بالتوازي على H100 + تجميع Master HD MP4 بكبسة زر!'
+                : 'Drop a .zip pack (or reference images + audio + prompts.txt) → CINA auto-pairs every shot → parallel H100 batch render + Master HD MP4 export!'}
+            </p>
+          </div>
+        </div>
+        {access && (
+          <div className="px-4 py-2 rounded-2xl bg-zinc-950/80 border border-zinc-800 text-xs text-zinc-300">
+            {isAr ? 'تكلفة الباتش الكامل:' : 'Full Batch Cost:'}{' '}
+            <span className="font-black text-amber-400">{access.batchCostCredits} {isAr ? 'كريديت' : 'Credits'}</span>
+          </div>
+        )}
+      </div>
+
+      {access && !access.allowed && (
+        <div className="rounded-2xl bg-amber-500/15 border border-amber-500/40 p-4 flex items-center gap-3 text-xs text-amber-200 font-bold">
+          <Lock className="w-5 h-5 text-amber-400 shrink-0" />
+          {isAr
+            ? 'خدمة «سينا دايركتور (CINA Director)» حصرية لباقات Creator Pro و Studio Label — قم بالترقية من محفظة الكريديت لتفعيل الريندر المتوازي.'
+            : 'CINA Director is exclusive to Creator Pro & Studio Label packs. Upgrade in Credits Wallet to unlock.'}
+        </div>
+      )}
+
+      {msg && (
+        <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold px-4 py-3 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" /> {msg}
+        </div>
+      )}
+      {err && (
+        <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-bold px-4 py-3 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" /> {err}
+        </div>
+      )}
+
+      {/* STEP 1: ZIP / MULTI-FILE ASSET DOCK */}
+      <div className="rounded-3xl bg-zinc-900/90 border border-zinc-800 p-5 space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-3">
+          <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+            <span className="w-6 h-6 rounded-full bg-violet-600 text-white text-xs flex items-center justify-center">1</span>
+            {isAr ? 'ارفع ملف .ZIP أو صور المراجع والصوت (CINA Asset Dock)' : 'Upload .ZIP Pack or Reference Images & Audio'}
+          </h3>
+          <label className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:opacity-95 text-white text-xs font-extrabold flex items-center gap-2 cursor-pointer">
+            {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+            {isAr ? 'رفع .ZIP أو عدة ملفات' : 'Upload .ZIP or Files'}
+            <input
+              type="file"
+              multiple
+              accept=".zip,image/*,audio/*,.txt,.md,.csv,.json"
+              className="hidden"
+              onChange={(e) => handleUploadPack(e.target.files)}
+            />
+          </label>
+        </div>
+
+        {assets.length > 0 && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
+            {assets.map((a) => (
+              <div key={a.tag} className="rounded-xl overflow-hidden border border-zinc-800 bg-zinc-950">
+                <img src={a.publicUrl} alt={a.filename} className="w-full h-24 object-cover" />
+                <div className="px-2 py-1 text-[10px] flex items-center justify-between gap-1">
+                  <span className="font-mono font-black text-fuchsia-300">{a.tag}</span>
+                  <span className="truncate text-zinc-400">{a.filename}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {audioAsset && (
+          <div className="rounded-xl bg-zinc-950 border border-cyan-500/30 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+            <span className="text-cyan-300 font-bold flex items-center gap-2">
+              <Music className="w-4 h-4" /> {audioAsset.filename}
+            </span>
+            <audio src={audioAsset.publicUrl} controls className="h-8 max-w-xs" />
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+          <div className="md:col-span-2">
+            <label className="block text-zinc-400 mb-1">
+              {isAr ? 'فكرة العمل أو تعليماتك للمخرج سينا (عربي أو إنجليزي)' : 'Production Brief for CINA Director'}
+            </label>
+            <input
+              value={brief}
+              onChange={(e) => setBrief(e.target.value)}
+              placeholder={isAr ? 'مثال: فيديو كليب سينمائي يجمع @ref_1 على المسرح مع @ref_2...' : 'e.g. Cinematic music video combining @ref_1 and @ref_2...'}
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3.5 py-2.5 text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-zinc-400 mb-1">{isAr ? 'نوع الإنتاج' : 'Format'}</label>
+            <DomTakSelect
+              dir={isAr ? 'rtl' : 'ltr'}
+              value={format}
+              onChange={setFormat}
+              options={[
+                { value: 'music_video', label: isAr ? 'فيديو كليب' : 'Music Video' },
+                { value: 'live_concert', label: isAr ? 'حفلة لايف' : 'Live Concert' },
+                { value: 'ai_series', label: isAr ? 'حلقة مسلسل AI' : 'AI Series Episode' },
+                { value: 'short_film', label: isAr ? 'فيلم قصير' : 'Short Film' },
+                { value: 'taks_9_16', label: isAr ? 'تَكّات 9:16' : 'Taks 9:16' }
+              ]}
+            />
+          </div>
+          <div>
+            <label className="block text-zinc-400 mb-1">{isAr ? 'الأبعاد' : 'Aspect Ratio'}</label>
+            <DomTakSelect
+              dir={isAr ? 'rtl' : 'ltr'}
+              value={aspectRatio}
+              onChange={setAspectRatio}
+              options={[
+                { value: '16:9', label: '16:9 Cinema HD' },
+                { value: '9:16', label: '9:16 Vertical (Taks)' }
+              ]}
+            />
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleBuildBlueprint}
+          disabled={planning}
+          className="px-5 py-3 rounded-2xl bg-white hover:bg-zinc-200 text-black font-extrabold text-xs flex items-center gap-2 cursor-pointer disabled:opacity-50"
+        >
+          {planning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4 text-violet-600" />}
+          {isAr ? 'بناء خطة المشاهد مع سينا دايركتور (Gemini 4 Neon)' : 'Generate CINA Director Blueprint (Gemini 4 Neon)'}
+        </button>
+      </div>
+
+      {/* STEP 2: VISUAL SHOT BLUEPRINT GRID */}
+      {blueprint && (
+        <div className="rounded-3xl bg-zinc-900/90 border border-zinc-800 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-black text-white">
+                {isAr ? blueprint.projectTitleAr : blueprint.projectTitleEn}
+              </h3>
+              {blueprint.directorSummaryAr && <p className="text-xs text-zinc-400 mt-0.5">{blueprint.directorSummaryAr}</p>}
+            </div>
+            <button
+              type="button"
+              onClick={handleRenderBatch}
+              disabled={batch?.status === 'running' || (access !== null && !access.allowed)}
+              className="px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-600 hover:opacity-95 text-white font-black text-xs flex items-center gap-2 shadow-xl cursor-pointer disabled:opacity-50"
+            >
+              {batch?.status === 'running' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
+              {isAr
+                ? `🚀 توليد كل الـ ${blueprint.shots.length} مشاهد بالتوازي + Master MP4`
+                : `🚀 Render All ${blueprint.shots.length} Shots in Parallel + Master MP4`}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {blueprint.shots.map((sh, idx) => {
+              const liveShot = batch?.shots?.find((b: any) => b.shotNumber === sh.shotNumber);
+              return (
+                <div key={sh.shotNumber} className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 rounded-md bg-violet-600 text-white font-extrabold">Shot #{sh.shotNumber}</span>
+                      <span className="font-bold text-white">{sh.cameraLabelAr}</span>
+                    </div>
+                    <span className="text-cyan-300 font-bold">{sh.durationSec}s</span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <ImageIcon className="w-4 h-4 text-fuchsia-400 shrink-0" />
+                    <DomTakSelect
+                      dir={isAr ? 'rtl' : 'ltr'}
+                      className="flex-1"
+                      value={sh.refTag}
+                      onChange={(newTag) => {
+                        const next = [...blueprint.shots];
+                        next[idx] = { ...sh, refTag: newTag };
+                        setBlueprint({ ...blueprint, shots: next });
+                      }}
+                      options={refOptions}
+                    />
+                  </div>
+
+                  <textarea
+                    rows={2}
+                    value={sh.fluxPrompt}
+                    onChange={(e) => {
+                      const next = [...blueprint.shots];
+                      next[idx] = { ...sh, fluxPrompt: e.target.value };
+                      setBlueprint({ ...blueprint, shots: next });
+                    }}
+                    className="w-full rounded-xl bg-zinc-900 border border-zinc-800 p-2 text-[11px] text-zinc-300"
+                  />
+
+                  {liveShot && (
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-cyan-300 font-bold">{liveShot.status}</span>
+                        <span className="text-zinc-400">{liveShot.progress}%</span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                        <div className="h-full bg-gradient-to-r from-violet-500 to-emerald-400 transition-all" style={{ width: `${Math.max(5, liveShot.progress)}%` }} />
+                      </div>
+                      {liveShot.videoUrl && (
+                        <video src={liveShot.videoUrl} controls playsInline className="w-full max-h-40 rounded-xl bg-black mt-1" />
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* STEP 3: FINAL MASTER HD MP4 OUTPUT */}
+      {batch && (
+        <div className="rounded-3xl bg-zinc-900 border border-emerald-500/40 p-5 space-y-3">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="text-sm font-extrabold text-white flex items-center gap-2">
+              <Film className="w-5 h-5 text-emerald-400" />
+              {batch.stageLabelAr}
+            </div>
+            <span className="text-xs font-black text-emerald-400">{batch.progress}%</span>
+          </div>
+          <div className="h-2 rounded-full bg-zinc-800 overflow-hidden">
+            <div className="h-full bg-gradient-to-r from-emerald-500 to-cyan-400 transition-all duration-500" style={{ width: `${Math.max(5, batch.progress)}%` }} />
+          </div>
+
+          {batch.masterVideoUrl && (
+            <div className="space-y-3 pt-2">
+              <video src={batch.masterVideoUrl} controls playsInline className="w-full max-h-[420px] rounded-2xl bg-black border border-zinc-800" />
+              <a
+                href={batch.masterVideoUrl}
+                download
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-extrabold"
+              >
+                <Download className="w-4 h-4" />
+                {isAr ? 'تحميل الفيديو النهائي (CINA Master HD MP4)' : 'Download CINA Master HD MP4'}
+              </a>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

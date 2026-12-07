@@ -298,13 +298,27 @@ export const ConsumerAuthModal: React.FC<ConsumerAuthModalProps> = ({
         </form>
 
         {mode !== 'verify_otp' && (
-          <div className="text-center text-xs text-zinc-400">
+          <div className="text-center text-xs pt-1">
             {mode === 'register' ? (
-              <button onClick={() => setMode('login')} className="hover:text-white underline cursor-pointer">
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setMode('login');
+                }}
+                className="text-violet-500 hover:text-fuchsia-500 font-bold underline cursor-pointer transition"
+              >
                 {isAr ? 'عندك حساب؟ سجل دخول' : 'Already have an account? Sign In'}
               </button>
             ) : (
-              <button onClick={() => setMode('register')} className="hover:text-white underline cursor-pointer">
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setMode('register');
+                }}
+                className="text-violet-500 hover:text-fuchsia-500 font-bold underline cursor-pointer transition"
+              >
                 {isAr ? 'مستخدم جديد؟ أنشئ حساب مجاني' : 'New to DomTak.ai? Create free account'}
               </button>
             )}

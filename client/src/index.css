@@ -339,3 +339,30 @@ html[lang="en"] option {
 ::-webkit-scrollbar-thumb:hover {
   background: #3f3f46;
 }
+
+/* DomTak Custom Dropdown Light Mode High-Contrast Overrides */
+html.light .domtak-select-trigger {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+html.light .domtak-select-trigger:hover {
+  background-color: #f8fafc !important;
+  border-color: #7c3aed !important;
+}
+html.light .domtak-select-menu {
+  background-color: #ffffff !important;
+  border-color: #cbd5e1 !important;
+  box-shadow: 0 20px 40px -12px rgba(15, 23, 42, 0.22) !important;
+}
+html.light .domtak-select-item {
+  color: #1e293b !important;
+}
+html.light .domtak-select-item:hover {
+  background-color: #f5f3ff !important;
+  color: #5b21b6 !important;
+}
+html.light .domtak-select-item-active {
+  background: linear-gradient(90deg, #ede9fe, #fae8ff) !important;
+  color: #5b21b6 !important;
+}

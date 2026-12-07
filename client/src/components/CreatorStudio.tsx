@@ -29,6 +29,7 @@ import type { Lang } from '../i18n';
 import { StudioSeriesTaksManager } from './StudioSeriesTaksManager';
 import { StudioDirectorBrain } from './StudioDirectorBrain';
 import { CreatorFinanceSecurityHub } from './CreatorFinanceSecurityHub';
+import { CinaDirector } from './CinaDirector';
 
 interface CreatorStudioProps {
   lang: Lang;
@@ -48,7 +49,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
   onOpenArtistPage
 }) => {
   const ar = lang === 'ar';
-  const [studioTab, setStudioTab] = useState<'analytics' | 'wallet' | 'upload' | 'series_taks' | 'ai_director' | 'roster'>('ai_director');
+  const [studioTab, setStudioTab] = useState<'analytics' | 'wallet' | 'upload' | 'series_taks' | 'ai_director' | 'auto_director' | 'roster'>('ai_director');
   const [analytics, setAnalytics] = useState<{
     byMode: { audio: number; video: number; car_mode: number };
     topCountries: { country: string; total: number; videoViews: number; audioPlays: number; sharePercent: number }[];
@@ -321,6 +322,18 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
         >
           <Sparkles className="w-4 h-4 text-fuchsia-400" />
           {ar ? 'استوديو الإنتاج AI (مشاريعي والمخرج)' : 'AI Production Studio'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setStudioTab('auto_director')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
+            studioTab === 'auto_director'
+              ? 'border-amber-500 text-white bg-gradient-to-r from-amber-500/20 to-fuchsia-600/20'
+              : 'border-transparent text-zinc-400 hover:text-white'
+          }`}
+        >
+          <Sparkles className="w-4 h-4 text-amber-400" />
+          {ar ? 'سينا دايركتور — المخرج سينا' : 'CINA Director'}
         </button>
         <button
           type="button"
@@ -1227,6 +1240,8 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
 
       {/* TAB 6: VERTEX AI DIRECTOR BRAIN (LYRIA MUSIC + GEMINI MULTIMODAL + VOICE-TO-TEXT) */}
       {studioTab === 'ai_director' && <StudioDirectorBrain lang={lang} artists={artists} />}
+
+      {studioTab === 'auto_director' && <CinaDirector lang={lang} apiBase="/api/cina-director" />}
     </div>
   );
 };

@@ -46,6 +46,7 @@ import {
   selectTargetedAd,
   updateAudienceDemographics
 } from './behaviorAdBrain.js';
+import { createCinaDirectorRouter } from '../../modules/cina-director/server/router.js';
 import {
   MODAL_ENGINE_URL,
   getModalHealth,
@@ -1561,6 +1562,19 @@ app.post('/api/behavior/ai-persona', async (req, res) => {
 app.get('/api/behavior/insights', (_req, res) => {
   res.json({ ok: true, insights: getPlatformAudienceInsights() });
 });
+
+// Mount Portable Standalone Module: "CINA Director" (سينا دايركتور — المخرج سينا)
+app.use(
+  '/api/cina-director',
+  createCinaDirectorRouter({
+    uploadsDir: UPLOADS_DIR,
+    getAuthUser,
+    getWalletSummary,
+    getSettingsMap,
+    chargeCredits,
+    refundCredits
+  })
+);
 
 app.post('/api/v1/ads/click/:campaignId', (req, res) => {
   db.prepare('UPDATE ad_campaigns SET clicks = clicks + 1 WHERE id = ?').run(req.params.campaignId);

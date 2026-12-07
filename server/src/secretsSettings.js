@@ -92,7 +92,8 @@ const DEFAULT_SETTINGS = [
   { key: 'ad_gap_tracks', category: 'ads_policy', labelEn: 'Min Songs Between Audio Ads', labelAr: 'أقل عدد أغاني بين إعلانات الصوت', value: '4', type: 'number' },
   { key: 'ad_max_same_per_day', category: 'ads_policy', labelEn: 'Max Times Same Ad Shown Per User/Day', labelAr: 'أقصى تكرار لنفس الإعلان باليوم للمستخدم', value: '2', type: 'number' },
   { key: 'ad_min_cooldown_min', category: 'ads_policy', labelEn: 'Min Minutes Before Same Ad Can Repeat', labelAr: 'أقل مدة قبل تكرار نفس الإعلان (دقيقة)', value: '45', type: 'number' },
-  { key: 'ad_min_relevance_score', category: 'ads_policy', labelEn: 'Min Relevance Score to Serve Ad (0-100)', labelAr: 'أقل درجة ملاءمة لعرض الإعلان (0-100)', value: '20', type: 'number' }
+  { key: 'ad_min_relevance_score', category: 'ads_policy', labelEn: 'Min Relevance Score to Serve Ad (0-100)', labelAr: 'أقل درجة ملاءمة لعرض الإعلان (0-100)', value: '20', type: 'number' },
+  { key: 'auto_director_require_pro', category: 'credits', labelEn: 'Require Creator Pro / Studio Pack for Auto-Director (1=Yes, 0=Open)', labelAr: 'حصر مخرج دومتاك الأوتوماتيكي بباقة الكرييتور والاستوديو (1=نعم، 0=مفتوح)', value: '0', type: 'number' }
 ];
 
 let seededVault = false;
