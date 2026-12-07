@@ -14,6 +14,7 @@ import {
   Tag
 } from 'lucide-react';
 import { DomTakSelect } from './DomTakSelect';
+import { StripePaymentModal } from './StripePaymentModal';
 
 interface CreditPack {
   id: string;
@@ -83,6 +84,8 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
   const [err, setErr] = useState<string | null>(null);
   const [promoCode, setPromoCode] = useState('');
   const [promoInfo, setPromoInfo] = useState<{ code: string; discountPercent: number; bonusCredits: number } | null>(null);
+  const [stripeConfigured, setStripeConfigured] = useState(false);
+  const [checkoutPack, setCheckoutPack] = useState<CreditPack | null>(null);
 
   // KYC form fields
   const [fullLegalName, setFullLegalName] = useState('');
@@ -115,6 +118,12 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
 
   useEffect(() => {
     fetchWallet();
+    fetch('/api/stripe/config')
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.ok && d.configured) setStripeConfigured(true);
+      })
+      .catch(() => {});
   }, []);
 
   const handleApplyPromo = async () => {
@@ -136,6 +145,15 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
   };
 
   const handleTopup = async (packId: string) => {
+    // If real Stripe keys are configured in /admin, open Embedded Stripe Elements inside DomTak's theme!
+    if (stripeConfigured && wallet) {
+      const target = wallet.packs.find((p) => p.id === packId);
+      if (target) {
+        setCheckoutPack(target);
+        return;
+      }
+    }
+
     setBusyPackId(packId);
     setErr(null);
     setMsg(null);
@@ -546,6 +564,24 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
           )}
         </div>
       </div>
+
+      {checkoutPack && (
+        <StripePaymentModal
+          lang={lang}
+          authToken={authToken}
+          pack={checkoutPack}
+          promoCode={promoInfo?.code || ''}
+          onClose={() => setCheckoutPack(null)}
+          onSuccess={async ({ totalCreditsAdded }) => {
+            setMsg(
+              isAr
+                ? `تم الدفع عبر Stripe وشحن +${totalCreditsAdded.toLocaleString()} كريديت بنجاح!`
+                : `Stripe payment confirmed! Added +${totalCreditsAdded.toLocaleString()} credits.`
+            );
+            await fetchWallet();
+          }}
+        />
+      )}
     </div>
   );
 };

@@ -46,6 +46,12 @@ import {
   selectTargetedAd,
   updateAudienceDemographics
 } from './behaviorAdBrain.js';
+import {
+  createStripePaymentIntent,
+  getPublicStripeConfig,
+  handleStripeWebhookEvent,
+  verifyAndConfirmStripePayment
+} from './stripePayments.js';
 import { createCinaDirectorRouter } from '../../modules/cina-director/server/router.js';
 import {
   MODAL_ENGINE_URL,
@@ -93,7 +99,53 @@ fs.mkdirSync(COVERS_DIR, { recursive: true });
 fs.mkdirSync(ADS_DIR, { recursive: true });
 
 app.use(cors());
+
+// Stripe Webhook MUST receive raw Buffer BEFORE express.json() for HMAC-SHA256 signature verification
+app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), (req, res) => {
+  try {
+    const out = handleStripeWebhookEvent(req.body, req.headers['stripe-signature']);
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    res.status(err?.statusCode || 400).json({ error: err?.message || 'Stripe webhook failed' });
+  }
+});
+
 app.use(express.json());
+
+// Embedded Stripe Elements PaymentIntent API (Publishable + Secret Key — works with or without Webhook!)
+app.get('/api/stripe/config', (_req, res) => {
+  res.json({ ok: true, ...getPublicStripeConfig() });
+});
+
+app.post('/api/stripe/create-payment-intent', async (req, res) => {
+  try {
+    const authUser = getAuthUser(req);
+    const uid = authUser?.id || 'demo-creator';
+    const { packId, promoCode = '', autoRenew = false } = req.body || {};
+    if (!packId) return res.status(400).json({ error: 'packId is required' });
+    const intent = await createStripePaymentIntent({
+      userId: uid,
+      userEmail: authUser?.email || '',
+      packId,
+      promoCode,
+      autoRenew: Boolean(autoRenew)
+    });
+    res.json({ ok: true, ...intent });
+  } catch (err) {
+    res.status(err?.statusCode || 500).json({ error: err?.message || 'Failed to create Stripe PaymentIntent' });
+  }
+});
+
+app.post('/api/stripe/confirm-payment', async (req, res) => {
+  try {
+    const { paymentIntentId } = req.body || {};
+    if (!paymentIntentId) return res.status(400).json({ error: 'paymentIntentId is required' });
+    const result = await verifyAndConfirmStripePayment(paymentIntentId);
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(err?.statusCode || 500).json({ error: err?.message || 'Failed to confirm Stripe payment' });
+  }
+});
 
 // Global Edge CDN Cache Policy (Cloudflare 330+ Global Edges)
 app.use((req, res, next) => {

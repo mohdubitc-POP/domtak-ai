@@ -388,7 +388,7 @@ export function refundCredits({ userId = 'demo-creator', credits, projectId = nu
   return { ledgerId, refundedCredits: credits, balanceAfter: nextBalance };
 }
 
-export function topupCredits({ userId = 'demo-creator', packId, promoCode = '' }) {
+export function topupCredits({ userId = 'demo-creator', packId, promoCode = '', paymentRef = '' }) {
   seedDynamicAdminDefaults();
   const packs = listAllPacks(true);
   const pack = packs.find((p) => p.id === packId) || packs[0];
@@ -416,13 +416,15 @@ export function topupCredits({ userId = 'demo-creator', packId, promoCode = '' }
   }
 
   const ledgerId = `led-${uuidv4().slice(0, 8)}`;
-  const note = promo
+  const baseNote = promo
     ? `${pack.nameEn} ($${finalPriceUsd} via ${promo.code}, +${promo.bonusCredits} bonus)`
     : `${pack.nameEn} ($${finalPriceUsd})`;
+  const note = paymentRef ? `${baseNote} [${paymentRef}]` : baseNote;
+  const provider = paymentRef ? 'stripe' : 'stripe_sandbox';
   db.prepare(
     `INSERT INTO credit_ledger (id, user_id, project_id, action_type, credits_delta, balance_after, estimated_api_cost_usd, provider, note, created_at)
-     VALUES (?, ?, NULL, 'topup', ?, ?, 0, 'stripe_sandbox', ?, ?)`
-  ).run(ledgerId, wallet.user_id, totalCredits, nextBalance, note, now);
+     VALUES (?, ?, NULL, 'topup', ?, ?, 0, ?, ?, ?)`
+  ).run(ledgerId, wallet.user_id, totalCredits, nextBalance, provider, note, now);
 
   return { pack, promoApplied: promo, finalPriceUsd, totalCreditsAdded: totalCredits, balanceAfter: nextBalance, ledgerId };
 }
