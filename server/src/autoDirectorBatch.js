@@ -5,7 +5,7 @@ import { promisify } from 'util';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from './db.js';
 import { planAutoDirectorBatchWithGemini } from './vertexBrain.js';
-import { MODAL_ENGINE_URL, getRenderJob, startSceneRenderJob } from './modalBridge.js';
+import { MODAL_ENGINE_URL, getRenderJob, startSceneRenderJob, uploadAssetToModal } from './modalBridge.js';
 import { uploadToEdgeStorage } from './storage.js';
 
 const execFileAsync = promisify(execFile);
@@ -281,23 +281,28 @@ export async function generateAutoDirectorBlueprint({
     format,
     aspectRatio,
     assets,
+    audioAsset: pack?.audioAsset || null,
     customRulesText: mergedCustomRules
   });
 
-  // Attach public ref preview URL + exact cumulative audio timeline to each shot
+  // Attach public ref preview URL + exact cumulative audio timeline + cutMode + isLipSync to each shot
   const assetByTag = new Map(assets.map((a) => [a.tag, a]));
   let cursorSec = 0;
   const shots = (plan?.shots || []).map((s, idx) => {
     const matched = assetByTag.get(s.refTag) || assets[idx % Math.max(1, assets.length)] || null;
-    const durationSec = Math.max(4, Math.min(10, Number(s.durationSec || 8)));
+    const durationSec = Math.max(4, Math.min(10, Number(s.durationSec || 6)));
     const audioStartSec = Number.isFinite(Number(s.audioStartSec)) ? Math.max(0, Number(s.audioStartSec)) : cursorSec;
     cursorSec = audioStartSec + durationSec;
+    const cutMode = idx > 0 && s.cutMode === 'continue_seamless' ? 'continue_seamless' : 'new_angle';
+    const isLipSync = Boolean(s.isLipSync);
     return {
       ...s,
       shotNumber: Number(s.shotNumber || idx + 1),
+      cutMode,
+      isLipSync,
       durationSec,
       audioStartSec,
-      endFluxPrompt: s.endFluxPrompt || '',
+      endFluxPrompt: isLipSync ? '' : (s.endFluxPrompt || ''),
       refTag: matched?.tag || '',
       refPreviewUrl: matched?.publicUrl || ''
     };
@@ -333,15 +338,19 @@ export function startAutoDirectorBatch({
 
   let cursorSec = 0;
   const normalizedShots = shots.map((s, idx) => {
-    const durationSec = Math.max(4, Math.min(10, Number(s.durationSec || 8)));
+    const durationSec = Math.max(4, Math.min(10, Number(s.durationSec || 6)));
     const audioStartSec = Number.isFinite(Number(s.audioStartSec)) ? Math.max(0, Number(s.audioStartSec)) : cursorSec;
     cursorSec = audioStartSec + durationSec;
+    const cutMode = idx > 0 && s.cutMode === 'continue_seamless' ? 'continue_seamless' : 'new_angle';
+    const isLipSync = s.isLipSync !== undefined ? Boolean(s.isLipSync) : format === 'music_video' || format === 'live_concert';
     return {
       ...s,
       shotNumber: Number(s.shotNumber || idx + 1),
+      cutMode,
+      isLipSync,
       durationSec,
       audioStartSec,
-      endFluxPrompt: String(s.endFluxPrompt || '').trim()
+      endFluxPrompt: isLipSync ? '' : String(s.endFluxPrompt || '').trim()
     };
   });
 
@@ -361,6 +370,8 @@ export function startAutoDirectorBatch({
       shotNumber: s.shotNumber,
       cameraLabelAr: s.cameraLabelAr || `Shot #${s.shotNumber}`,
       refTag: s.refTag || '',
+      cutMode: s.cutMode,
+      isLipSync: s.isLipSync,
       audioStartSec: s.audioStartSec,
       durationSec: s.durationSec,
       hasEndFrame: Boolean(s.endFluxPrompt),
@@ -409,58 +420,100 @@ export function startAutoDirectorBatch({
         slicedAudioPaths.push(shotWavPath);
       }
 
-      // 2) Launch ALL shot jobs in parallel on Modal GPU
+      // 2) Group shots into continuous chains:
+      //    - Every `new_angle` starts a chain that runs IN PARALLEL with other chains.
+      //    - Any `continue_seamless` waits for its predecessor, extracts its exact last frame via FFmpeg,
+      //      uploads it to Modal, and continues pixel-for-pixel with ZERO jump-cut!
       batch.stage = 'rendering_shots';
-      batch.stageLabelAr = `جاري توليد ${normalizedShots.length} مشاهد بالتوازي على Modal H100 (مع قفل الصوت والشخصية)...`;
+      batch.stageLabelAr = `جاري إخراج وتوليد ${normalizedShots.length} مشاهد على Modal H100 (مع تواصل الفريمات وقفل الصوت)...`;
       batch.progress = 14;
       persistBatch(batch);
 
+      const chains = [];
       normalizedShots.forEach((s, idx) => {
-        const refAsset = assetByTag.get(s.refTag) || null;
-        const job = startSceneRenderJob({
-          projectId: batchId,
-          sceneNum: s.shotNumber,
-          mode: 'video',
-          fluxPrompt: s.fluxPrompt || s.ltxPrompt,
-          endFluxPrompt: s.endFluxPrompt || '',
-          ltxPrompt: s.ltxPrompt || s.fluxPrompt,
-          aspectRatio,
-          durationSeconds: s.durationSec,
-          refImageLocalPath: refAsset?.localPath || null,
-          audioLocalPath: slicedAudioPaths[idx] || null
-        });
-        batch.shots[idx].jobId = job.id;
-        batch.shots[idx].status = 'running';
+        if (s.cutMode === 'continue_seamless' && chains.length > 0) {
+          chains[chains.length - 1].push({ s, idx });
+        } else {
+          chains.push([{ s, idx }]);
+        }
       });
-      persistBatch(batch);
 
-      // 3) Monitor parallel completion
-      while (true) {
-        await new Promise((r) => setTimeout(r, 4000));
-        let doneCount = 0;
-        let failedCount = 0;
-        let totalPct = 0;
-
-        for (const sh of batch.shots) {
-          const j = sh.jobId ? getRenderJob(sh.jobId) : null;
+      const waitForJob = async (jobId, shotIdx) => {
+        while (true) {
+          await new Promise((r) => setTimeout(r, 4000));
+          const j = getRenderJob(jobId);
           if (!j) continue;
+          const sh = batch.shots[shotIdx];
           sh.status = j.status;
           sh.progress = j.progress || 0;
           sh.imageUrl = j.imageUrl || sh.imageUrl;
           sh.endImageUrl = j.endImageUrl || sh.endImageUrl;
           sh.videoUrl = j.videoUrl || sh.videoUrl;
           sh.error = j.error || null;
-          totalPct += sh.progress;
-          if (j.status === 'completed') doneCount += 1;
-          if (j.status === 'failed') failedCount += 1;
+
+          const doneCount = batch.shots.filter((x) => x.status === 'completed').length;
+          const totalPct = batch.shots.reduce((acc, x) => acc + (x.progress || 0), 0);
+          batch.progress = Math.min(88, Math.round(totalPct / Math.max(1, batch.shots.length)));
+          batch.stageLabelAr = `تم إنجاز ${doneCount} / ${batch.shots.length} مشاهد على Modal H100...`;
+          persistBatch(batch);
+
+          if (j.status === 'completed' || j.status === 'failed') return j;
         }
+      };
 
-        batch.progress = Math.min(88, Math.round(totalPct / Math.max(1, batch.shots.length)));
-        batch.stageLabelAr = `تم إنجاز ${doneCount} / ${batch.shots.length} مشاهد على Modal H100...`;
-        persistBatch(batch);
+      const runChain = async (chain) => {
+        let chainedModalImagePath = null;
+        for (let step = 0; step < chain.length; step += 1) {
+          const { s, idx } = chain[step];
+          const refAsset = assetByTag.get(s.refTag) || null;
+          const job = startSceneRenderJob({
+            projectId: batchId,
+            sceneNum: s.shotNumber,
+            mode: 'video',
+            fluxPrompt: s.fluxPrompt || s.ltxPrompt,
+            endFluxPrompt: s.isLipSync ? '' : (s.endFluxPrompt || ''),
+            ltxPrompt: s.ltxPrompt || s.fluxPrompt,
+            aspectRatio,
+            durationSeconds: s.durationSec,
+            refImageLocalPath: chainedModalImagePath ? null : (refAsset?.localPath || null),
+            existingModalImagePath: chainedModalImagePath,
+            audioLocalPath: s.isLipSync ? (slicedAudioPaths[idx] || null) : null
+          });
+          batch.shots[idx].jobId = job.id;
+          batch.shots[idx].status = 'running';
+          persistBatch(batch);
 
-        if (doneCount + failedCount >= batch.shots.length) break;
-      }
+          const finished = await waitForJob(job.id, idx);
+          chainedModalImagePath = null;
+
+          // If next shot in this chain is `continue_seamless`, extract exact last frame of this video!
+          if (step + 1 < chain.length && finished?.status === 'completed' && finished?.videoUrl) {
+            try {
+              const rel = finished.videoUrl.replace(/^\/api\/modal\/files\//, '');
+              const resp = await fetch(`${MODAL_ENGINE_URL}/files/${rel}`);
+              if (resp.ok) {
+                const prevClip = path.join(outDir, `chain_prev_${s.shotNumber}.mp4`);
+                const lastFramePng = path.join(outDir, `chain_last_${s.shotNumber}.png`);
+                fs.writeFileSync(prevClip, Buffer.from(await resp.arrayBuffer()));
+                await execFileAsync('ffmpeg', [
+                  '-y', '-sseof', '-0.12', '-i', prevClip, '-frames:v', '1', lastFramePng
+                ]);
+                if (fs.existsSync(lastFramePng)) {
+                  const up = await uploadAssetToModal({
+                    localFilePath: lastFramePng,
+                    filename: `chain_${batchId}_${s.shotNumber}.png`
+                  });
+                  chainedModalImagePath = up.path;
+                }
+              }
+            } catch (chainErr) {
+              console.warn(`[CINA] Frame-chaining fallback after shot #${s.shotNumber}:`, chainErr?.message);
+            }
+          }
+        }
+      };
+
+      await Promise.all(chains.map((ch) => runChain(ch)));
 
       const completedShots = batch.shots.filter((s) => s.status === 'completed' && s.videoUrl);
       if (completedShots.length === 0) {

@@ -25,6 +25,8 @@ interface BlueprintShot {
   shotNumber: number;
   refTag: string;
   refPreviewUrl?: string;
+  cutMode?: 'new_angle' | 'continue_seamless';
+  isLipSync?: boolean;
   cameraLabelAr: string;
   audioStartSec?: number;
   durationSec: number;
@@ -373,10 +375,20 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                       <span className="px-2 py-0.5 rounded-md bg-violet-600 text-white font-extrabold">Shot #{sh.shotNumber}</span>
                       <span className="font-bold text-white">{sh.cameraLabelAr}</span>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 font-bold">
                         🎵 {sh.audioStartSec ?? idx * sh.durationSec}s–{(sh.audioStartSec ?? idx * sh.durationSec) + sh.durationSec}s
                       </span>
+                      <span className={`px-2 py-0.5 rounded-md font-bold text-[10px] border ${sh.cutMode === 'continue_seamless' ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-fuchsia-500/15 border-fuchsia-500/30 text-fuchsia-300'}`}>
+                        {sh.cutMode === 'continue_seamless'
+                          ? (isAr ? '🔗 استمرار سلس' : '🔗 Seamless')
+                          : (isAr ? '✂️ قطع زاوية' : '✂️ New Angle')}
+                      </span>
+                      {sh.isLipSync && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold text-[10px]">
+                          🎤 Lip-Sync
+                        </span>
+                      )}
                     </div>
                   </div>
 

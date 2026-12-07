@@ -483,10 +483,11 @@ export async function planAutoDirectorBatchWithGemini({
   format = 'music_video',
   aspectRatio = '16:9',
   assets = [],
+  audioAsset = null,
   customRulesText = ''
 }) {
   const parts = [];
-  // Attach up to 6 reference images so Gemini 4 Neon Vision actually sees every character/location!
+  // Attach up to 6 reference images so Gemini 4 Vision actually sees every character/location!
   for (const asset of assets.slice(0, 6)) {
     if (asset.localPath && fs.existsSync(asset.localPath)) {
       const ext = path.extname(asset.localPath).toLowerCase();
@@ -497,47 +498,79 @@ export async function planAutoDirectorBatchWithGemini({
     }
   }
 
+  // Attach actual audio file (up to 15MB) so CINA Director LISTENS to real phrase endings, pauses & beat drops!
+  let hasAudioAttached = false;
+  if (audioAsset?.localPath && fs.existsSync(audioAsset.localPath)) {
+    try {
+      const stat = fs.statSync(audioAsset.localPath);
+      if (stat.size > 0 && stat.size <= 15 * 1024 * 1024) {
+        const ext = path.extname(audioAsset.localPath).toLowerCase();
+        const audioMime = ext === '.wav' ? 'audio/wav' : ext === '.m4a' ? 'audio/mp4' : 'audio/mpeg';
+        const audioB64 = fs.readFileSync(audioAsset.localPath).toString('base64');
+        parts.push({ text: `Master Audio Track (${audioAsset.filename}) — LISTEN carefully to exact vocal phrase endings, pauses, and energy shifts so cuts NEVER land mid-word:` });
+        parts.push({ inlineData: { mimeType: audioMime, data: audioB64 } });
+        hasAudioAttached = true;
+      }
+    } catch {
+      // non-fatal: proceed without inline audio
+    }
+  }
+
   const manifest = assets.map((a) => `${a.tag}: ${a.filename}`).join('\n');
   parts.push({
     text: `Format: ${format} (${aspectRatio})
+Audio Track Attached: ${hasAudioAttached ? 'YES — align every cut to real phrase/beat boundaries in the audio!' : 'NO — design pure cinematic narrative pacing (Establishing -> Tracking -> Close-Up -> Climax).'}
 Available Reference Assets:
 ${manifest || 'None (text-to-image)'}
 
-Optional prompts.txt / script from ZIP:
-${promptsText || '(none)'}
+Optional script/notes from creator:
+${promptsText || '(none — invent a cohesive, visually diverse cinematic story from the brief and audio!)'}
 
 Creator Brief:
-${brief || 'Create a cinematic multi-shot visual production pairing each shot to the best reference asset.'}`
+${brief || 'Direct a cohesive, emotionally compelling multi-shot cinematic production with varied camera angles, real visual storytelling, and natural editorial pacing.'}`
   });
 
   const extraRulesBlock = customRulesText
     ? `\n\nADDITIONAL PROJECT-SPECIFIC RULES (MUST ALSO BE OBEYED):\n${customRulesText}`
     : '';
 
-  const systemInstruction = `You are CINA Director (سينا دايركتور — المخرج سينا), an elite autonomous multi-reference batch director for AI Music Videos, Series, Films, and Commercials.
+  const systemInstruction = `You are CINA Director v3 (سينا دايركتور — المخرج سينا), an elite autonomous Hollywood-grade Film, Series & Music Video Director.
 You MUST obey ALL 17 universal rules below strictly:
 ${DIRECTOR_BRAIN_RULES}${extraRulesBlock}
+
+DIRECTING & EDITING INTELLIGENCE (MANDATORY):
+1. NEVER repeat the same static camera framing across consecutive shots. Build a REAL visual story arc with diverse shot types: Wide Establishing Shot, Dramatic Tracking/Orbit Shot, Story B-Roll / Atmospheric Action, Expressive Close-Up, Reverse-Shot.
+2. AUDIO-AWARE CUTTING: If audio is attached, LISTEN to the audio and set each shot's "audioStartSec" and "durationSec" (4 to 10 seconds) so every cut happens at a NATURAL vocal phrase ending, breath pause, or beat drop — NEVER cut mid-word!
+3. SEAMLESS CONTINUITY vs EDITORIAL CUT ("cutMode"):
+   - Use "cutMode": "new_angle" when switching to a fresh camera angle, location, B-roll, or character at a natural beat/phrase boundary.
+   - Use "cutMode": "continue_seamless" when a single continuous action or long unbroken phrase must continue smoothly from the exact last frame of the previous shot (ZERO jump-cut!).
+4. LIP-SYNC FLAG ("isLipSync"):
+   - Set "isLipSync": true ONLY on shots where the character is actively singing or speaking on camera (and ALWAYS leave "endFluxPrompt": "" on lip-sync shots so the mouth and background move naturally).
+   - Set "isLipSync": false on silent cinematic shots, establishing wide shots, B-roll, or dramatic reaction shots.
+5. Preserve exact character identity, face, and hairstyle VERBATIM from @ref_X. Never put random frozen spectators behind the lead subject.
 
 Return STRICT JSON:
 {
   "projectTitleAr": "عنوان العمل بالعربي",
   "projectTitleEn": "Project Title in English",
-  "directorSummaryAr": "ملخص إخراجي سريع بالعربي يشرح كيف ربطت المراجع باللقطات وتزامن الصوت",
+  "directorSummaryAr": "ملخص إخراجي احترافي بالعربي يشرح القصة البصرية وتنوع اللقطات وتوقيت القطع",
   "shots": [
     {
       "shotNumber": 1,
       "refTag": "@ref_1",
-      "cameraLabelAr": "لقطة قريبة سينمائية...",
+      "cutMode": "new_angle",
+      "isLipSync": false,
+      "cameraLabelAr": "لقطة تأسيسية واسعة...",
       "audioStartSec": 0,
-      "durationSec": 8,
+      "durationSec": 6,
       "dialogueOrLyrics": "",
-      "fluxPrompt": "Positive-only FLUX.2-klein-4B START keyframe prompt (85-105 words, zero negative words, zero crowd or random people behind the singer, preserve exact hairstyle/face verbatim from @ref_X, explicit single-hand prop geometry, clean balanced lighting without washing out text)",
+      "fluxPrompt": "Positive-only FLUX.2-klein-4B START keyframe prompt (85-105 words, zero negative words, zero random spectators, preserve exact hairstyle/face verbatim from @ref_X, rich cinematic lighting & composition)",
       "endFluxPrompt": "",
-      "ltxPrompt": "Unbroken 8s LTX 2.5 cinematic motion prompt: continuous natural singing lip movement, blinking, emotional head & shoulder rhythm, actively sweeping volumetric stage spotlights and drifting atmospheric haze across the background, smooth subtle camera push-in or arc"
+      "ltxPrompt": "Unbroken cinematic LTX 2.5 motion prompt with dynamic camera movement (push-in, tracking, orbit), living background atmosphere (rain, sweeping beams, drifting haze, moving silhouettes), and expressive natural subject motion"
     }
   ]
 }
-CRITICAL: Leave "endFluxPrompt" as an EMPTY STRING "" for all singing, dialogue, and music video shots so LTX 2.5 has 100% natural continuous motion and lip-sync without jump-cuts or frozen backgrounds! Generate 4 to 8 cohesive shots (or match the exact number of lines in prompts.txt if provided, max 12 shots). Set cumulative audioStartSec (0, 8, 16, 24...) matching each shot's durationSec. Pair each shot's refTag to one of the available @ref_X tags.`;
+Generate 3 to 8 cohesive, varied shots (or match explicit shot count in creator brief, max 12 shots). Ensure cumulative audioStartSec is contiguous with zero gaps.`;
 
   try {
     return await callVertexGemini({
@@ -545,7 +578,7 @@ CRITICAL: Leave "endFluxPrompt" as an EMPTY STRING "" for all singing, dialogue,
       systemInstruction,
       parts,
       responseMimeType: 'application/json',
-      temperature: 0.65
+      temperature: 0.7
     });
   } catch (err) {
     console.warn(`[VertexBrain] ${GEMINI_DIRECTOR_FAST_MODEL} fallback -> ${GEMINI_FLASH_MODEL}:`, err?.message);
@@ -554,7 +587,7 @@ CRITICAL: Leave "endFluxPrompt" as an EMPTY STRING "" for all singing, dialogue,
       systemInstruction,
       parts,
       responseMimeType: 'application/json',
-      temperature: 0.65
+      temperature: 0.7
     });
   }
 }
