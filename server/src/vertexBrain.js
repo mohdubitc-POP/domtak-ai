@@ -548,12 +548,14 @@ DIRECTING & EDITING INTELLIGENCE (MANDATORY):
    - Set "isLipSync": true ONLY on shots where the character is actively singing or speaking on camera (and ALWAYS leave "endFluxPrompt": "" on lip-sync shots so the mouth and background move naturally).
    - Set "isLipSync": false on silent cinematic shots, establishing wide shots, B-roll, or dramatic reaction shots.
 5. Preserve exact character identity, face, and hairstyle VERBATIM from @ref_X. Never put random frozen spectators behind the lead subject.
+6. PHYSICAL CONTINUITY SUPERVISOR (Rule #18 — MANDATORY): Carry forward a persistent physical state across EVERY consecutive shot! If the character was in rain/sweat/dust in Shot 1–2, then in Shot 3 (even indoors!) you MUST explicitly describe wet/drenched hair, glistening droplets on skin, and rain-soaked jacket in fluxPrompt — NEVER let hair or clothes magically become dry, and NEVER change wardrobe fabric (e.g. cloth blazer -> leather jacket) between shots!
 
 Return STRICT JSON:
 {
   "projectTitleAr": "عنوان العمل بالعربي",
   "projectTitleEn": "Project Title in English",
-  "directorSummaryAr": "ملخص إخراجي احترافي بالعربي يشرح القصة البصرية وتنوع اللقطات وتوقيت القطع",
+  "directorSummaryAr": "ملخص إخراجي احترافي بالعربي يشرح القصة البصرية وتنوع اللقطات وتوقيت القطع والاستمرارية الفيزيائية",
+  "continuityLedger": "Exact wardrobe fabric + hair/weather state carried across all shots (e.g. rain-soaked curly hair + wet matte black blazer over black hoodie)",
   "shots": [
     {
       "shotNumber": 1,

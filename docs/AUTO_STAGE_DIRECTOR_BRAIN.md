@@ -148,3 +148,12 @@ The exact same Director Brain rules (Identity-Locked `FLUX.1-Kontext-dev`, Calm 
 | **5. AI Documentaries** | `16:9` (`1024×576` / `1280×704`) | Consistent visual color-grade & documentary lens lock | Narrator Voiceover (`Chatterbox` / `LTX 2.5`) + Ambient Music Bed | Slow cinematic dolly/aerial B-roll (`6–10s` takes) timed to narration chapters |
 | **6. `تَكّات (Taks)` Vertical Shorts** | `9:16` (`576×1024` HD) | Center-framed subject (upper 2/3 safe zone for captions/UI) | Auto-slice peak hook/chorus (`15–30s`) with `1.5s` pre-roll + punchy `loudnorm` | Instant 2-second visual hook, zero dead intro, high-energy multi-angle cuts linking to Full Release or Series |
 
+
+---
+
+### Rule #18 — Hollywood Physical & Visual Continuity Supervisor (ZERO Discontinuity Between Shots)
+Every multi-shot production (Music Video, Film, AI Series) MUST track and carry forward a persistent physical state across consecutive shots:
+1. **Weather & Physical State Carry-Over:** If a character was in rain, snow, sweat, wind, dust, or smoke in Shot N, then in Shot N+1 (even immediately after stepping indoors!) their hair, skin, and clothes MUST remain visibly affected (e.g., `"rain-drenched wet curly black hair with glistening water droplets on forehead and rain-soaked dark jacket"` — NEVER suddenly bone dry!).
+2. **Exact Wardrobe Fabric Lock:** Never switch fabric/material between shots (if Shot 1 wears a matte black cloth blazer over a black hoodie, Shot 2 & 3 MUST keep the exact same matte black cloth blazer — never morphing into shiny leather!).
+3. **Prop & Detail Persistence:** Props held in hand, accessories, or physical marks stay consistently present across connected shots unless explicitly shown being set down.
+4. **Threshold Atmosphere Continuity:** When stepping through a doorway from Scene A (e.g. rainy night) to Scene B (e.g. warm backstage), the visible space through the doorway retains Scene A's atmosphere.
