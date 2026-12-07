@@ -6,6 +6,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { db } from './db.js';
 import { planAutoDirectorBatchWithGemini } from './vertexBrain.js';
 import { MODAL_ENGINE_URL, getRenderJob, startSceneRenderJob } from './modalBridge.js';
+import { uploadToEdgeStorage } from './storage.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -511,7 +512,19 @@ export function startAutoDirectorBatch({
         fs.renameSync(rawMaster, finalMaster);
       }
 
-      batch.masterVideoUrl = `/uploads/autodirector/${batchId}/${path.basename(finalMaster)}`;
+      let finalMasterUrl = `/uploads/autodirector/${batchId}/${path.basename(finalMaster)}`;
+      try {
+        const edgeUrl = await uploadToEdgeStorage(
+          finalMaster,
+          `cina/${batchId}/${path.basename(finalMaster)}`,
+          'video/mp4'
+        );
+        if (edgeUrl) finalMasterUrl = edgeUrl;
+      } catch (edgeErr) {
+        console.warn('[CINA] Edge upload skipped (using local URL):', edgeErr?.message);
+      }
+
+      batch.masterVideoUrl = finalMasterUrl;
       batch.status = 'completed';
       batch.stage = 'completed';
       batch.stageLabelAr = 'تم إنتاج وتجميع الفيديو النهائي (Master HD MP4) بتزامن 100% بنجاح! 🎬';

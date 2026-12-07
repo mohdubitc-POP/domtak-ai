@@ -95,6 +95,34 @@ fs.mkdirSync(ADS_DIR, { recursive: true });
 app.use(cors());
 app.use(express.json());
 
+// Global Edge CDN Cache Policy (Cloudflare 330+ Global Edges)
+app.use((req, res, next) => {
+  const p = req.path || '';
+  if (
+    p.startsWith('/api/auth') ||
+    p.startsWith('/api/admin') ||
+    p.startsWith('/api/credits') ||
+    p.startsWith('/api/creator') ||
+    p.startsWith('/api/cina-director')
+  ) {
+    res.setHeader('Cache-Control', 'private, no-store, no-cache');
+  } else if (
+    req.method === 'GET' &&
+    !req.headers.authorization &&
+    (p === '/api/tracks' ||
+      p === '/api/artists' ||
+      p === '/api/taks' ||
+      p === '/api/series' ||
+      p === '/api/genres' ||
+      p.startsWith('/api/explore'))
+  ) {
+    res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=60, stale-while-revalidate=300');
+    res.setHeader('CDN-Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.setHeader('Vary', 'Accept-Encoding');
+  }
+  next();
+});
+
 function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
   return `${salt}:${hash}`;
@@ -3371,6 +3399,9 @@ if (fs.existsSync(CLIENT_DIST)) {
       setHeaders: (res, filePath) => {
         if (filePath.endsWith('.html')) {
           res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`) || /\.(png|jpe?g|webp|svg|woff2|mp4|mp3)$/i.test(filePath)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          res.setHeader('CDN-Cache-Control', 'public, max-age=31536000, immutable');
         }
       }
     })

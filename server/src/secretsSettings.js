@@ -73,7 +73,12 @@ const DEFAULT_SECRET_SLOTS = [
   { key: 'WISE_PROFILE_ID', category: 'wise', labelEn: 'Wise Business Profile ID', labelAr: 'معرّف حساب Wise Business', isSecret: 0 },
   { key: 'SMTP_HOST', category: 'smtp', labelEn: 'Email SMTP Host', labelAr: 'سيرفر الإيميل (SMTP Host)', isSecret: 0 },
   { key: 'SMTP_USER', category: 'smtp', labelEn: 'Email SMTP User', labelAr: 'مستخدم الإيميل (SMTP User)', isSecret: 0 },
-  { key: 'SMTP_PASS', category: 'smtp', labelEn: 'Email SMTP Password', labelAr: 'كلمة مرور الإيميل (SMTP Pass)', isSecret: 1 }
+  { key: 'SMTP_PASS', category: 'smtp', labelEn: 'Email SMTP Password', labelAr: 'كلمة مرور الإيميل (SMTP Pass)', isSecret: 1 },
+  { key: 'R2_ACCOUNT_ID', category: 'cloudflare_edge', labelEn: 'Cloudflare Account ID (R2 Global Edge)', labelAr: 'معرّف حساب Cloudflare (Account ID)', isSecret: 0 },
+  { key: 'R2_BUCKET_NAME', category: 'cloudflare_edge', labelEn: 'Cloudflare R2 Bucket Name (e.g. domtak-media)', labelAr: 'اسم حاوية Cloudflare R2 (مثل domtak-media)', isSecret: 0 },
+  { key: 'R2_ACCESS_KEY_ID', category: 'cloudflare_edge', labelEn: 'Cloudflare R2 Access Key ID', labelAr: 'مفتاح وصول Cloudflare R2 (Access Key)', isSecret: 0 },
+  { key: 'R2_SECRET_ACCESS_KEY', category: 'cloudflare_edge', labelEn: 'Cloudflare R2 Secret Access Key', labelAr: 'المفتاح السري لـ Cloudflare R2', isSecret: 1 },
+  { key: 'CDN_BASE_URL', category: 'cloudflare_edge', labelEn: 'Global Edge Media Domain (e.g. https://media.domtak.ai)', labelAr: 'دومين الميديا العالمي (مثل https://media.domtak.ai)', isSecret: 0 }
 ];
 
 const DEFAULT_SETTINGS = [
