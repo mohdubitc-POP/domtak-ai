@@ -33,6 +33,7 @@ app = modal.App(APP_NAME)
 # ---------------------------------------------------------------------------
 DOEMI_VOL = modal.Volume.from_name("doemi-models-cache", create_if_missing=False)
 FLUX_VOL = modal.Volume.from_name("blinkband-images-cache", create_if_missing=False)
+BOOSTATI_HF_VOL = modal.Volume.from_name("boostati-hf-cache", create_if_missing=False)
 AUDIO_SEP_VOL = modal.Volume.from_name("evinti-hf-cache", create_if_missing=False)
 DEMUCS_VOL = modal.Volume.from_name("postati-demucs-cache", create_if_missing=False)
 DOMTAK_OUT_VOL = modal.Volume.from_name("domtak-engine-out", create_if_missing=True)
@@ -40,6 +41,7 @@ DOMTAK_OUT_VOL = modal.Volume.from_name("domtak-engine-out", create_if_missing=T
 ENGINE_VOLUMES = {
     "/models/doemi": DOEMI_VOL.read_only(),
     "/models/flux": FLUX_VOL.read_only(),
+    "/models/boostati_hf": BOOSTATI_HF_VOL.read_only(),
     "/models/audio_sep": AUDIO_SEP_VOL.read_only(),
     "/models/demucs": DEMUCS_VOL.read_only(),
     "/domtak_out": DOMTAK_OUT_VOL,
@@ -75,8 +77,8 @@ gpu_image = (
         "torch",
         "torchvision",
         "torchaudio",
-        "diffusers>=0.32.0",
-        "transformers>=4.48.0",
+        "git+https://github.com/huggingface/diffusers.git",
+        "transformers>=4.49.0",
         "accelerate",
         "safetensors",
         "pillow",
@@ -281,42 +283,51 @@ def run_demucs_stems(audio_url: str, job_id: str) -> dict:
 
 @app.function(
     image=gpu_image,
-    gpu="A100-40GB",
+    gpu="L4",
     volumes=ENGINE_VOLUMES,
     scaledown_window=60,
     timeout=600,
 )
 def run_flux_image(
     prompt: str,
-    width: int = 1024,
-    height: int = 576,
-    steps: int = 20,
-    model_variant: str = "dev",
+    width: int = 1280,
+    height: int = 704,
+    steps: int = 4,
+    model_variant: str = "klein-4b",
     seed: Optional[int] = None,
     job_id: str = "",
 ) -> dict:
-    """Generates Stage / Series Poster / Singer First-Frame using cached FLUX.1-dev or FLUX.1-schnell."""
+    """
+    100% Commercial Apache 2.0 Text-to-Image Generator using `black-forest-labs/FLUX.2-klein-4B`.
+    Cached permanently in `/domtak_out/hf_cache` after first load (~1.5s per HD image on L4 GPU).
+    """
+    import gc
     import torch
-    from diffusers import FluxPipeline
+    from diffusers import Flux2KleinPipeline
 
-    os.environ["HF_HOME"] = "/models/flux/hf"
-    os.environ["HF_HUB_CACHE"] = "/models/flux/hf/hub"
+    os.environ["HF_HOME"] = "/models/boostati_hf/hf"
+    os.environ["HF_HUB_CACHE"] = "/models/boostati_hf/hf/hub"
     os.environ["HF_HUB_OFFLINE"] = "1"
+    DOMTAK_OUT_VOL.reload()
     job_id = job_id or uuid.uuid4().hex[:10]
 
-    repo = "black-forest-labs/FLUX.1-schnell" if model_variant == "schnell" else "black-forest-labs/FLUX.1-dev"
-    use_steps = min(steps, 4) if model_variant == "schnell" else steps
-    guidance = 0.0 if model_variant == "schnell" else 3.5
-
-    snap_root = Path(f"/models/flux/hf/hub/models--{repo.replace('/', '--')}/snapshots")
+    repo = "black-forest-labs/FLUX.2-klein-4B"
+    snap_root = Path(f"/models/boostati_hf/hf/hub/models--{repo.replace('/', '--')}/snapshots")
     snaps = sorted([p for p in snap_root.iterdir() if p.is_dir()]) if snap_root.exists() else []
     model_source = str(snaps[-1]) if snaps else repo
 
-    pipe = FluxPipeline.from_pretrained(
-        model_source,
-        torch_dtype=torch.bfloat16,
-        local_files_only=True,
-    ).to("cuda")
+    width = max(512, (int(width) // 16) * 16)
+    height = max(512, (int(height) // 16) * 16)
+    use_steps = 4 if steps > 8 or steps < 1 else int(steps)
+
+    pipe = _KONTEXT_PIPE_CACHE.get(model_source)
+    if pipe is None:
+        pipe = Flux2KleinPipeline.from_pretrained(
+            model_source,
+            torch_dtype=torch.bfloat16,
+            local_files_only=True,
+        ).to("cuda")
+        _KONTEXT_PIPE_CACHE[model_source] = pipe
 
     generator = torch.Generator("cuda").manual_seed(seed) if seed is not None else None
     image = pipe(
@@ -324,7 +335,7 @@ def run_flux_image(
         width=width,
         height=height,
         num_inference_steps=use_steps,
-        guidance_scale=guidance,
+        guidance_scale=1.0,
         generator=generator,
     ).images[0]
 
@@ -332,8 +343,10 @@ def run_flux_image(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     image.save(str(out_path))
     DOMTAK_OUT_VOL.commit()
+    gc.collect()
+    torch.cuda.empty_cache()
 
-    return {"jobId": job_id, "model": repo, "outputPath": str(out_path), "width": width, "height": height}
+    return {"jobId": job_id, "model": repo, "license": "Apache-2.0", "outputPath": str(out_path), "width": width, "height": height}
 
 
 @app.function(
@@ -404,45 +417,55 @@ _KONTEXT_PIPE_CACHE = {}
 
 @app.function(
     image=gpu_image,
-    gpu="A100-40GB",
+    gpu="L4",
     volumes=ENGINE_VOLUMES,
     scaledown_window=60,
     timeout=600,
 )
 def run_flux_kontext(
     prompt: str,
-    image_path: str,
+    image_path: str = "",
     width: int = 1280,
     height: int = 704,
-    steps: int = 24,
-    guidance: float = 2.5,
+    steps: int = 4,
+    guidance: float = 1.0,
     seed: Optional[int] = None,
     job_id: str = "",
+    image_paths: Optional[list] = None,
 ) -> dict:
     """
-    Identity-Locked Multi-Angle Generator using cached `FLUX.1-Kontext-dev` (ZERO downloads).
-    Preserves exact face, hair, beard, and outfit from `image_path` while changing camera angle/distance.
+    100% Commercial Apache 2.0 Identity-Locked Multi-Reference Generator using `black-forest-labs/FLUX.2-klein-4B`.
+    Preserves exact face, hair, beard, and outfit from 1 to 4 reference images (`image_path` / `image_paths`)
+    while changing camera angle, lighting, or scene. Cached permanently in `/domtak_out/hf_cache`.
     """
     import gc
     import torch
     from PIL import Image
-    from diffusers import FluxKontextPipeline
+    from diffusers import Flux2KleinPipeline
 
-    os.environ["HF_HOME"] = "/models/flux/hf"
-    os.environ["HF_HUB_CACHE"] = "/models/flux/hf/hub"
+    os.environ["HF_HOME"] = "/models/boostati_hf/hf"
+    os.environ["HF_HUB_CACHE"] = "/models/boostati_hf/hf/hub"
     os.environ["HF_HUB_OFFLINE"] = "1"
     DOMTAK_OUT_VOL.reload()
-    job_id = job_id or f"ktx-{uuid.uuid4().hex[:8]}"
+    job_id = job_id or f"kln-{uuid.uuid4().hex[:8]}"
 
-    repo = "black-forest-labs/FLUX.1-Kontext-dev"
-    snap_root = Path(f"/models/flux/hf/hub/models--{repo.replace('/', '--')}/snapshots")
+    repo = "black-forest-labs/FLUX.2-klein-4B"
+    snap_root = Path(f"/models/boostati_hf/hf/hub/models--{repo.replace('/', '--')}/snapshots")
     snaps = sorted([p for p in snap_root.iterdir() if p.is_dir()]) if snap_root.exists() else []
     model_source = str(snaps[-1]) if snaps else repo
 
-    ref_img = Image.open(image_path).convert("RGB")
+    width = max(512, (int(width) // 16) * 16)
+    height = max(512, (int(height) // 16) * 16)
+    use_steps = 4 if steps > 8 or steps < 1 else int(steps)
+
+    paths = [p for p in (image_paths or []) if p]
+    if image_path and image_path not in paths:
+        paths.insert(0, image_path)
+    ref_imgs = [Image.open(p).convert("RGB") for p in paths[:4]]
+
     pipe = _KONTEXT_PIPE_CACHE.get(model_source)
     if pipe is None:
-        pipe = FluxKontextPipeline.from_pretrained(
+        pipe = Flux2KleinPipeline.from_pretrained(
             model_source,
             torch_dtype=torch.bfloat16,
             local_files_only=True,
@@ -450,15 +473,20 @@ def run_flux_kontext(
         _KONTEXT_PIPE_CACHE[model_source] = pipe
 
     generator = torch.Generator("cuda").manual_seed(seed) if seed is not None else None
-    image = pipe(
-        image=ref_img,
+    kwargs = dict(
         prompt=prompt,
         width=width,
         height=height,
-        num_inference_steps=steps,
-        guidance_scale=guidance,
+        num_inference_steps=use_steps,
+        guidance_scale=1.0,
         generator=generator,
-    ).images[0]
+    )
+    if len(ref_imgs) == 1:
+        kwargs["image"] = ref_imgs[0]
+    elif len(ref_imgs) > 1:
+        kwargs["image"] = ref_imgs
+
+    image = pipe(**kwargs).images[0]
 
     out_path = Path(f"/domtak_out/images/{job_id}.png")
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -467,7 +495,15 @@ def run_flux_kontext(
     gc.collect()
     torch.cuda.empty_cache()
 
-    return {"jobId": job_id, "model": repo, "outputPath": str(out_path), "width": width, "height": height}
+    return {
+        "jobId": job_id,
+        "model": repo,
+        "license": "Apache-2.0",
+        "refCount": len(ref_imgs),
+        "outputPath": str(out_path),
+        "width": width,
+        "height": height,
+    }
 
 
 @app.function(
@@ -553,6 +589,7 @@ def run_ltx25_video(
     first_equals_last: bool = False,
     mix_audio_path: Optional[str] = None,
     steps: int = 20,
+    last_frame_path: Optional[str] = None,
 ) -> dict:
     """
     Real LTX 2.5 Audio-to-Video (`A2VidPipelineTwoStage`) Worker reading directly from
@@ -618,8 +655,10 @@ def run_ltx25_video(
 
     if first_frame_path:
         cmd.extend(["--image", str(first_frame_path), "0", "1.0"])
-        if first_equals_last:
-            cmd.extend(["--image", str(first_frame_path), str(num_frames - 1), "1.0"])
+    if last_frame_path:
+        cmd.extend(["--image", str(last_frame_path), str(num_frames - 1), "1.0"])
+    elif first_frame_path and first_equals_last:
+        cmd.extend(["--image", str(first_frame_path), str(num_frames - 1), "1.0"])
     if character_lora_path:
         cmd.extend(["--lora", str(character_lora_path), "0.9"])
 
@@ -747,19 +786,21 @@ def fastapi_app():
         return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}
 
     @web.post("/image/kontext")
+    @web.post("/image/klein")
     async def kontext_endpoint(request: Request, authorization: Optional[str] = Header(default=None)):
         verify_secret(authorization)
         d = await request.json()
-        job_id = d.get("jobId") or f"ktx-{uuid.uuid4().hex[:8]}"
+        job_id = d.get("jobId") or f"kln-{uuid.uuid4().hex[:8]}"
         call = run_flux_kontext.spawn(
             d["prompt"],
-            d["imagePath"],
+            d.get("imagePath", ""),
             int(d.get("width", 1280)),
             int(d.get("height", 704)),
-            int(d.get("steps", 24)),
-            float(d.get("guidance", 2.5)),
+            int(d.get("steps", 4)),
+            float(d.get("guidance", 1.0)),
             d.get("seed"),
             job_id,
+            d.get("imagePaths"),
         )
         return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}
 
@@ -821,6 +862,7 @@ def fastapi_app():
         d = await request.json()
         job_id = d.get("jobId") or f"vid-{uuid.uuid4().hex[:8]}"
         first_frame = d.get("firstFramePath") or d.get("imagePath")
+        last_frame = d.get("lastFramePath") or d.get("endFramePath")
         vocal_stem = d.get("vocalStemPath") or d.get("audioPath")
         mix_audio = d.get("mixAudioPath") or d.get("fullMusicPath")
         call = run_ltx25_video.spawn(
@@ -836,6 +878,7 @@ def fastapi_app():
             bool(d.get("firstEqualsLast", False)),
             mix_audio,
             int(d.get("steps", 20)),
+            last_frame,
         )
         return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}
 

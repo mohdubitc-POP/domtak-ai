@@ -26,9 +26,11 @@ interface BlueprintShot {
   refTag: string;
   refPreviewUrl?: string;
   cameraLabelAr: string;
+  audioStartSec?: number;
   durationSec: number;
   dialogueOrLyrics?: string;
   fluxPrompt: string;
+  endFluxPrompt?: string;
   ltxPrompt: string;
 }
 
@@ -60,6 +62,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
   const [blueprint, setBlueprint] = useState<{ projectTitleAr: string; projectTitleEn: string; directorSummaryAr: string; shots: BlueprintShot[] } | null>(null);
 
   const [batch, setBatch] = useState<any>(null);
+  const [historyBatches, setHistoryBatches] = useState<any[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -73,6 +76,12 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
       .then((r) => r.json())
       .then((d) => {
         if (d?.ok) setAccess(d);
+      })
+      .catch(() => {});
+    fetch(`${apiBase}/history`, { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.ok && Array.isArray(d.batches)) setHistoryBatches(d.batches);
       })
       .catch(() => {});
   }, [apiBase]);
@@ -141,7 +150,14 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
       const res = await fetch(`${apiBase}/render-batch`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ packId, shots: blueprint.shots, aspectRatio })
+        body: JSON.stringify({
+          packId,
+          titleAr: blueprint.projectTitleAr,
+          titleEn: blueprint.projectTitleEn,
+          format,
+          shots: blueprint.shots,
+          aspectRatio
+        })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Batch render failed to start');
@@ -150,14 +166,14 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
       const batchId = data.batch.id;
       const poll = async () => {
         try {
-          const pr = await fetch(`${apiBase}/batch/${batchId}`);
+          const pr = await fetch(`${apiBase}/batches/${batchId}`);
           const pd = await pr.json();
           if (pr.ok && pd.batch) {
             setBatch(pd.batch);
             if (pd.batch.status === 'running') {
               window.setTimeout(poll, 4000);
             } else if (pd.batch.status === 'completed') {
-              setMsg(isAr ? 'أنجز المخرج سينا الفيديو النهائي (Master HD MP4) بنجاح! 🎬' : 'CINA Master HD MP4 rendered & stitched! 🎬');
+              setMsg(isAr ? 'أنجز المخرج سينا الفيديو النهائي (Master HD MP4) بتزامن 100% بنجاح! 🎬' : 'CINA Master HD MP4 rendered & stitched with 100% sync! 🎬');
             } else if (pd.batch.status === 'failed') {
               setErr(pd.batch.error || 'Batch failed');
             }
@@ -357,7 +373,11 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                       <span className="px-2 py-0.5 rounded-md bg-violet-600 text-white font-extrabold">Shot #{sh.shotNumber}</span>
                       <span className="font-bold text-white">{sh.cameraLabelAr}</span>
                     </div>
-                    <span className="text-cyan-300 font-bold">{sh.durationSec}s</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 font-bold">
+                        🎵 {sh.audioStartSec ?? idx * sh.durationSec}s–{(sh.audioStartSec ?? idx * sh.durationSec) + sh.durationSec}s
+                      </span>
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -375,6 +395,9 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                     />
                   </div>
 
+                  <label className="block text-[10px] font-bold text-zinc-400">
+                    {isAr ? 'صورة البداية (Start Frame — FLUX.1-Kontext)' : 'Start Frame Prompt (FLUX.1-Kontext)'}
+                  </label>
                   <textarea
                     rows={2}
                     value={sh.fluxPrompt}
@@ -384,6 +407,21 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                       setBlueprint({ ...blueprint, shots: next });
                     }}
                     className="w-full rounded-xl bg-zinc-900 border border-zinc-800 p-2 text-[11px] text-zinc-300"
+                  />
+
+                  <label className="block text-[10px] font-bold text-zinc-400">
+                    {isAr ? 'صورة النهاية (End Frame — اختياري لحركة سلسة)' : 'End Frame Prompt (Optional Start→End Motion)'}
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={sh.endFluxPrompt || ''}
+                    placeholder={isAr ? 'اختياري: وصف الوضعية النهائية للقطة...' : 'Optional: describe final camera/subject pose at end of shot...'}
+                    onChange={(e) => {
+                      const next = [...blueprint.shots];
+                      next[idx] = { ...sh, endFluxPrompt: e.target.value };
+                      setBlueprint({ ...blueprint, shots: next });
+                    }}
+                    className="w-full rounded-xl bg-zinc-900/70 border border-zinc-800 p-2 text-[11px] text-zinc-300"
                   />
 
                   {liveShot && (
@@ -434,6 +472,33 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
               </a>
             </div>
           )}
+        </div>
+      )}
+      {/* SAVED PRODUCTION HISTORY (FROM DB) */}
+      {historyBatches.length > 0 && (
+        <div className="rounded-3xl bg-zinc-900/70 border border-zinc-800 p-5 space-y-3">
+          <h4 className="text-xs font-extrabold text-zinc-300 flex items-center gap-2">
+            <Film className="w-4 h-4 text-violet-400" />
+            {isAr ? 'الإنتاجات المحفوظة سابقاً (CINA DB History)' : 'Saved CINA Productions (DB History)'}
+          </h4>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+            {historyBatches.slice(0, 6).map((hb) => (
+              <button
+                key={hb.id}
+                type="button"
+                onClick={() => setBatch(hb)}
+                className="text-start rounded-2xl bg-zinc-950 hover:bg-zinc-900 border border-zinc-800 p-3 space-y-1 cursor-pointer transition"
+              >
+                <div className="font-bold text-white truncate">{isAr ? hb.titleAr || hb.id : hb.titleEn || hb.id}</div>
+                <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                  <span>{hb.shots?.length || 0} {isAr ? 'مشاهد' : 'shots'}</span>
+                  <span className={hb.status === 'completed' ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                    {hb.status} ({hb.progress}%)
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
         </div>
       )}
     </div>

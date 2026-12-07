@@ -8,12 +8,12 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { fileURLToPath } from 'url';
 import { v4 as uuidv4 } from 'uuid';
-import { db, mapArtistRow, mapTrackRow } from './db.js';
+import { db, rawDb, mapArtistRow, mapTrackRow } from './db.js';
 import { generateHlsAbrPackage } from './hls.js';
 import { signJwt, verifyJwt } from './jwt.js';
 import { aiModerateSubmission, aiTriageTakedown, computeFileSha256 } from './aiAutomation.js';
 import { createSignedUploadUrl, getStorageStatus } from './storage.js';
-import { bootstrapPostgresSchema, getPostgresStatus } from './postgres.js';
+import { bootstrapPostgresSchema, flushPostgresWrites, getPostgresStatus } from './postgres.js';
 import { decideAdForListener } from './adEngine.js';
 import { compileDomTakPrompts, dispatchToModalEngine, getMediaEngineStatus } from './mediaEngine.js';
 import {
@@ -3381,7 +3381,19 @@ if (fs.existsSync(CLIENT_DIST)) {
   });
 }
 
-app.listen(PORT, () => {
-  console.log(`🚀 DomTak.ai Streaming Platform API running on http://localhost:${PORT}`);
-  bootstrapPostgresSchema();
-});
+async function startServer() {
+  await bootstrapPostgresSchema(rawDb);
+  const server = app.listen(PORT, () => {
+    console.log(`🚀 DomTak.ai Streaming Platform API running on http://localhost:${PORT}`);
+  });
+
+  const gracefulShutdown = async () => {
+    console.log('⏳ Flushing pending PostgreSQL writes before shutdown...');
+    await flushPostgresWrites();
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGTERM', gracefulShutdown);
+  process.on('SIGINT', gracefulShutdown);
+}
+
+startServer();

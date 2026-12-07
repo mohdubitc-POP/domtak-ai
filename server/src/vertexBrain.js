@@ -481,7 +481,8 @@ export async function planAutoDirectorBatchWithGemini({
   promptsText = '',
   format = 'music_video',
   aspectRatio = '16:9',
-  assets = []
+  assets = [],
+  customRulesText = ''
 }) {
   const parts = [];
   // Attach up to 6 reference images so Gemini 4 Neon Vision actually sees every character/location!
@@ -508,30 +509,36 @@ Creator Brief:
 ${brief || 'Create a cinematic multi-shot visual production pairing each shot to the best reference asset.'}`
   });
 
+  const extraRulesBlock = customRulesText
+    ? `\n\nADDITIONAL PROJECT-SPECIFIC RULES (MUST ALSO BE OBEYED):\n${customRulesText}`
+    : '';
+
   return callVertexGemini({
     model: GEMINI_PRO_MODEL,
-    systemInstruction: `You are DomTak Auto-Director (مخرج دومتاك الأوتوماتيكي), an elite autonomous multi-reference batch director.
-You MUST obey ALL 17 rules below strictly:
-${DIRECTOR_BRAIN_RULES}
+    systemInstruction: `You are CINA Director (سينا دايركتور — المخرج سينا), an elite autonomous multi-reference batch director for AI Music Videos, Series, Films, and Commercials.
+You MUST obey ALL 17 universal rules below strictly:
+${DIRECTOR_BRAIN_RULES}${extraRulesBlock}
 
 Return STRICT JSON:
 {
   "projectTitleAr": "عنوان العمل بالعربي",
   "projectTitleEn": "Project Title in English",
-  "directorSummaryAr": "ملخص إخراجي سريع بالعربي يشرح كيف ربطت المراجع باللقطات",
+  "directorSummaryAr": "ملخص إخراجي سريع بالعربي يشرح كيف ربطت المراجع باللقطات وتزامن الصوت",
   "shots": [
     {
       "shotNumber": 1,
       "refTag": "@ref_1",
       "cameraLabelAr": "لقطة قريبة سينمائية...",
+      "audioStartSec": 0,
       "durationSec": 8,
       "dialogueOrLyrics": "",
-      "fluxPrompt": "Positive-only FLUX.1-Kontext prompt (85-105 words, zero negative words, zero crowd triggers on front shots, explicit single-hand prop geometry)",
-      "ltxPrompt": "Unbroken 8s LTX 2.5 cinematic motion prompt matching the keyframe"
+      "fluxPrompt": "Positive-only FLUX.1-Kontext START keyframe prompt (85-105 words, zero negative words, zero crowd triggers on front shots, explicit single-hand prop geometry)",
+      "endFluxPrompt": "Optional positive-only FLUX.1-Kontext END keyframe prompt describing the final pose/camera framing at the end of this shot so LTX 2.5 interpolates smoothly from start to end (same character identity, same lighting)",
+      "ltxPrompt": "Unbroken 8s LTX 2.5 cinematic motion prompt bridging start keyframe to end keyframe"
     }
   ]
 }
-Generate 4 to 8 cohesive shots (or match the exact number of lines in prompts.txt if provided, max 12 shots). Pair each shot's refTag to one of the available @ref_X tags.`,
+Generate 4 to 8 cohesive shots (or match the exact number of lines in prompts.txt if provided, max 12 shots). Set cumulative audioStartSec (0, 8, 16, 24...) matching each shot's durationSec. Pair each shot's refTag to one of the available @ref_X tags.`,
     parts,
     responseMimeType: 'application/json',
     temperature: 0.65

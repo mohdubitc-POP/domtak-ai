@@ -3,6 +3,7 @@ import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { v4 as uuidv4 } from 'uuid';
+import { db } from './db.js';
 import { planAutoDirectorBatchWithGemini } from './vertexBrain.js';
 import { MODAL_ENGINE_URL, getRenderJob, startSceneRenderJob } from './modalBridge.js';
 
@@ -15,6 +16,14 @@ const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a']);
 const TEXT_EXTS = new Set(['.txt', '.md', '.csv', '.json']);
 
+function safeJsonParse(raw, fallback) {
+  try {
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 function walkFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (entry.name.startsWith('.') || entry.name === '__MACOSX') continue;
@@ -25,10 +34,84 @@ function walkFiles(dir, out = []) {
   return out;
 }
 
+function persistPack(pack) {
+  try {
+    db.prepare(
+      `INSERT OR REPLACE INTO cina_packs (id, user_id, pack_dir, assets_json, audio_asset_json, prompts_text, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      pack.packId,
+      pack.userId || 'demo-creator',
+      pack.packDir,
+      JSON.stringify(pack.assets || []),
+      pack.audioAsset ? JSON.stringify(pack.audioAsset) : null,
+      pack.promptsText || '',
+      pack.createdAt
+    );
+  } catch (err) {
+    console.warn('[CINA] Failed to persist pack to DB:', err?.message);
+  }
+}
+
+function persistBatch(batch) {
+  try {
+    db.prepare(
+      `INSERT OR REPLACE INTO cina_batches (
+        id, pack_id, user_id, title_ar, title_en, format, aspect_ratio,
+        status, stage, stage_label_ar, progress, shots_json,
+        master_video_url, error, started_at, finished_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      batch.id,
+      batch.packId || null,
+      batch.userId || 'demo-creator',
+      batch.titleAr || '',
+      batch.titleEn || '',
+      batch.format || 'music_video',
+      batch.aspectRatio || '16:9',
+      batch.status || 'running',
+      batch.stage || 'rendering_shots',
+      batch.stageLabelAr || '',
+      Number(batch.progress || 0),
+      JSON.stringify(batch.shots || []),
+      batch.masterVideoUrl || null,
+      batch.error || null,
+      Number(batch.startedAt || Date.now()),
+      batch.finishedAt ? Number(batch.finishedAt) : null,
+      new Date().toISOString()
+    );
+  } catch (err) {
+    console.warn('[CINA] Failed to persist batch to DB:', err?.message);
+  }
+}
+
 /**
- * Unpacks a creator's .zip pack OR multi-file upload into a structured Reference Asset Dock (@ref_1, @ref_2...).
+ * Slices an exact per-shot audio window (startSec -> startSec + durationSec)
+ * and normalizes MP3 / M4A / WAV into clean 48kHz PCM WAV for frame-accurate LTX 2.5 lip-sync & beat-lock.
  */
-export async function ingestAutoDirectorPack({ files = [], uploadsDir }) {
+export async function sliceAudioForShot({ audioPath, startSec = 0, durationSec = 8, outPath }) {
+  if (!audioPath || !fs.existsSync(audioPath)) return null;
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  const safeStart = Math.max(0, Number(startSec) || 0);
+  const safeDur = Math.max(2, Math.min(12, Number(durationSec) || 8));
+  await execFileAsync('ffmpeg', [
+    '-y',
+    '-ss', String(safeStart),
+    '-t', String(safeDur),
+    '-i', audioPath,
+    '-vn',
+    '-acodec', 'pcm_s16le',
+    '-ar', '48000',
+    '-ac', '2',
+    outPath
+  ]);
+  return fs.existsSync(outPath) ? outPath : null;
+}
+
+/**
+ * Unpacks a creator's .zip pack OR multi-file upload into a persistent Reference Asset Dock (@ref_1, @ref_2...).
+ */
+export async function ingestAutoDirectorPack({ files = [], uploadsDir, userId = 'demo-creator' }) {
   const packId = `adp-${uuidv4().slice(0, 8)}`;
   const packDir = path.join(uploadsDir, 'autodirector', packId);
   fs.mkdirSync(packDir, { recursive: true });
@@ -84,6 +167,7 @@ export async function ingestAutoDirectorPack({ files = [], uploadsDir }) {
 
   const pack = {
     packId,
+    userId,
     packDir,
     assets,
     audioAsset,
@@ -91,6 +175,7 @@ export async function ingestAutoDirectorPack({ files = [], uploadsDir }) {
     createdAt: new Date().toISOString()
   };
   autoPacks.set(packId, pack);
+  persistPack(pack);
 
   return {
     packId,
@@ -101,32 +186,117 @@ export async function ingestAutoDirectorPack({ files = [], uploadsDir }) {
 }
 
 export function getAutoDirectorPack(packId) {
-  return autoPacks.get(packId) || null;
+  if (!packId) return null;
+  if (autoPacks.has(packId)) return autoPacks.get(packId);
+  try {
+    const row = db.prepare('SELECT * FROM cina_packs WHERE id = ?').get(packId);
+    if (!row) return null;
+    const hydrated = {
+      packId: row.id,
+      userId: row.user_id,
+      packDir: row.pack_dir,
+      assets: safeJsonParse(row.assets_json, []),
+      audioAsset: safeJsonParse(row.audio_asset_json, null),
+      promptsText: row.prompts_text || '',
+      createdAt: row.created_at
+    };
+    autoPacks.set(packId, hydrated);
+    return hydrated;
+  } catch {
+    return null;
+  }
+}
+
+export function listAutoDirectorHistory(userId = null, limit = 12) {
+  try {
+    const packsRows = userId
+      ? db.prepare('SELECT * FROM cina_packs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?').all(userId, limit)
+      : db.prepare('SELECT * FROM cina_packs ORDER BY created_at DESC LIMIT ?').all(limit);
+    const batchesRows = userId
+      ? db.prepare('SELECT * FROM cina_batches WHERE user_id = ? ORDER BY started_at DESC LIMIT ?').all(userId, limit)
+      : db.prepare('SELECT * FROM cina_batches ORDER BY started_at DESC LIMIT ?').all(limit);
+
+    return {
+      packs: packsRows.map((r) => ({
+        packId: r.id,
+        assets: safeJsonParse(r.assets_json, []).map(({ tag, filename, publicUrl }) => ({ tag, filename, publicUrl })),
+        audioAsset: safeJsonParse(r.audio_asset_json, null),
+        promptsText: r.prompts_text || '',
+        createdAt: r.created_at
+      })),
+      batches: batchesRows.map((r) => ({
+        id: r.id,
+        packId: r.pack_id,
+        titleAr: r.title_ar,
+        titleEn: r.title_en,
+        format: r.format,
+        aspectRatio: r.aspect_ratio,
+        status: r.status,
+        stage: r.stage,
+        stageLabelAr: r.stage_label_ar,
+        progress: r.progress,
+        shots: safeJsonParse(r.shots_json, []),
+        masterVideoUrl: r.master_video_url,
+        error: r.error,
+        startedAt: r.started_at,
+        finishedAt: r.finished_at
+      }))
+    };
+  } catch {
+    return { packs: [], batches: [] };
+  }
 }
 
 /**
  * Generates Page-1 Multi-Reference Visual Blueprint via Gemini 4 Neon Vision.
+ * Supports optional custom domain rules (customRulesPath / customRulesText) + cumulative audio timeline + optional End Frame.
  */
-export async function generateAutoDirectorBlueprint({ packId, brief = '', format = 'music_video', aspectRatio = '16:9', promptsText = '' }) {
-  const pack = packId ? autoPacks.get(packId) : null;
+export async function generateAutoDirectorBlueprint({
+  packId,
+  brief = '',
+  format = 'music_video',
+  aspectRatio = '16:9',
+  promptsText = '',
+  customRulesPath = '',
+  customRulesText = ''
+}) {
+  const pack = packId ? getAutoDirectorPack(packId) : null;
   const assets = pack?.assets || [];
   const combinedPrompts = promptsText || pack?.promptsText || '';
+
+  let mergedCustomRules = String(customRulesText || '').trim();
+  if (customRulesPath && fs.existsSync(customRulesPath)) {
+    try {
+      const fromFile = fs.readFileSync(customRulesPath, 'utf-8').trim();
+      mergedCustomRules = mergedCustomRules ? `${fromFile}\n\n${mergedCustomRules}` : fromFile;
+    } catch {
+      // ignore unreadable custom rules file
+    }
+  }
 
   const plan = await planAutoDirectorBatchWithGemini({
     brief,
     promptsText: combinedPrompts,
     format,
     aspectRatio,
-    assets
+    assets,
+    customRulesText: mergedCustomRules
   });
 
-  // Attach public ref preview URL to each shot
+  // Attach public ref preview URL + exact cumulative audio timeline to each shot
   const assetByTag = new Map(assets.map((a) => [a.tag, a]));
+  let cursorSec = 0;
   const shots = (plan?.shots || []).map((s, idx) => {
     const matched = assetByTag.get(s.refTag) || assets[idx % Math.max(1, assets.length)] || null;
+    const durationSec = Math.max(4, Math.min(10, Number(s.durationSec || 8)));
+    const audioStartSec = Number.isFinite(Number(s.audioStartSec)) ? Math.max(0, Number(s.audioStartSec)) : cursorSec;
+    cursorSec = audioStartSec + durationSec;
     return {
       ...s,
       shotNumber: Number(s.shotNumber || idx + 1),
+      durationSec,
+      audioStartSec,
+      endFluxPrompt: s.endFluxPrompt || '',
       refTag: matched?.tag || '',
       refPreviewUrl: matched?.publicUrl || ''
     };
@@ -134,37 +304,70 @@ export async function generateAutoDirectorBlueprint({ packId, brief = '', format
 
   return {
     packId: pack?.packId || null,
-    projectTitleAr: plan?.projectTitleAr || 'مشروع مخرج دومتاك الأوتوماتيكي',
-    projectTitleEn: plan?.projectTitleEn || 'DomTak Auto-Director Production',
+    projectTitleAr: plan?.projectTitleAr || 'مشروع سينا دايركتور — المخرج سينا',
+    projectTitleEn: plan?.projectTitleEn || 'CINA Director Production',
     directorSummaryAr: plan?.directorSummaryAr || '',
     shots
   };
 }
 
 /**
- * Dispatches ALL shots in parallel on Modal GPU (FLUX.1-Kontext + Gemini Auto-QC + LTX 2.5 H100),
- * then automatically stitches them with FFmpeg into a single Master HD MP4!
+ * Dispatches ALL shots in parallel on Modal GPU (FLUX.1-Kontext Start+Optional End Frame + Gemini Auto-QC
+ * + Per-Shot FFmpeg Audio-Sliced LTX 2.5 H100), then stitches them with FFmpeg into a single Master HD MP4!
  */
-export function startAutoDirectorBatch({ packId, shots = [], aspectRatio = '16:9', uploadsDir, onBatchFailed }) {
-  const pack = packId ? autoPacks.get(packId) : null;
+export function startAutoDirectorBatch({
+  packId,
+  userId = 'demo-creator',
+  titleAr = '',
+  titleEn = '',
+  format = 'music_video',
+  shots = [],
+  aspectRatio = '16:9',
+  uploadsDir,
+  onBatchFailed
+}) {
+  const pack = packId ? getAutoDirectorPack(packId) : null;
   const batchId = `adb-${uuidv4().slice(0, 8)}`;
   const assetByTag = new Map((pack?.assets || []).map((a) => [a.tag, a]));
+
+  let cursorSec = 0;
+  const normalizedShots = shots.map((s, idx) => {
+    const durationSec = Math.max(4, Math.min(10, Number(s.durationSec || 8)));
+    const audioStartSec = Number.isFinite(Number(s.audioStartSec)) ? Math.max(0, Number(s.audioStartSec)) : cursorSec;
+    cursorSec = audioStartSec + durationSec;
+    return {
+      ...s,
+      shotNumber: Number(s.shotNumber || idx + 1),
+      durationSec,
+      audioStartSec,
+      endFluxPrompt: String(s.endFluxPrompt || '').trim()
+    };
+  });
 
   const batch = {
     id: batchId,
     packId: packId || null,
+    userId,
+    titleAr: titleAr || 'إنتاج سينا دايركتور',
+    titleEn: titleEn || 'CINA Director Production',
+    format,
+    aspectRatio,
     status: 'running',
-    stage: 'rendering_shots',
-    stageLabelAr: `جاري توليد ${shots.length} مشاهد بالتوازي على Modal GPU...`,
-    progress: 10,
-    shots: shots.map((s) => ({
-      shotNumber: Number(s.shotNumber),
+    stage: 'slicing_audio',
+    stageLabelAr: `جاري تجهيز وتقطيع الصوت لكل لقطة (${normalizedShots.length} مشاهد)...`,
+    progress: 8,
+    shots: normalizedShots.map((s) => ({
+      shotNumber: s.shotNumber,
       cameraLabelAr: s.cameraLabelAr || `Shot #${s.shotNumber}`,
       refTag: s.refTag || '',
+      audioStartSec: s.audioStartSec,
+      durationSec: s.durationSec,
+      hasEndFrame: Boolean(s.endFluxPrompt),
       jobId: null,
       status: 'queued',
       progress: 0,
       imageUrl: null,
+      endImageUrl: null,
       videoUrl: null,
       error: null
     })),
@@ -174,28 +377,63 @@ export function startAutoDirectorBatch({ packId, shots = [], aspectRatio = '16:9
     finishedAt: null
   };
   autoBatches.set(batchId, batch);
+  persistBatch(batch);
 
-  // Launch all shot jobs in parallel
-  shots.forEach((s, idx) => {
-    const refAsset = assetByTag.get(s.refTag) || null;
-    const job = startSceneRenderJob({
-      projectId: batchId,
-      sceneNum: Number(s.shotNumber || idx + 1),
-      mode: 'video',
-      fluxPrompt: s.fluxPrompt || s.ltxPrompt,
-      ltxPrompt: s.ltxPrompt || s.fluxPrompt,
-      aspectRatio,
-      durationSeconds: Number(s.durationSec || 8),
-      refImageLocalPath: refAsset?.localPath || null,
-      audioLocalPath: pack?.audioAsset?.localPath || null
-    });
-    batch.shots[idx].jobId = job.id;
-    batch.shots[idx].status = 'running';
-  });
-
-  // Monitor parallel completion & stitch Master MP4 via FFmpeg
+  // Async pipeline: 1) Slice exact WAV audio per shot -> 2) Parallel Modal GPU jobs -> 3) FFmpeg Master Stitch
   (async () => {
     try {
+      const outDir = path.join(uploadsDir, 'autodirector', batchId);
+      fs.mkdirSync(outDir, { recursive: true });
+
+      const hasAudio = Boolean(pack?.audioAsset?.localPath && fs.existsSync(pack.audioAsset.localPath));
+
+      // 1) Prepare exact per-shot WAV slices (works for MP3, M4A, WAV — zero lip-sync drift!)
+      const slicedAudioPaths = [];
+      for (let idx = 0; idx < normalizedShots.length; idx += 1) {
+        const s = normalizedShots[idx];
+        let shotWavPath = null;
+        if (hasAudio) {
+          const outWav = path.join(outDir, `shot_${s.shotNumber}_audio.wav`);
+          try {
+            shotWavPath = await sliceAudioForShot({
+              audioPath: pack.audioAsset.localPath,
+              startSec: s.audioStartSec,
+              durationSec: s.durationSec,
+              outPath: outWav
+            });
+          } catch (sliceErr) {
+            console.warn(`[CINA] Audio slice failed for shot #${s.shotNumber}:`, sliceErr?.message);
+          }
+        }
+        slicedAudioPaths.push(shotWavPath);
+      }
+
+      // 2) Launch ALL shot jobs in parallel on Modal GPU
+      batch.stage = 'rendering_shots';
+      batch.stageLabelAr = `جاري توليد ${normalizedShots.length} مشاهد بالتوازي على Modal H100 (مع قفل الصوت والشخصية)...`;
+      batch.progress = 14;
+      persistBatch(batch);
+
+      normalizedShots.forEach((s, idx) => {
+        const refAsset = assetByTag.get(s.refTag) || null;
+        const job = startSceneRenderJob({
+          projectId: batchId,
+          sceneNum: s.shotNumber,
+          mode: 'video',
+          fluxPrompt: s.fluxPrompt || s.ltxPrompt,
+          endFluxPrompt: s.endFluxPrompt || '',
+          ltxPrompt: s.ltxPrompt || s.fluxPrompt,
+          aspectRatio,
+          durationSeconds: s.durationSec,
+          refImageLocalPath: refAsset?.localPath || null,
+          audioLocalPath: slicedAudioPaths[idx] || null
+        });
+        batch.shots[idx].jobId = job.id;
+        batch.shots[idx].status = 'running';
+      });
+      persistBatch(batch);
+
+      // 3) Monitor parallel completion
       while (true) {
         await new Promise((r) => setTimeout(r, 4000));
         let doneCount = 0;
@@ -208,6 +446,7 @@ export function startAutoDirectorBatch({ packId, shots = [], aspectRatio = '16:9
           sh.status = j.status;
           sh.progress = j.progress || 0;
           sh.imageUrl = j.imageUrl || sh.imageUrl;
+          sh.endImageUrl = j.endImageUrl || sh.endImageUrl;
           sh.videoUrl = j.videoUrl || sh.videoUrl;
           sh.error = j.error || null;
           totalPct += sh.progress;
@@ -217,6 +456,7 @@ export function startAutoDirectorBatch({ packId, shots = [], aspectRatio = '16:9
 
         batch.progress = Math.min(88, Math.round(totalPct / Math.max(1, batch.shots.length)));
         batch.stageLabelAr = `تم إنجاز ${doneCount} / ${batch.shots.length} مشاهد على Modal H100...`;
+        persistBatch(batch);
 
         if (doneCount + failedCount >= batch.shots.length) break;
       }
@@ -226,15 +466,13 @@ export function startAutoDirectorBatch({ packId, shots = [], aspectRatio = '16:9
         throw new Error('All parallel GPU shots failed to render.');
       }
 
-      // Stitch completed shots into a single Master HD MP4 using FFmpeg
+      // 4) Stitch completed shots into a single Master HD MP4 using FFmpeg
       batch.stage = 'stitching_master';
       batch.stageLabelAr = 'جاري تجميع كل المشاهد بملف Master HD MP4 نهائي عبر FFmpeg...';
       batch.progress = 92;
+      persistBatch(batch);
 
-      const outDir = path.join(uploadsDir, 'autodirector', batchId);
-      fs.mkdirSync(outDir, { recursive: true });
       const listLines = [];
-
       for (const sh of completedShots) {
         const rel = sh.videoUrl.replace(/^\/api\/modal\/files\//, '');
         const resp = await fetch(`${MODAL_ENGINE_URL}/files/${rel}`);
@@ -247,7 +485,7 @@ export function startAutoDirectorBatch({ packId, shots = [], aspectRatio = '16:9
       const concatTxt = path.join(outDir, 'concat.txt');
       fs.writeFileSync(concatTxt, listLines.join('\n'));
       const rawMaster = path.join(outDir, 'master_raw.mp4');
-      const finalMaster = path.join(outDir, `DOMTAK_AUTO_DIRECTOR_${batchId}.mp4`);
+      const finalMaster = path.join(outDir, `CINA_DIRECTOR_${batchId}.mp4`);
 
       await execFileAsync('ffmpeg', [
         '-y',
@@ -259,7 +497,7 @@ export function startAutoDirectorBatch({ packId, shots = [], aspectRatio = '16:9
         rawMaster
       ]);
 
-      if (pack?.audioAsset?.localPath && fs.existsSync(pack.audioAsset.localPath)) {
+      if (hasAudio) {
         await execFileAsync('ffmpeg', [
           '-y',
           '-i', rawMaster,
@@ -276,15 +514,17 @@ export function startAutoDirectorBatch({ packId, shots = [], aspectRatio = '16:9
       batch.masterVideoUrl = `/uploads/autodirector/${batchId}/${path.basename(finalMaster)}`;
       batch.status = 'completed';
       batch.stage = 'completed';
-      batch.stageLabelAr = 'تم إنتاج وتجميع الفيديو النهائي (Master HD MP4) بنجاح! 🎬';
+      batch.stageLabelAr = 'تم إنتاج وتجميع الفيديو النهائي (Master HD MP4) بتزامن 100% بنجاح! 🎬';
       batch.progress = 100;
       batch.finishedAt = Date.now();
+      persistBatch(batch);
     } catch (err) {
       batch.status = 'failed';
       batch.stage = 'failed';
       batch.stageLabelAr = `تعذّر تجميع الباتش: ${err.message}`;
       batch.error = err.message;
       batch.finishedAt = Date.now();
+      persistBatch(batch);
       if (onBatchFailed) onBatchFailed(err);
     }
   })();
@@ -293,5 +533,32 @@ export function startAutoDirectorBatch({ packId, shots = [], aspectRatio = '16:9
 }
 
 export function getAutoDirectorBatch(batchId) {
-  return autoBatches.get(batchId) || null;
+  if (!batchId) return null;
+  if (autoBatches.has(batchId)) return autoBatches.get(batchId);
+  try {
+    const row = db.prepare('SELECT * FROM cina_batches WHERE id = ?').get(batchId);
+    if (!row) return null;
+    const hydrated = {
+      id: row.id,
+      packId: row.pack_id,
+      userId: row.user_id,
+      titleAr: row.title_ar,
+      titleEn: row.title_en,
+      format: row.format,
+      aspectRatio: row.aspect_ratio,
+      status: row.status,
+      stage: row.stage,
+      stageLabelAr: row.stage_label_ar,
+      progress: row.progress,
+      shots: safeJsonParse(row.shots_json, []),
+      masterVideoUrl: row.master_video_url,
+      error: row.error,
+      startedAt: row.started_at,
+      finishedAt: row.finished_at
+    };
+    autoBatches.set(batchId, hydrated);
+    return hydrated;
+  } catch {
+    return null;
+  }
 }

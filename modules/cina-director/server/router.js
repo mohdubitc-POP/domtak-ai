@@ -2,18 +2,20 @@ import {
   generateAutoDirectorBlueprint,
   getAutoDirectorBatch,
   ingestAutoDirectorPack,
+  listAutoDirectorHistory,
   startAutoDirectorBatch
 } from '../../../server/src/autoDirectorBatch.js';
 
 /**
- * Portable Express Router Factory for "CINA Director" (سينا دايركتور — المخرج سينا).
+ * Portable Express Router Factory for "CINA Director v2" (سينا دايركتور — المخرج سينا).
  * Drop this module into ANY Express app with:
- *   app.use('/api/cina-director', createCinaDirectorRouter({ express, multer, uploadsDir, ... }));
+ *   app.use('/api/cina-director', createCinaDirectorRouter({ express, multer, uploadsDir, customRulesPath, ... }));
  */
 export function createCinaDirectorRouter({
   express,
   multer,
   uploadsDir,
+  customRulesPath = '',
   getAuthUser = () => null,
   getWalletSummary = null,
   getSettingsMap = () => ({}),
@@ -39,8 +41,16 @@ export function createCinaDirectorRouter({
     const batchCostCredits = wallet?.pricing?.auto_director_batch?.credits ?? 150;
     res.json({
       ok: true,
+      version: '2.0',
       moduleName: 'CINA Director',
       moduleNameAr: 'سينا دايركتور — المخرج سينا',
+      features: {
+        identityLockKontext: true,
+        perShotAudioSyncWav: true,
+        firstAndLastFrame: true,
+        persistentDbHistory: true,
+        customDomainRules: Boolean(customRulesPath)
+      },
       allowed,
       requirePro,
       currentTier: tier,
@@ -49,13 +59,20 @@ export function createCinaDirectorRouter({
     });
   });
 
+  router.get('/history', (req, res) => {
+    const uid = getAuthUser(req)?.id || null;
+    const history = listAutoDirectorHistory(uid, 12);
+    res.json({ ok: true, ...history });
+  });
+
   router.post('/ingest', upload.array('files', 30), async (req, res) => {
     try {
       const files = req.files || [];
       if (!files.length) {
         return res.status(400).json({ error: 'Upload a .zip pack or one or more reference images.' });
       }
-      const pack = await ingestAutoDirectorPack({ files, uploadsDir });
+      const uid = getAuthUser(req)?.id || 'demo-creator';
+      const pack = await ingestAutoDirectorPack({ files, uploadsDir, userId: uid });
       res.status(201).json({ ok: true, ...pack });
     } catch (err) {
       res.status(500).json({ error: err?.message || 'Failed to ingest CINA Director pack' });
@@ -64,8 +81,23 @@ export function createCinaDirectorRouter({
 
   router.post('/blueprint', async (req, res) => {
     try {
-      const { packId, brief = '', format = 'music_video', aspectRatio = '16:9', promptsText = '' } = req.body || {};
-      const blueprint = await generateAutoDirectorBlueprint({ packId, brief, format, aspectRatio, promptsText });
+      const {
+        packId,
+        brief = '',
+        format = 'music_video',
+        aspectRatio = '16:9',
+        promptsText = '',
+        customRulesText = ''
+      } = req.body || {};
+      const blueprint = await generateAutoDirectorBlueprint({
+        packId,
+        brief,
+        format,
+        aspectRatio,
+        promptsText,
+        customRulesPath,
+        customRulesText
+      });
       res.json({ ok: true, blueprint });
     } catch (err) {
       res.status(500).json({ error: err?.message || 'CINA Director blueprint planning failed' });
@@ -74,7 +106,14 @@ export function createCinaDirectorRouter({
 
   router.post('/render-batch', (req, res) => {
     const uid = getAuthUser(req)?.id || 'demo-creator';
-    const { packId, shots = [], aspectRatio = '16:9' } = req.body || {};
+    const {
+      packId,
+      titleAr = '',
+      titleEn = '',
+      format = 'music_video',
+      shots = [],
+      aspectRatio = '16:9'
+    } = req.body || {};
     if (!Array.isArray(shots) || shots.length === 0) {
       return res.status(400).json({ error: 'At least one shot is required to start CINA batch rendering.' });
     }
@@ -110,6 +149,10 @@ export function createCinaDirectorRouter({
 
     const batch = startAutoDirectorBatch({
       packId,
+      userId: uid,
+      titleAr,
+      titleEn,
+      format,
       shots,
       aspectRatio,
       uploadsDir,
@@ -123,11 +166,13 @@ export function createCinaDirectorRouter({
     res.status(201).json({ ok: true, batch, billing });
   });
 
-  router.get('/batch/:batchId', (req, res) => {
+  const handleGetBatch = (req, res) => {
     const batch = getAutoDirectorBatch(req.params.batchId);
     if (!batch) return res.status(404).json({ error: 'CINA Director batch not found' });
     res.json({ ok: true, batch });
-  });
+  };
+  router.get('/batches/:batchId', handleGetBatch);
+  router.get('/batch/:batchId', handleGetBatch);
 
   return router;
 }

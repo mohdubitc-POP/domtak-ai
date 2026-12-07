@@ -581,3 +581,35 @@ CREATE TABLE IF NOT EXISTS ad_impression_log (
   relevance_score REAL NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
+
+-- 40. CINA Director Reference Asset Packs (Persistent ZIP / @ref Assets + Audio)
+CREATE TABLE IF NOT EXISTS cina_packs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL DEFAULT 'demo-creator',
+  pack_dir TEXT NOT NULL,
+  assets_json TEXT NOT NULL DEFAULT '[]',
+  audio_asset_json TEXT,
+  prompts_text TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+-- 41. CINA Director Production Batches (Persistent Storyboard, Shots, Sync & Master MP4)
+CREATE TABLE IF NOT EXISTS cina_batches (
+  id TEXT PRIMARY KEY,
+  pack_id TEXT,
+  user_id TEXT NOT NULL DEFAULT 'demo-creator',
+  title_ar TEXT NOT NULL DEFAULT '',
+  title_en TEXT NOT NULL DEFAULT '',
+  format TEXT NOT NULL DEFAULT 'music_video',
+  aspect_ratio TEXT NOT NULL DEFAULT '16:9',
+  status TEXT NOT NULL DEFAULT 'running',
+  stage TEXT NOT NULL DEFAULT 'rendering_shots',
+  stage_label_ar TEXT NOT NULL DEFAULT '',
+  progress INTEGER NOT NULL DEFAULT 0,
+  shots_json TEXT NOT NULL DEFAULT '[]',
+  master_video_url TEXT,
+  error TEXT,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  updated_at TEXT NOT NULL
+);

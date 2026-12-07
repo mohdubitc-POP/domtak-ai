@@ -105,12 +105,14 @@ export function startSceneRenderJob({
   sceneNum,
   mode = 'video',
   fluxPrompt,
+  endFluxPrompt = '',
   ltxPrompt,
   aspectRatio = '16:9',
   durationSeconds = 8,
   refImageLocalPath = null,
   refImageBase64 = null,
   existingModalImagePath = null,
+  existingModalLastImagePath = null,
   audioLocalPath = null,
   onComplete
 }) {
@@ -132,8 +134,10 @@ export function startSceneRenderJob({
     progress: 10,
     elapsedSeconds: 0,
     imageUrl: null,
+    endImageUrl: null,
     videoUrl: null,
     modalImagePath: existingModalImagePath || null,
+    modalLastImagePath: existingModalLastImagePath || null,
     modalVideoPath: null,
     qc: null,
     error: null,
@@ -234,6 +238,48 @@ export function startSceneRenderJob({
         if (!finalImgRes) throw new Error('FLUX keyframe generation failed');
       }
 
+      // 2b) Optional End Frame (Last Keyframe) for smooth Start->End motion on LTX 2.5
+      if (mode === 'video' && !job.modalLastImagePath && String(endFluxPrompt || '').trim()) {
+        try {
+          job.stage = 'generating_end_keyframe';
+          job.stageLabelAr = 'جاري توليد صورة النهاية (End Frame) على FLUX.1-Kontext...';
+          job.progress = 54;
+          const endRefPath = refModalPath || job.modalImagePath;
+          const endSeed = Math.floor(1000 + Math.random() * 89999);
+          const endSubmit = endRefPath
+            ? await modalFetchJson('/image/kontext', 'POST', {
+                prompt: String(endFluxPrompt).trim(),
+                imagePath: endRefPath,
+                width: imgW,
+                height: imgH,
+                steps: 22,
+                guidance: 2.5,
+                seed: endSeed,
+                jobId: `${jobId}-end`
+              })
+            : await modalFetchJson('/image', 'POST', {
+                prompt: String(endFluxPrompt).trim(),
+                width: imgW,
+                height: imgH,
+                steps: 20,
+                modelVariant: 'dev',
+                seed: endSeed,
+                jobId: `${jobId}-end`
+              });
+          const { result: endRes } = await pollModalCall(endSubmit.modalCallId, (sec) => {
+            job.elapsedSeconds = sec;
+          });
+          if (endRes?.outputPath) {
+            const endRel = String(endRes.outputPath).replace(/^\/domtak_out\//, '');
+            job.modalLastImagePath = endRes.outputPath;
+            job.endImageUrl = `/api/modal/files/${endRel}`;
+          }
+        } catch (endErr) {
+          // Non-fatal: fall back cleanly to first-frame-only video
+          console.warn(`[ModalBridge] End frame skipped for ${jobId}:`, endErr?.message);
+        }
+      }
+
       // 3) Render LTX 2.5 H100 HD Video (if mode === 'video')
       if (mode === 'video') {
         let audioModalPath = null;
@@ -252,6 +298,7 @@ export function startSceneRenderJob({
         const vidSubmit = await modalFetchJson('/video', 'POST', {
           prompt: ltxPrompt || fluxPrompt,
           firstFramePath: job.modalImagePath,
+          lastFramePath: job.modalLastImagePath || undefined,
           vocalStemPath: audioModalPath,
           mixAudioPath: audioModalPath,
           width: vidW,

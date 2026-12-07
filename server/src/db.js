@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { DatabaseSync } from 'node:sqlite';
+import { enqueuePostgresWrite } from './postgres.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,7 +11,32 @@ const SCHEMA_FILE = path.join(__dirname, 'schema.sql');
 
 fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
 
-export const db = new DatabaseSync(DB_FILE);
+export const rawDb = new DatabaseSync(DB_FILE);
+
+/**
+ * Transparent Write-Through Proxy:
+ * - Reads (`get`, `all`) execute synchronously on local SQLite (0ms latency).
+ * - Writes (`run`) execute on local SQLite AND mirror live into Cloud SQL PostgreSQL (`domtak-pg`).
+ */
+export const db = {
+  exec(sql) {
+    return rawDb.exec(sql);
+  },
+  prepare(sql) {
+    const stmt = rawDb.prepare(sql);
+    const isWrite = /^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql);
+    if (!isWrite) return stmt;
+    return {
+      get: (...args) => stmt.get(...args),
+      all: (...args) => stmt.all(...args),
+      run: (...args) => {
+        const res = stmt.run(...args);
+        enqueuePostgresWrite(sql, args);
+        return res;
+      }
+    };
+  }
+};
 
 // Initialize relational schema
 const schemaSql = fs.readFileSync(SCHEMA_FILE, 'utf-8');
