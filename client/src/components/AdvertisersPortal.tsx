@@ -13,6 +13,23 @@ import {
 import { TRANSLATIONS, type Lang } from '../i18n';
 import { createAdCampaign, fetchAdPortalData, generateAdApiKey, testServeAdApi } from '../api';
 import { DomTakLogo } from './DomTakLogo';
+import { DomTakSelect } from './DomTakSelect';
+
+const AD_INTERESTS = [
+  { id: 'Cooking', ar: 'الطبخ والطعام', en: 'Cooking & Food' },
+  { id: 'Music', ar: 'موسيقى وحفلات', en: 'Music & Concerts' },
+  { id: 'Drama', ar: 'مسلسلات ودراما', en: 'Series & Drama' },
+  { id: 'Comedy', ar: 'كوميديا وسكتشات', en: 'Comedy' },
+  { id: 'Tech', ar: 'تقنية وAI', en: 'Tech & AI' },
+  { id: 'Sports', ar: 'رياضة ولياقة', en: 'Sports' },
+  { id: 'Fashion', ar: 'أزياء وجمال', en: 'Fashion & Beauty' },
+  { id: 'Travel', ar: 'سفر ولايف ستايل', en: 'Travel' },
+  { id: 'Gaming', ar: 'ألعاب', en: 'Gaming' },
+  { id: 'Business', ar: 'أعمال ومال', en: 'Business' },
+  { id: 'Documentary', ar: 'وثائقيات وثقافة', en: 'Documentary' },
+  { id: 'Family', ar: 'عائلة وأطفال', en: 'Kids & Family' }
+];
+const AD_AGE_BANDS = ['18-24', '25-34', '35-44', '45+'];
 
 interface AdvertisersPortalProps {
   lang: Lang;
@@ -58,6 +75,11 @@ export const AdvertisersPortal: React.FC<AdvertisersPortalProps> = ({
   const [adFormat, setAdFormat] = useState('audio_car');
   const [targetGenre, setTargetGenre] = useState('All');
   const [targetCountry, setTargetCountry] = useState('Global');
+  const [targetInterests, setTargetInterests] = useState<string[]>([]);
+  const [targetAges, setTargetAges] = useState<string[]>([]);
+  const [targetGender, setTargetGender] = useState('All');
+  const [placement, setPlacement] = useState('taks_vertical');
+  const [maxDailyPerUser, setMaxDailyPerUser] = useState('2');
   const [budgetUsd, setBudgetUsd] = useState('250');
   const [cpmUsd, setCpmUsd] = useState('6.0');
   const [creativeHeadline, setCreativeHeadline] = useState('');
@@ -90,6 +112,11 @@ export const AdvertisersPortal: React.FC<AdvertisersPortalProps> = ({
     fd.append('adFormat', adFormat);
     fd.append('targetGenre', targetGenre);
     fd.append('targetCountry', targetCountry);
+    fd.append('targetInterests', targetInterests.length ? targetInterests.join(',') : 'All');
+    fd.append('targetAgeBands', targetAges.length ? targetAges.join(',') : 'All');
+    fd.append('targetGender', targetGender);
+    fd.append('placement', placement);
+    fd.append('maxDailyPerUser', maxDailyPerUser);
     fd.append('budgetUsd', budgetUsd);
     fd.append('cpmUsd', cpmUsd);
     fd.append('creativeHeadline', creativeHeadline);
@@ -208,32 +235,133 @@ export const AdvertisersPortal: React.FC<AdvertisersPortalProps> = ({
                 <label className="block text-xs text-zinc-400 mb-1">
                   {lang === 'ar' ? 'نوع الإعلان' : 'Ad Format'}
                 </label>
-                <select
+                <DomTakSelect
+                  dir={lang === 'ar' ? 'rtl' : 'ltr'}
                   value={adFormat}
-                  onChange={(e) => setAdFormat(e.target.value)}
-                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
-                >
-                  <option value="audio_car">Audio Spot (Car Mode & Mobile)</option>
-                  <option value="video_preroll">Full HD Video Pre-Roll</option>
-                  <option value="display_banner">Display Companion Banner</option>
-                </select>
+                  onChange={setAdFormat}
+                  options={[
+                    { value: 'video_preroll', label: lang === 'ar' ? 'فيديو (تَكّات 9:16 أو Pre-Roll)' : 'Video (Taks 9:16 or Pre-Roll)' },
+                    { value: 'audio_car', label: lang === 'ar' ? 'إعلان صوتي (وضع السيارة والموبايل)' : 'Audio Spot (Car Mode & Mobile)' },
+                    { value: 'display_banner', label: lang === 'ar' ? 'بطاقة إعلانية (Discovery Card)' : 'Discovery Companion Card' }
+                  ]}
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">
+                  {lang === 'ar' ? 'مكان الظهور (Placement)' : 'Ad Placement'}
+                </label>
+                <DomTakSelect
+                  dir={lang === 'ar' ? 'rtl' : 'ltr'}
+                  value={placement}
+                  onChange={setPlacement}
+                  options={[
+                    { value: 'taks_vertical', label: lang === 'ar' ? 'تَكّات عمودي 9:16 (كل 6 تكات)' : 'Taks 9:16 Feed (every 6 Taks)' },
+                    { value: 'video_preroll', label: lang === 'ar' ? 'قبل المسلسلات والفيديوهات (قابل للتخطي)' : 'Series/Video Pre-Roll (skippable)' },
+                    { value: 'audio_car', label: lang === 'ar' ? 'وضع السيارة والصوت (كل 4 أغاني)' : 'Audio / Car Mode (every 4 songs)' },
+                    { value: 'discovery_card', label: lang === 'ar' ? 'بطاقة في صفحة الاكتشاف' : 'Discovery Feed Card' }
+                  ]}
+                />
               </div>
               <div>
                 <label className="block text-xs text-zinc-400 mb-1">
                   {lang === 'ar' ? 'الاستهداف الجغرافي' : 'Target Country'}
                 </label>
-                <select
+                <DomTakSelect
+                  dir={lang === 'ar' ? 'rtl' : 'ltr'}
                   value={targetCountry}
-                  onChange={(e) => setTargetCountry(e.target.value)}
-                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
-                >
-                  <option>Global</option>
-                  <option>Saudi Arabia</option>
-                  <option>United Arab Emirates</option>
-                  <option>Qatar</option>
-                  <option>United States</option>
-                  <option>Europe</option>
-                </select>
+                  onChange={setTargetCountry}
+                  options={[
+                    { value: 'Global', label: lang === 'ar' ? 'عالمي (Global)' : 'Global' },
+                    { value: 'Jordan', label: 'Jordan — الأردن' },
+                    { value: 'Saudi Arabia', label: 'Saudi Arabia — السعودية' },
+                    { value: 'United Arab Emirates', label: 'UAE — الإمارات' },
+                    { value: 'Egypt', label: 'Egypt — مصر' },
+                    { value: 'Qatar', label: 'Qatar — قطر' },
+                    { value: 'United States', label: 'United States' },
+                    { value: 'Europe', label: 'Europe' }
+                  ]}
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">
+                  {lang === 'ar' ? 'الجنس / الحد اليومي للتكرار' : 'Gender & Anti-Fatigue Cap'}
+                </label>
+                <div className="flex gap-2">
+                  <DomTakSelect
+                    dir={lang === 'ar' ? 'rtl' : 'ltr'}
+                    className="flex-1"
+                    value={targetGender}
+                    onChange={setTargetGender}
+                    options={[
+                      { value: 'All', label: lang === 'ar' ? 'الجميع' : 'All' },
+                      { value: 'male', label: lang === 'ar' ? 'ذكور' : 'Male' },
+                      { value: 'female', label: lang === 'ar' ? 'إناث' : 'Female' }
+                    ]}
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={5}
+                    value={maxDailyPerUser}
+                    onChange={(e) => setMaxDailyPerUser(e.target.value)}
+                    title={lang === 'ar' ? 'أقصى ظهور يومي لنفس المستخدم' : 'Max daily impressions per user'}
+                    className="w-16 rounded-xl bg-zinc-950 border border-zinc-800 px-2.5 py-2 text-xs text-amber-300 font-bold text-center"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-2 space-y-2 pt-1">
+                <label className="block text-xs text-zinc-300 font-bold">
+                  {lang === 'ar' ? '🎯 استهداف الفئات العمرية (فارغ = كل الأعمار):' : '🎯 Target Age Bands (empty = All ages):'}
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {AD_AGE_BANDS.map((band) => {
+                    const active = targetAges.includes(band);
+                    return (
+                      <button
+                        key={band}
+                        type="button"
+                        onClick={() =>
+                          setTargetAges((prev) => (active ? prev.filter((x) => x !== band) : [...prev, band]))
+                        }
+                        className={`px-3 py-1 rounded-xl text-xs font-bold border cursor-pointer transition ${
+                          active
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+                            : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {active ? '✓ ' : ''}
+                        {band}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="sm:col-span-2 space-y-2">
+                <label className="block text-xs text-zinc-300 font-bold">
+                  {lang === 'ar' ? '🧠 استهداف الاهتمامات السلوكية (طبخ، كوميديا، مسلسلات، تقنية...):' : '🧠 Behavioral Interest Targeting (Cooking, Comedy, Series, Tech...):'}
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {AD_INTERESTS.map((int) => {
+                    const active = targetInterests.includes(int.id);
+                    return (
+                      <button
+                        key={int.id}
+                        type="button"
+                        onClick={() =>
+                          setTargetInterests((prev) => (active ? prev.filter((x) => x !== int.id) : [...prev, int.id]))
+                        }
+                        className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border cursor-pointer transition ${
+                          active
+                            ? 'bg-fuchsia-500/25 border-fuchsia-400 text-fuchsia-200'
+                            : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {active ? '✓ ' : ''}
+                        {lang === 'ar' ? int.ar : int.en}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
               <div>
                 <label className="block text-xs text-zinc-400 mb-1">

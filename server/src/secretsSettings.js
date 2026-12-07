@@ -86,7 +86,13 @@ const DEFAULT_SETTINGS = [
   { key: 'non_us_no_w8ben_tax_percent', category: 'tax_fees', labelEn: 'US Tax — Non-US Creator WITHOUT W-8BEN (%)', labelAr: 'ضريبة أمريكا — بدون W-8BEN (%)', value: '30', type: 'number' },
   { key: 'us_w9_tax_percent', category: 'tax_fees', labelEn: 'US Backup Withholding — US WITH W-9 (%)', labelAr: 'ضريبة الاستقطاع — داخل أمريكا مع W-9 (%)', value: '0', type: 'number' },
   { key: 'wise_local_fee_usd', category: 'tax_fees', labelEn: 'Wise Local / ACH / SEPA Transfer Fee ($)', labelAr: 'رسوم تحويل Wise محلي / ACH ($)', value: '1.50', type: 'number' },
-  { key: 'swift_wire_fee_usd', category: 'tax_fees', labelEn: 'International SWIFT / MENA IBAN Fee ($)', labelAr: 'رسوم حوالة SWIFT / IBAN دولية ($)', value: '15.00', type: 'number' }
+  { key: 'swift_wire_fee_usd', category: 'tax_fees', labelEn: 'International SWIFT / MENA IBAN Fee ($)', labelAr: 'رسوم حوالة SWIFT / IBAN دولية ($)', value: '15.00', type: 'number' },
+  { key: 'ad_grace_window_sec', category: 'ads_policy', labelEn: 'New Session Ad-Free Grace Window (sec)', labelAr: 'فترة بداية الجلسة بدون إعلانات (ثانية)', value: '60', type: 'number' },
+  { key: 'ad_gap_taks', category: 'ads_policy', labelEn: 'Min Taks Between Vertical Ads', labelAr: 'أقل عدد تكات بين كل إعلانين', value: '6', type: 'number' },
+  { key: 'ad_gap_tracks', category: 'ads_policy', labelEn: 'Min Songs Between Audio Ads', labelAr: 'أقل عدد أغاني بين إعلانات الصوت', value: '4', type: 'number' },
+  { key: 'ad_max_same_per_day', category: 'ads_policy', labelEn: 'Max Times Same Ad Shown Per User/Day', labelAr: 'أقصى تكرار لنفس الإعلان باليوم للمستخدم', value: '2', type: 'number' },
+  { key: 'ad_min_cooldown_min', category: 'ads_policy', labelEn: 'Min Minutes Before Same Ad Can Repeat', labelAr: 'أقل مدة قبل تكرار نفس الإعلان (دقيقة)', value: '45', type: 'number' },
+  { key: 'ad_min_relevance_score', category: 'ads_policy', labelEn: 'Min Relevance Score to Serve Ad (0-100)', labelAr: 'أقل درجة ملاءمة لعرض الإعلان (0-100)', value: '20', type: 'number' }
 ];
 
 let seededVault = false;

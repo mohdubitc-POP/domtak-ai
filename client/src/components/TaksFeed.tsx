@@ -47,6 +47,9 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
   const [activeIndex, setActiveIndex] = useState(0);
   const [muted, setMuted] = useState(true);
   const [paused, setPaused] = useState(false);
+  const [activeAd, setActiveAd] = useState<{ campaignId: string; advertiser: string; headline: string; clickUrl: string; ctaLabelAr: string; ctaLabelEn: string; matchedInterest?: string } | null>(null);
+  const sessionStartRef = useRef<number>(Date.now());
+  const taksSinceAdRef = useRef<number>(0);
   const [likedIds, setLikedIds] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
 
@@ -112,6 +115,31 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
         watchMs,
         durationMs: (tak.durationSec || 24) * 1000
       });
+      const mapped =
+        eventType === 'quick_skip'
+          ? 'fast_skip'
+          : eventType === 'complete_100'
+          ? 'watch_complete'
+          : eventType === 'replay_loop'
+          ? 'rewatch'
+          : eventType;
+      const guestKey = localStorage.getItem('domtak_guest_key') || 'guest-default';
+      const token = localStorage.getItem('domtak_token');
+      fetch('/api/behavior/signal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({
+          userKey: guestKey,
+          contentType: 'short_video',
+          contentId: tak.id,
+          eventType: mapped,
+          watchMs,
+          durationMs: (tak.durationSec || 24) * 1000,
+          category: tak.category,
+          mood: tak.mood,
+          creatorId: tak.creatorId
+        })
+      }).catch(() => {});
       setFeed((prev) => {
         if (!prev) return prev;
         return {
@@ -147,6 +175,30 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
     swipesCountRef.current += 1;
     const wrapped = (nextIdx + taks.length) % taks.length;
     setActiveIndex(wrapped);
+    setActiveAd(null);
+    taksSinceAdRef.current += 1;
+
+    const guestKey = localStorage.getItem('domtak_guest_key') || 'guest-default';
+    const token = localStorage.getItem('domtak_token');
+    fetch('/api/ads/targeted-decision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({
+        userKey: guestKey,
+        sessionAgeSec: Math.round((Date.now() - sessionStartRef.current) / 1000),
+        itemsSinceLastAd: taksSinceAdRef.current,
+        placement: 'taks_vertical',
+        currentCategory: taks[wrapped]?.category || ''
+      })
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.showAd && d.ad) {
+          taksSinceAdRef.current = 0;
+          setActiveAd({ ...d.ad, matchedInterest: d.matchedInterest });
+        }
+      })
+      .catch(() => {});
 
     // Every full cycle, silently refresh feed order from the 70/20/10 Behavior Engine
     if (swipesCountRef.current > 0 && swipesCountRef.current % taks.length === 0) {
@@ -343,6 +395,57 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
               </button>
             )}
           </div>
+
+          {activeAd && (
+            <div className="absolute top-14 start-3 end-3 z-30 rounded-2xl bg-zinc-950/92 backdrop-blur-xl border border-amber-500/40 p-3.5 shadow-2xl space-y-2">
+              <div className="flex items-center justify-between gap-2 text-[10px]">
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-extrabold">
+                  {isAr ? `إعلان موجّه • ${activeAd.advertiser}` : `Sponsored • ${activeAd.advertiser}`}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const guestKey = localStorage.getItem('domtak_guest_key') || 'guest-default';
+                      fetch('/api/ads/interaction', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ userKey: guestKey, campaignId: activeAd.campaignId, placement: 'taks_vertical', eventType: 'hide' })
+                      }).catch(() => {});
+                      setActiveAd(null);
+                    }}
+                    className="text-zinc-400 hover:text-rose-300 underline cursor-pointer"
+                  >
+                    {isAr ? 'إخفاء هذا الإعلان' : 'Hide Ad'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveAd(null)}
+                    className="px-2 py-0.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold cursor-pointer"
+                  >
+                    {isAr ? 'تخطي ✕' : 'Skip ✕'}
+                  </button>
+                </div>
+              </div>
+              <p className="text-xs font-bold text-white leading-snug">{activeAd.headline}</p>
+              <a
+                href={activeAd.clickUrl}
+                target="_blank"
+                rel="noreferrer"
+                onClick={() => {
+                  const guestKey = localStorage.getItem('domtak_guest_key') || 'guest-default';
+                  fetch('/api/ads/interaction', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ userKey: guestKey, campaignId: activeAd.campaignId, placement: 'taks_vertical', eventType: 'click' })
+                  }).catch(() => {});
+                }}
+                className="inline-flex items-center justify-center w-full py-2 rounded-xl bg-gradient-to-r from-amber-500 to-fuchsia-600 text-white text-xs font-extrabold"
+              >
+                {isAr ? activeAd.ctaLabelAr : activeAd.ctaLabelEn}
+              </a>
+            </div>
+          )}
         </div>
 
         {/* Clean Floating Vertical Action Stack */}

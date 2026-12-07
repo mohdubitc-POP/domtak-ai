@@ -35,6 +35,18 @@ import {
   updateAdminSetting
 } from './secretsSettings.js';
 import {
+  AGE_BANDS,
+  INTEREST_TAXONOMY,
+  evolveUserPersonaWithAI,
+  getAudienceProfile,
+  getPlatformAudienceInsights,
+  rankItemsForUser,
+  recordAdInteraction,
+  recordBehaviorSignal,
+  selectTargetedAd,
+  updateAudienceDemographics
+} from './behaviorAdBrain.js';
+import {
   MODAL_ENGINE_URL,
   getModalHealth,
   getRenderJob,
@@ -1402,7 +1414,14 @@ app.post('/api/ads/campaigns', upload.single('creativeMedia'), (req, res) => {
     budgetUsd = 100,
     cpmUsd = 6.0,
     clickUrl = 'https://domtak.ai',
-    creativeHeadline
+    creativeHeadline,
+    targetAgeBands = 'All',
+    targetGender = 'All',
+    targetInterests = 'All',
+    placement = 'taks_vertical',
+    ctaLabelAr = 'اعرف المزيد',
+    ctaLabelEn = 'Learn More',
+    maxDailyPerUser = 2
   } = req.body;
 
   if (!advertiserName || !campaignTitle || !creativeHeadline) {
@@ -1437,7 +1456,110 @@ app.post('/api/ads/campaigns', upload.single('creativeMedia'), (req, res) => {
     now
   );
 
-  res.status(201).json({ id, creativeMediaUrl, message: 'Ad campaign launched on DomTak.ai Ad Network!' });
+  db.prepare(`
+    INSERT INTO ad_campaign_targeting (
+      campaign_id, target_age_bands, target_gender, target_interests, placement,
+      cta_label_ar, cta_label_en, max_daily_per_user, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    String(targetAgeBands || 'All'),
+    String(targetGender || 'All'),
+    String(targetInterests || 'All'),
+    String(placement || 'taks_vertical'),
+    String(ctaLabelAr || 'اعرف المزيد'),
+    String(ctaLabelEn || 'Learn More'),
+    Math.max(1, Number(maxDailyPerUser || 2)),
+    now
+  );
+
+  res.status(201).json({
+    id,
+    creativeMediaUrl,
+    targeting: { targetAgeBands, targetGender, targetInterests, placement, maxDailyPerUser },
+    message: 'Targeted Ad campaign launched on DomTak.ai Ad Brain!'
+  });
+});
+
+// --- BEHAVIOR BRAIN & TARGETED NON-INTRUSIVE AD ENGINE ---
+app.get('/api/behavior/taxonomy', (_req, res) => {
+  res.json({ ok: true, interests: INTEREST_TAXONOMY, ageBands: AGE_BANDS });
+});
+
+app.get('/api/behavior/profile', (req, res) => {
+  const user = getAuthUser(req);
+  const userKey = user?.id || String(req.query.userKey || 'guest-default');
+  res.json({ ok: true, profile: getAudienceProfile(userKey) });
+});
+
+app.post('/api/behavior/profile', (req, res) => {
+  const user = getAuthUser(req);
+  const userKey = user?.id || String(req.body?.userKey || 'guest-default');
+  const profile = updateAudienceDemographics({
+    userKey,
+    ageBand: req.body?.ageBand,
+    gender: req.body?.gender,
+    country: req.body?.country,
+    explicitInterests: req.body?.interests
+  });
+  res.json({ ok: true, profile });
+});
+
+app.post('/api/behavior/signal', (req, res) => {
+  const user = getAuthUser(req);
+  const userKey = user?.id || String(req.body?.userKey || 'guest-default');
+  const result = recordBehaviorSignal({
+    userKey,
+    contentType: req.body?.contentType || 'short_video',
+    contentId: req.body?.contentId || '',
+    eventType: req.body?.eventType || 'watch',
+    watchMs: Number(req.body?.watchMs || 0),
+    durationMs: Number(req.body?.durationMs || 0),
+    category: req.body?.category || '',
+    mood: req.body?.mood || '',
+    tags: req.body?.tags || '',
+    creatorId: req.body?.creatorId || '',
+    country: req.body?.country || user?.country || 'Global'
+  });
+  res.json(result);
+});
+
+app.post('/api/ads/targeted-decision', (req, res) => {
+  const user = getAuthUser(req);
+  const userKey = user?.id || String(req.body?.userKey || 'guest-default');
+  const decision = selectTargetedAd({
+    userKey,
+    subscriptionTier: user?.subscription_tier || req.body?.subscriptionTier || 'free',
+    sessionAgeSec: Number(req.body?.sessionAgeSec ?? 120),
+    itemsSinceLastAd: Number(req.body?.itemsSinceLastAd ?? 6),
+    placement: req.body?.placement || 'taks_vertical',
+    country: req.body?.country || user?.country || 'Global',
+    currentCategory: req.body?.currentCategory || ''
+  });
+  res.json({ ok: true, ...decision });
+});
+
+app.post('/api/ads/interaction', (req, res) => {
+  const user = getAuthUser(req);
+  const userKey = user?.id || String(req.body?.userKey || 'guest-default');
+  const { campaignId, placement = 'taks_vertical', eventType = 'click' } = req.body || {};
+  if (!campaignId) return res.status(400).json({ error: 'campaignId is required' });
+  res.json(recordAdInteraction({ userKey, campaignId, placement, eventType }));
+});
+
+app.post('/api/behavior/ai-persona', async (req, res) => {
+  try {
+    const user = getAuthUser(req);
+    const userKey = user?.id || String(req.body?.userKey || 'guest-default');
+    const result = await evolveUserPersonaWithAI(userKey);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'AI persona evolution failed' });
+  }
+});
+
+app.get('/api/behavior/insights', (_req, res) => {
+  res.json({ ok: true, insights: getPlatformAudienceInsights() });
 });
 
 app.post('/api/v1/ads/click/:campaignId', (req, res) => {

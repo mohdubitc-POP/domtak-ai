@@ -451,3 +451,22 @@ export async function verifyImageWithGeminiQC({ imageBase64, mimeType = 'image/p
     temperature: 0.1
   });
 }
+
+/**
+ * Step 7: Self-Evolving AI Audience Persona Brain (Gemini 3.8 Flash — ~$0.0005/run).
+ * Infers lifestyle clusters, high-intent ad categories, & personalized content angles from raw behavioral events.
+ */
+export async function analyzeAudiencePersonaWithGemini({ profile, recentEvents = [] }) {
+  return callVertexGemini({
+    model: GEMINI_FLASH_MODEL,
+    systemInstruction:
+      'You are a world-class social media & streaming recommendation/ad-targeting AI (TikTok/YouTube/Meta standard). Given a user audience profile and recent watch/skip/like events, return STRICT JSON: {"inferredAgeBand":"18-24|25-34|35-44|45+|unknown","personaTitleAr":"...","personaTitleEn":"...","highIntentAdCategories":["..."],"recommendedContentAngles":["..."],"fatigueRisk":"low|medium|high"}.',
+    parts: [
+      {
+        text: `Audience Profile: ${JSON.stringify(profile)}\nRecent Behavioral Events: ${JSON.stringify(recentEvents)}`
+      }
+    ],
+    responseMimeType: 'application/json',
+    temperature: 0.3
+  });
+}

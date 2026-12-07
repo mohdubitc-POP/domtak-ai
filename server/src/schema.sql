@@ -545,3 +545,39 @@ CREATE TABLE IF NOT EXISTS admin_team_roles (
   is_active INTEGER NOT NULL DEFAULT 1,
   updated_at TEXT NOT NULL
 );
+
+-- 37. User Audience & Interest Profiles (Behavior Brain — Implicit + Optional Explicit)
+CREATE TABLE IF NOT EXISTS user_audience_profiles (
+  user_key TEXT PRIMARY KEY,
+  age_band TEXT NOT NULL DEFAULT 'unknown',
+  gender TEXT NOT NULL DEFAULT 'all',
+  country TEXT NOT NULL DEFAULT 'Global',
+  top_interests_json TEXT NOT NULL DEFAULT '[]',
+  fast_skip_count INTEGER NOT NULL DEFAULT 0,
+  total_watch_sec INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+
+-- 38. Ad Campaign Demographic & Interest Targeting (extends ad_campaigns)
+CREATE TABLE IF NOT EXISTS ad_campaign_targeting (
+  campaign_id TEXT PRIMARY KEY,
+  target_age_bands TEXT NOT NULL DEFAULT 'All',
+  target_gender TEXT NOT NULL DEFAULT 'All',
+  target_interests TEXT NOT NULL DEFAULT 'All',
+  placement TEXT NOT NULL DEFAULT 'taks_vertical',
+  cta_label_ar TEXT NOT NULL DEFAULT 'اعرف المزيد',
+  cta_label_en TEXT NOT NULL DEFAULT 'Learn More',
+  max_daily_per_user INTEGER NOT NULL DEFAULT 2,
+  updated_at TEXT NOT NULL
+);
+
+-- 39. Ad Impression, Click, Skip & Hide Log (Anti-Fatigue & Frequency Capping)
+CREATE TABLE IF NOT EXISTS ad_impression_log (
+  id TEXT PRIMARY KEY,
+  user_key TEXT NOT NULL,
+  campaign_id TEXT NOT NULL,
+  placement TEXT NOT NULL,
+  event_type TEXT NOT NULL DEFAULT 'impression',
+  relevance_score REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
