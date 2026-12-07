@@ -853,9 +853,18 @@ def fastapi_app():
             ".mp3": "audio/mpeg",
         }
         try:
-            chunks = list(DOMTAK_OUT_VOL.read_file(clean_rel))
-        except Exception:
-            raise HTTPException(status_code=404, detail="File not found")
+            chunks = list(DOMTAK_OUT_VOL.read_file(f"/{clean_rel}"))
+        except Exception as e1:
+            try:
+                DOMTAK_OUT_VOL.reload()
+                p = Path("/domtak_out") / clean_rel
+                if not p.exists() or not p.is_file():
+                    raise HTTPException(status_code=404, detail=f"Not found: {clean_rel} ({e1})")
+                chunks = [p.read_bytes()]
+            except HTTPException:
+                raise
+            except Exception as e2:
+                raise HTTPException(status_code=404, detail=f"Read error: {e1} | {e2}")
         return StreamingResponse(iter(chunks), media_type=media_map.get(ext, "application/octet-stream"))
 
     @web.post("/video")
