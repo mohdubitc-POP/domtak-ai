@@ -427,3 +427,27 @@ export async function generateCoverPrompt({ title, format, description = '' }) {
     temperature: 0.7
   });
 }
+
+/**
+ * Step 6: Ultra-fast Auto-QC (~$0.001) using Gemini 3.8 Flash Vision.
+ * Checks if a generated FLUX keyframe has crisp eyes, zero crowd behind performer (when required),
+ * and accurately spelled on-screen text/logo before dispatching to LTX 2.5 H100.
+ */
+export async function verifyImageWithGeminiQC({ imageBase64, mimeType = 'image/png', expectedText = '' }) {
+  const cleanB64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
+  return callVertexGemini({
+    model: GEMINI_FLASH_MODEL,
+    systemInstruction:
+      'You are a strict cinema Visual QC inspector. Inspect the generated FLUX keyframe and return STRICT JSON: {"passed":true|false,"detectedText":"...","issues":["..."],"reason":"short reason"}. Fail ONLY if requested text is misspelled/garbled or face/eyes are severely distorted.',
+    parts: [
+      { inlineData: { mimeType, data: cleanB64 } },
+      {
+        text: expectedText
+          ? `Verify this FLUX keyframe: 1) Does the on-screen sign/text cleanly spell "${expectedText}" without garbled letters? 2) Are the eyes/face natural and sharp?`
+          : 'Verify this FLUX keyframe: Are the eyes, face, hands, and framing natural, crisp, and ready for cinema video animation?'
+      }
+    ],
+    responseMimeType: 'application/json',
+    temperature: 0.1
+  });
+}

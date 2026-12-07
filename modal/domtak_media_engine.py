@@ -399,6 +399,9 @@ def run_voice_clone_tts(
     }
 
 
+_KONTEXT_PIPE_CACHE = {}
+
+
 @app.function(
     image=gpu_image,
     gpu="A100-40GB",
@@ -420,6 +423,7 @@ def run_flux_kontext(
     Identity-Locked Multi-Angle Generator using cached `FLUX.1-Kontext-dev` (ZERO downloads).
     Preserves exact face, hair, beard, and outfit from `image_path` while changing camera angle/distance.
     """
+    import gc
     import torch
     from PIL import Image
     from diffusers import FluxKontextPipeline
@@ -427,6 +431,7 @@ def run_flux_kontext(
     os.environ["HF_HOME"] = "/models/flux/hf"
     os.environ["HF_HUB_CACHE"] = "/models/flux/hf/hub"
     os.environ["HF_HUB_OFFLINE"] = "1"
+    DOMTAK_OUT_VOL.reload()
     job_id = job_id or f"ktx-{uuid.uuid4().hex[:8]}"
 
     repo = "black-forest-labs/FLUX.1-Kontext-dev"
@@ -435,11 +440,14 @@ def run_flux_kontext(
     model_source = str(snaps[-1]) if snaps else repo
 
     ref_img = Image.open(image_path).convert("RGB")
-    pipe = FluxKontextPipeline.from_pretrained(
-        model_source,
-        torch_dtype=torch.bfloat16,
-        local_files_only=True,
-    ).to("cuda")
+    pipe = _KONTEXT_PIPE_CACHE.get(model_source)
+    if pipe is None:
+        pipe = FluxKontextPipeline.from_pretrained(
+            model_source,
+            torch_dtype=torch.bfloat16,
+            local_files_only=True,
+        ).to("cuda")
+        _KONTEXT_PIPE_CACHE[model_source] = pipe
 
     generator = torch.Generator("cuda").manual_seed(seed) if seed is not None else None
     image = pipe(
@@ -456,6 +464,8 @@ def run_flux_kontext(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     image.save(str(out_path))
     DOMTAK_OUT_VOL.commit()
+    gc.collect()
+    torch.cuda.empty_cache()
 
     return {"jobId": job_id, "model": repo, "outputPath": str(out_path), "width": width, "height": height}
 
@@ -767,23 +777,64 @@ def fastapi_app():
         )
         return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}
 
+    @web.post("/upload")
+    async def upload_file_endpoint(request: Request, authorization: Optional[str] = Header(default=None)):
+        import base64
+        verify_secret(authorization)
+        d = await request.json()
+        raw_name = os.path.basename(d.get("filename") or f"asset-{uuid.uuid4().hex[:8]}.bin")
+        safe_name = "".join(c for c in raw_name if c.isalnum() or c in "._-") or f"asset-{uuid.uuid4().hex[:8]}.bin"
+        data_b64 = d.get("dataBase64") or ""
+        if "," in data_b64 and data_b64.startswith("data:"):
+            data_b64 = data_b64.split(",", 1)[1]
+        if not data_b64:
+            raise HTTPException(status_code=400, detail="dataBase64 is required")
+        out_path = Path(f"/domtak_out/uploads/{uuid.uuid4().hex[:8]}_{safe_name}")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(base64.b64decode(data_b64))
+        DOMTAK_OUT_VOL.commit()
+        return {"ok": True, "path": str(out_path), "relativePath": str(out_path).replace("/domtak_out/", "")}
+
+    @web.get("/files/{rel_path:path}")
+    def download_file_endpoint(rel_path: str):
+        from fastapi.responses import FileResponse
+        DOMTAK_OUT_VOL.reload()
+        clean_rel = rel_path.lstrip("/")
+        target = (Path("/domtak_out") / clean_rel).resolve()
+        if not str(target).startswith("/domtak_out/") or not target.exists() or not target.is_file():
+            raise HTTPException(status_code=404, detail="File not found")
+        ext = target.suffix.lower()
+        media_map = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".mp4": "video/mp4",
+            ".wav": "audio/wav",
+            ".mp3": "audio/mpeg",
+        }
+        return FileResponse(str(target), media_type=media_map.get(ext, "application/octet-stream"))
+
     @web.post("/video")
     async def video_endpoint(request: Request, authorization: Optional[str] = Header(default=None)):
         verify_secret(authorization)
         d = await request.json()
         job_id = d.get("jobId") or f"vid-{uuid.uuid4().hex[:8]}"
+        first_frame = d.get("firstFramePath") or d.get("imagePath")
+        vocal_stem = d.get("vocalStemPath") or d.get("audioPath")
+        mix_audio = d.get("mixAudioPath") or d.get("fullMusicPath")
         call = run_ltx25_video.spawn(
             d["prompt"],
             job_id,
-            int(d.get("width", 768)),
-            int(d.get("height", 448)),
-            int(d.get("numFrames", 121)),
-            d.get("firstFramePath"),
-            d.get("vocalStemPath"),
+            int(d.get("width", 1024)),
+            int(d.get("height", 576)),
+            int(d.get("numFrames", 193)),
+            first_frame,
+            vocal_stem,
             d.get("characterLoraPath"),
             bool(d.get("useDistilledLora", True)),
             bool(d.get("firstEqualsLast", False)),
-            d.get("mixAudioPath"),
+            mix_audio,
             int(d.get("steps", 20)),
         )
         return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}

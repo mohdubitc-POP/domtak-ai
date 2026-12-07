@@ -24,6 +24,13 @@ import {
   runDirectorBrain,
   transcribeVoiceBrief
 } from './vertexBrain.js';
+import {
+  MODAL_ENGINE_URL,
+  getModalHealth,
+  getRenderJob,
+  listProjectRenderJobs,
+  startSceneRenderJob
+} from './modalBridge.js';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -1782,6 +1789,107 @@ app.post('/api/studio/projects/:id/scenes/:sceneNum/regenerate', async (req, res
   } catch (err) {
     res.status(500).json({ error: err?.message || 'Scene regeneration failed' });
   }
+});
+
+// Live Modal GPU Engine Health & File Proxy (serves rendered FLUX PNGs & LTX 2.5 HD MP4s directly to Studio & Platform!)
+app.get('/api/modal/health', async (_req, res) => {
+  try {
+    const health = await getModalHealth();
+    res.json({ ok: true, engineUrl: MODAL_ENGINE_URL, ...health });
+  } catch (err) {
+    res.status(502).json({ ok: false, engineUrl: MODAL_ENGINE_URL, error: err?.message || 'Modal unreachable' });
+  }
+});
+
+app.get('/api/modal/files/*', async (req, res) => {
+  try {
+    const relPath = req.params[0] || '';
+    if (!relPath || relPath.includes('..')) return res.status(400).json({ error: 'Invalid path' });
+    const upstream = await fetch(`${MODAL_ENGINE_URL}/files/${relPath}`);
+    if (!upstream.ok) return res.status(upstream.status).json({ error: 'File not found on Modal' });
+    const ct = upstream.headers.get('content-type') || 'application/octet-stream';
+    res.setHeader('Content-Type', ct);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    res.send(buf);
+  } catch (err) {
+    res.status(502).json({ error: err?.message || 'Modal file proxy error' });
+  }
+});
+
+// Start Live Modal GPU Render for a Studio Scene (FLUX.1-Kontext + Gemini Auto-QC + LTX 2.5 H100)
+app.post('/api/studio/projects/:id/scenes/:sceneNum/render', (req, res) => {
+  const existing = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Project not found' });
+  const proj = mapStudioProjectRow(existing);
+  const sceneNum = Number(req.params.sceneNum);
+  const scenes = Array.isArray(proj.plan?.scenes) ? [...proj.plan.scenes] : [];
+  const idx = scenes.findIndex((s) => Number(s.sceneNumber) === sceneNum);
+  if (idx === -1) return res.status(404).json({ error: 'Scene not found' });
+
+  const scene = scenes[idx];
+  const mode = req.body?.mode === 'keyframe' ? 'keyframe' : 'video';
+  const durationSec = Math.max(4, Math.min(10, Number(scene.endSec || 8) - Number(scene.startSec || 0) || 8));
+
+  // Resolve local uploaded cover/reference portrait or audio if stored under /uploads/
+  const resolveLocalUpload = (urlStr) => {
+    if (!urlStr || typeof urlStr !== 'string' || !urlStr.startsWith('/uploads/')) return null;
+    const abs = path.join(__dirname, '..', urlStr.replace(/^\//, ''));
+    return fs.existsSync(abs) ? abs : null;
+  };
+
+  const refImageLocalPath = resolveLocalUpload(proj.coverUrl);
+  const audioLocalPath = resolveLocalUpload(proj.audioUrl);
+
+  const job = startSceneRenderJob({
+    projectId: proj.id,
+    sceneNum,
+    mode,
+    fluxPrompt: scene.fluxPrompt || proj.plan?.fluxMasterPrompt || scene.ltxPrompt,
+    ltxPrompt: scene.ltxPrompt || scene.fluxPrompt,
+    aspectRatio: proj.aspectRatio || (proj.format === 'taks_9_16' ? '9:16' : '16:9'),
+    durationSeconds: durationSec,
+    refImageLocalPath,
+    refImageBase64: req.body?.refImageBase64 || null,
+    existingModalImagePath: scene.modalImagePath || null,
+    audioLocalPath,
+    onComplete: async ({ imageUrl, videoUrl, modalImagePath, modalVideoPath, qc }) => {
+      const freshRow = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(proj.id);
+      if (!freshRow) return;
+      const freshProj = mapStudioProjectRow(freshRow);
+      const freshScenes = Array.isArray(freshProj.plan?.scenes) ? [...freshProj.plan.scenes] : [];
+      const sIdx = freshScenes.findIndex((s) => Number(s.sceneNumber) === sceneNum);
+      if (sIdx !== -1) {
+        freshScenes[sIdx] = {
+          ...freshScenes[sIdx],
+          renderedImageUrl: imageUrl || freshScenes[sIdx].renderedImageUrl,
+          renderedVideoUrl: videoUrl || freshScenes[sIdx].renderedVideoUrl,
+          modalImagePath: modalImagePath || freshScenes[sIdx].modalImagePath,
+          modalVideoPath: modalVideoPath || freshScenes[sIdx].modalVideoPath,
+          qc: qc || freshScenes[sIdx].qc
+        };
+      }
+      const nextPlan = { ...(freshProj.plan || {}), scenes: freshScenes };
+      const nextCover = freshProj.coverUrl || imageUrl || '';
+      const nextVideo = videoUrl || freshProj.videoUrl || '';
+      db.prepare(
+        'UPDATE creator_projects SET plan_json = ?, cover_url = ?, video_url = ?, updated_at = ? WHERE id = ?'
+      ).run(JSON.stringify(nextPlan), nextCover, nextVideo, new Date().toISOString(), proj.id);
+    }
+  });
+
+  res.json({ ok: true, job });
+});
+
+app.get('/api/studio/render-jobs/:jobId', (req, res) => {
+  const job = getRenderJob(req.params.jobId);
+  if (!job) return res.status(404).json({ error: 'Render job not found' });
+  const row = db.prepare('SELECT * FROM creator_projects WHERE id = ?').get(job.projectId);
+  res.json({ ok: true, job, project: row ? mapStudioProjectRow(row) : null });
+});
+
+app.get('/api/studio/projects/:id/render-jobs', (req, res) => {
+  res.json({ ok: true, jobs: listProjectRenderJobs(req.params.id) });
 });
 
 // One-Click Publish Project (or Specific Episode of a Series!) to Live DomTak.ai Platform!

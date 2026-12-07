@@ -45,7 +45,13 @@ interface DirectorScene {
   cameraLabelAr: string;
   dialogueOrLyrics?: string;
   audioSource: string;
+  fluxPrompt?: string;
   ltxPrompt: string;
+  renderedImageUrl?: string;
+  renderedVideoUrl?: string;
+  modalImagePath?: string;
+  modalVideoPath?: string;
+  qc?: { passed?: boolean; detectedText?: string; reason?: string; attempts?: number };
 }
 
 interface StudioEpisode {
@@ -153,6 +159,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
   // Actions Loading & Messages
   const [directing, setDirecting] = useState(false);
   const [regenSceneNum, setRegenSceneNum] = useState<number | null>(null);
+  const [sceneJobs, setSceneJobs] = useState<Record<number, { id: string; status: string; stageLabelAr: string; progress: number; elapsedSeconds?: number; error?: string }>>({});
   const [publishing, setPublishing] = useState(false);
   const [aiCoverPrompt, setAiCoverPrompt] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -403,6 +410,77 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
       setErrorMsg(e?.message || 'Scene regeneration failed');
     } finally {
       setRegenSceneNum(null);
+    }
+  };
+
+  const handleRenderSceneOnModal = async (sceneNumber: number, mode: 'keyframe' | 'video') => {
+    if (!activeProject) return;
+    setErrorMsg(null);
+    setSceneJobs((prev) => ({
+      ...prev,
+      [sceneNumber]: {
+        id: 'starting',
+        status: 'running',
+        stageLabelAr: mode === 'keyframe' ? 'جاري إرسال الصورة إلى FLUX A100...' : 'جاري إرسال المشهد إلى Modal H100...',
+        progress: 8
+      }
+    }));
+
+    try {
+      let refImageBase64: string | undefined;
+      if (refImageFile) {
+        refImageBase64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Failed to read reference image'));
+          reader.readAsDataURL(refImageFile);
+        });
+      }
+      const res = await fetch(`/api/studio/projects/${activeProject.id}/scenes/${sceneNumber}/render`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, refImageBase64 })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Modal render failed to start');
+
+      const jobId = data.job.id;
+      setSceneJobs((prev) => ({ ...prev, [sceneNumber]: data.job }));
+
+      // Poll live render progress every 3.5 seconds until completed or failed
+      const poll = async () => {
+        try {
+          const pr = await fetch(`/api/studio/render-jobs/${jobId}`);
+          const pd = await pr.json();
+          if (!pr.ok || !pd.job) return;
+          setSceneJobs((prev) => ({ ...prev, [sceneNumber]: pd.job }));
+          if (pd.project) {
+            setActiveProject(pd.project);
+            setProjects((prev) => prev.map((p) => (p.id === pd.project.id ? pd.project : p)));
+          }
+          if (pd.job.status === 'running') {
+            window.setTimeout(poll, 3500);
+          } else if (pd.job.status === 'completed') {
+            setStatusMsg(
+              isAr
+                ? `تم ريندر المشهد #${sceneNumber} على Modal GPU وحفظه في المشروع!`
+                : `Scene #${sceneNumber} rendered on Modal GPU and saved!`
+            );
+          } else if (pd.job.status === 'failed') {
+            setErrorMsg(pd.job.error || 'Render failed');
+          }
+        } catch {
+          // Retry once on transient network blip
+          window.setTimeout(poll, 5000);
+        }
+      };
+      window.setTimeout(poll, 3500);
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Modal GPU render error');
+      setSceneJobs((prev) => ({
+        ...prev,
+        [sceneNumber]: { id: 'err', status: 'failed', stageLabelAr: e?.message || 'خطأ في الريندر', progress: 0, error: e?.message }
+      }));
     }
   };
 
@@ -958,49 +1036,121 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
           </div>
         ) : (
           <div className="space-y-2.5">
-            {scenes.map((sc, idx) => (
-              <div key={sc.sceneNumber} className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-                <div className="space-y-1 flex-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="px-2 py-0.5 rounded-md bg-violet-600 text-white text-[11px] font-bold">#{sc.sceneNumber}</span>
-                    <span className="text-xs font-bold text-white">{sc.cameraLabelAr || sc.type}</span>
-                    <span className="text-[11px] text-cyan-300 font-semibold">{sc.startSec}s → {sc.endSec}s</span>
-                    <span className="px-2 py-0.5 rounded-full bg-zinc-800 text-[10px] text-zinc-300">{sc.audioSource}</span>
+            {scenes.map((sc, idx) => {
+              const job = sceneJobs[sc.sceneNumber];
+              const isRendering = job?.status === 'running';
+              return (
+              <div key={sc.sceneNumber} className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 space-y-3">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-md bg-violet-600 text-white text-[11px] font-bold">#{sc.sceneNumber}</span>
+                      <span className="text-xs font-bold text-white">{sc.cameraLabelAr || sc.type}</span>
+                      <span className="text-[11px] text-cyan-300 font-semibold">{sc.startSec}s → {sc.endSec}s</span>
+                      <span className="px-2 py-0.5 rounded-full bg-zinc-800 text-[10px] text-zinc-300">{sc.audioSource}</span>
+                      {sc.qc?.passed && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                          ✓ Auto-QC
+                        </span>
+                      )}
+                    </div>
+                    {sc.dialogueOrLyrics && <div className="text-xs font-semibold text-amber-300">💬 {sc.dialogueOrLyrics}</div>}
+                    <p className="text-xs text-zinc-400 leading-relaxed">{sc.ltxPrompt}</p>
                   </div>
-                  {sc.dialogueOrLyrics && <div className="text-xs font-semibold text-amber-300">💬 {sc.dialogueOrLyrics}</div>}
-                  <p className="text-xs text-zinc-400 leading-relaxed">{sc.ltxPrompt}</p>
+                  <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleMoveScene(idx, -1)}
+                      disabled={idx === 0}
+                      className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 text-white cursor-pointer"
+                      title={isAr ? 'تقديم المشهد' : 'Move Up'}
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveScene(idx, 1)}
+                      disabled={idx === scenes.length - 1}
+                      className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 text-white cursor-pointer"
+                      title={isAr ? 'تأخير المشهد' : 'Move Down'}
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRegenerateSingleScene(sc.sceneNumber)}
+                      disabled={regenSceneNum === sc.sceneNumber || isRendering}
+                      className="px-2.5 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      {regenSceneNum === sc.sceneNumber ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                      {isAr ? 'تعديل' : 'Regen'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRenderSceneOnModal(sc.sceneNumber, 'keyframe')}
+                      disabled={isRendering}
+                      className="px-2.5 py-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      title={isAr ? 'توليد صورة FLUX A100 + فحص Auto-QC' : 'Generate FLUX Keyframe + Auto-QC'}
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      {isAr ? 'صورة FLUX' : 'FLUX Image'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRenderSceneOnModal(sc.sceneNumber, 'video')}
+                      disabled={isRendering}
+                      className="px-3 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      title={isAr ? 'ريندر فيديو HD على Modal H100 (LTX 2.5)' : 'Render HD Video on Modal H100'}
+                    >
+                      {isRendering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Film className="w-3.5 h-3.5" />}
+                      {isAr ? 'ريندر H100' : 'Render H100'}
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleMoveScene(idx, -1)}
-                    disabled={idx === 0}
-                    className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 text-white cursor-pointer"
-                    title={isAr ? 'تقديم المشهد' : 'Move Up'}
-                  >
-                    <ArrowUp className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleMoveScene(idx, 1)}
-                    disabled={idx === scenes.length - 1}
-                    className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-30 text-white cursor-pointer"
-                    title={isAr ? 'تأخير المشهد' : 'Move Down'}
-                  >
-                    <ArrowDown className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleRegenerateSingleScene(sc.sceneNumber)}
-                    disabled={regenSceneNum === sc.sceneNumber}
-                    className="px-3 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    {regenSceneNum === sc.sceneNumber ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                    {isAr ? 'إعادة هذا المشهد' : 'Regen Scene'}
-                  </button>
-                </div>
+
+                {job && (job.status === 'running' || job.status === 'failed') && (
+                  <div className="rounded-xl bg-zinc-900 border border-zinc-800 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className={job.status === 'failed' ? 'text-rose-400 font-semibold' : 'text-cyan-300 font-semibold'}>
+                        {job.stageLabelAr}
+                      </span>
+                      <span className="text-zinc-400">
+                        {job.progress}% {job.elapsedSeconds ? `• ${job.elapsedSeconds}s` : ''}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-500 ${job.status === 'failed' ? 'bg-rose-500' : 'bg-gradient-to-r from-violet-500 to-cyan-400'}`}
+                        style={{ width: `${Math.max(5, job.progress)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {(sc.renderedImageUrl || sc.renderedVideoUrl) && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                    {sc.renderedImageUrl && (
+                      <div className="rounded-xl overflow-hidden border border-zinc-800 bg-black">
+                        <div className="px-2.5 py-1 text-[10px] font-bold text-zinc-400 bg-zinc-900/90 flex items-center justify-between">
+                          <span>FLUX.1 Keyframe</span>
+                          {sc.qc?.detectedText && <span className="text-emerald-400">OCR: {sc.qc.detectedText}</span>}
+                        </div>
+                        <img src={sc.renderedImageUrl} alt={`Scene ${sc.sceneNumber}`} className="w-full max-h-56 object-cover" />
+                      </div>
+                    )}
+                    {sc.renderedVideoUrl && (
+                      <div className="rounded-xl overflow-hidden border border-violet-500/40 bg-black">
+                        <div className="px-2.5 py-1 text-[10px] font-bold text-violet-300 bg-zinc-900/90">
+                          LTX 2.5 H100 HD Video
+                        </div>
+                        <video src={sc.renderedVideoUrl} controls playsInline className="w-full max-h-56 bg-black" />
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
