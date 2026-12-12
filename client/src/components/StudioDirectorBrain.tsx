@@ -281,7 +281,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
     const data = await res.json();
     if (res.ok && data.coverFluxPrompt) {
       setAiCoverPrompt(data.coverFluxPrompt);
-      setStatusMsg(isAr ? 'جهّز Gemini برومبت الغلاف الاحترافي (Positive-Only FLUX)!' : 'Gemini crafted your AI Cover prompt!');
+      setStatusMsg(isAr ? 'جهّز المخرج سينا وصف الغلاف الاحترافي!' : 'CINA Director crafted your AI Cover prompt!');
     }
   };
 
@@ -298,9 +298,9 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Music generation failed');
       await patchActiveProject({ audioUrl: data.audioUrl });
-      setStatusMsg(isAr ? 'تم توليد الأغنية عبر Vertex AI Lyria وحفظها في المشروع!' : 'Generated via Vertex Lyria & saved to project!');
+      setStatusMsg(isAr ? 'تم توليد الموسيقى وحفظها في المشروع!' : 'Music generated & saved to project!');
     } catch (e: any) {
-      setErrorMsg(e?.message || 'Vertex Lyria error');
+      setErrorMsg(e?.message || 'Music generation error');
     } finally {
       setGeneratingMusic(false);
     }
@@ -377,7 +377,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
 
       const res = await fetch('/api/brain/direct', { method: 'POST', body: fd });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gemini Director failed');
+      if (!res.ok) throw new Error(data.error || 'CINA Director failed');
 
       setSuggestions(data.suggestions || []);
       const reply =
@@ -408,7 +408,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
       setTextBrief('');
       setVoiceBlob(null);
     } catch (e: any) {
-      setErrorMsg(e?.message || 'Gemini Director error');
+      setErrorMsg(e?.message || 'CINA Director error');
     } finally {
       setDirecting(false);
     }
@@ -444,7 +444,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
       [sceneNumber]: {
         id: 'starting',
         status: 'running',
-        stageLabelAr: mode === 'keyframe' ? 'جاري إرسال الصورة إلى FLUX A100...' : 'جاري إرسال المشهد إلى Modal H100...',
+        stageLabelAr: mode === 'keyframe' ? 'جاري تجهيز صورة المشهد...' : 'جاري إنتاج المشهد عالي الدقة...',
         progress: 8
       }
     }));
@@ -583,7 +583,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
             </div>
             <div>
               <h2 className="text-xl font-extrabold text-white">
-                {isAr ? 'استوديو DomTak AI — مشاريعي المحفوظة (Gemini Brain)' : 'DomTak AI Studio — My Saved Projects (Gemini Brain)'}
+                {isAr ? 'استوديو DomTak AI — مشاريعي المحفوظة' : 'DomTak AI Studio — My Saved Projects'}
               </h2>
               <p className="text-xs text-zinc-400 mt-0.5">
                 {isAr
@@ -884,7 +884,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
       )}
       {aiCoverPrompt && (
         <div className="rounded-2xl bg-violet-500/10 border border-violet-500/30 p-3.5 text-xs text-zinc-200">
-          <strong className="text-violet-300">{isAr ? 'برومبت الغلاف المولّد من Gemini:' : 'AI Cover Prompt:'}</strong> {aiCoverPrompt}
+          <strong className="text-violet-300">{isAr ? 'وصف الغلاف المقترح:' : 'AI Cover Prompt:'}</strong> {aiCoverPrompt}
         </div>
       )}
 
@@ -945,14 +945,14 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
         <div className="rounded-3xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-3">
           <div className="font-bold text-sm text-white flex items-center gap-2">
             <Music className="w-4 h-4 text-violet-400" />
-            {isAr ? 'الصوت والموسيقى (ولّد بـ Vertex Lyria أو ارفع أغنيتك)' : 'Audio & Music (Generate via Vertex Lyria or Upload)'}
+            {isAr ? 'الصوت والموسيقى (ولّد موسيقى ذكية أو ارفع أغنيتك)' : 'Audio & Music (Generate AI Music or Upload)'}
           </div>
           <div className="flex flex-col md:flex-row gap-2.5">
             <input
               type="text"
               value={musicPrompt}
               onChange={(e) => setMusicPrompt(e.target.value)}
-              placeholder={isAr ? 'اوصف الموسيقى لتوليدها بـ Vertex Lyria...' : 'Describe music to generate via Vertex Lyria...'}
+              placeholder={isAr ? 'اوصف الموسيقى اللي بدك تولّدها...' : 'Describe the music you want to generate...'}
               className="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white"
             />
             <button
@@ -962,7 +962,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
               className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
               {generatingMusic ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
-              {isAr ? 'توليد (Lyria)' : 'Generate'}
+              {isAr ? 'توليد الموسيقى' : 'Generate'}
             </button>
             <label className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer">
               <Upload className="w-4 h-4 text-cyan-400" />
@@ -990,7 +990,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="font-bold text-sm text-white flex items-center gap-2">
             <MessageSquare className="w-4 h-4 text-violet-400" />
-            {isAr ? 'عقل المخرج Gemini (يمشي معك خطوة بخطوة بالصوت أو الكتابة)' : 'Gemini Co-Director (Step-by-Step via Voice or Text)'}
+            {isAr ? 'المخرج سينا (يمشي معك خطوة بخطوة بالصوت أو الكتابة)' : 'CINA Co-Director (Step-by-Step via Voice or Text)'}
           </div>
           <div className="flex items-center gap-2">
             <label className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer">
@@ -1021,7 +1021,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
                   m.role === 'user' ? 'bg-violet-600/15 border border-violet-500/30 text-white' : 'bg-zinc-900 border border-zinc-800 text-zinc-200'
                 }`}
               >
-                <strong className="me-1.5">{m.role === 'user' ? (isAr ? 'أنت:' : 'You:') : isAr ? 'Gemini المخرج:' : 'Gemini:'}</strong>
+                <strong className="me-1.5">{m.role === 'user' ? (isAr ? 'أنت:' : 'You:') : isAr ? 'المخرج سينا:' : 'CINA:'}</strong>
                 {m.text}
               </div>
             ))}
@@ -1036,7 +1036,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
             placeholder={
               isAr
                 ? 'احكِ للمخرج شو بدك أو اتركه فاضي ليقترحلك 3 أفكار ومشاهد...'
-                : 'Tell Gemini what you want, or leave blank for 3 concepts...'
+                : 'Tell CINA Director what you want, or leave blank for 3 concepts...'
             }
             className="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-4 py-3 text-sm text-white"
           />
@@ -1047,7 +1047,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
             className="px-5 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:opacity-95 disabled:opacity-50 text-white font-extrabold text-xs flex items-center justify-center gap-2 cursor-pointer shrink-0"
           >
             {directing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-            {isAr ? 'توجيه Gemini' : 'Ask Gemini'}
+            {isAr ? 'توجيه المخرج' : 'Ask CINA'}
           </button>
         </div>
 
@@ -1122,8 +1122,8 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
         {scenes.length === 0 ? (
           <div className="rounded-2xl bg-zinc-950 border border-dashed border-zinc-800 p-8 text-center text-xs text-zinc-400">
             {isAr
-              ? 'اضغط «توجيه Gemini» فوق عشان يبني لك المشاهد خطوة بخطوة وتقدر تعيد توليد أي مشهد لوحده!'
-              : 'Click "Ask Gemini" above to generate your scenes — then reorder or regenerate any single scene!'}
+              ? 'اضغط «توجيه المخرج» فوق عشان يبني لك المشاهد خطوة بخطوة وتقدر تعيد توليد أي مشهد لوحده!'
+              : 'Click "Ask CINA" above to generate your scenes — then reorder or regenerate any single scene!'}
           </div>
         ) : (
           <div className="space-y-2.5">
@@ -1145,7 +1145,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
                         </span>
                       )}
                     </div>
-                    {sc.dialogueOrLyrics && <div className="text-xs font-semibold text-amber-300">💬 {sc.dialogueOrLyrics}</div>}
+                    {sc.dialogueOrLyrics && <div className="text-xs font-semibold text-amber-300"> {sc.dialogueOrLyrics}</div>}
                     <p className="text-xs text-zinc-400 leading-relaxed">{sc.ltxPrompt}</p>
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap shrink-0">
@@ -1181,20 +1181,20 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
                       onClick={() => handleRenderSceneOnModal(sc.sceneNumber, 'keyframe')}
                       disabled={isRendering}
                       className="px-2.5 py-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                      title={isAr ? 'توليد صورة FLUX A100 + فحص Auto-QC' : 'Generate FLUX Keyframe + Auto-QC'}
+                      title={isAr ? 'توليد صورة المشهد + فحص الجودة' : 'Generate Scene Frame + Auto-QC'}
                     >
                       <ImageIcon className="w-3.5 h-3.5" />
-                      {isAr ? 'صورة FLUX' : 'FLUX Image'}
+                      {isAr ? 'صورة المشهد' : 'Scene Frame'}
                     </button>
                     <button
                       type="button"
                       onClick={() => handleRenderSceneOnModal(sc.sceneNumber, 'video')}
                       disabled={isRendering}
                       className="px-3 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      title={isAr ? 'ريندر فيديو HD على Modal H100 (LTX 2.5)' : 'Render HD Video on Modal H100'}
+                      title={isAr ? 'إنتاج فيديو المشهد عالي الدقة' : 'Render HD Scene Video'}
                     >
                       {isRendering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Film className="w-3.5 h-3.5" />}
-                      {isAr ? 'ريندر H100' : 'Render H100'}
+                      {isAr ? 'إنتاج الفيديو' : 'Render Video'}
                     </button>
                   </div>
                 </div>
@@ -1223,7 +1223,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
                     {sc.renderedImageUrl && (
                       <div className="rounded-xl overflow-hidden border border-zinc-800 bg-black">
                         <div className="px-2.5 py-1 text-[10px] font-bold text-zinc-400 bg-zinc-900/90 flex items-center justify-between">
-                          <span>FLUX.1 Keyframe</span>
+                          <span>{isAr ? 'صورة المشهد' : 'Scene Frame'}</span>
                           {sc.qc?.detectedText && <span className="text-emerald-400">OCR: {sc.qc.detectedText}</span>}
                         </div>
                         <img src={sc.renderedImageUrl} alt={`Scene ${sc.sceneNumber}`} className="w-full max-h-56 object-cover" />
@@ -1232,7 +1232,7 @@ export const StudioDirectorBrain: React.FC<StudioDirectorBrainProps> = ({ lang, 
                     {sc.renderedVideoUrl && (
                       <div className="rounded-xl overflow-hidden border border-violet-500/40 bg-black">
                         <div className="px-2.5 py-1 text-[10px] font-bold text-violet-300 bg-zinc-900/90">
-                          LTX 2.5 H100 HD Video
+                          {isAr ? 'فيديو عالي الدقة' : 'HD Scene Video'}
                         </div>
                         <video src={sc.renderedVideoUrl} controls playsInline className="w-full max-h-56 bg-black" />
                       </div>

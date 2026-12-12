@@ -8,13 +8,17 @@ import {
   VolumeX,
   Play,
   Pause,
-  RotateCcw,
   ExternalLink,
-  Flame
+  Flame,
+  MessageCircle,
+  Reply,
+  X,
+  Send
 } from 'lucide-react';
-import type { TakShort, TaksResponse } from '../types';
+import type { TakShort, TaksResponse, TrackComment } from '../types';
 import type { Lang } from '../i18n';
 import { fetchTaks, recordTakBehavior } from '../api';
+import { DomTakShareModal } from './DomTakShareModal';
 
 interface TaksFeedProps {
   lang: Lang;
@@ -50,7 +54,62 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
   const [activeAd, setActiveAd] = useState<{ campaignId: string; advertiser: string; headline: string; clickUrl: string; ctaLabelAr: string; ctaLabelEn: string; matchedInterest?: string } | null>(null);
   const sessionStartRef = useRef<number>(Date.now());
   const taksSinceAdRef = useRef<number>(0);
-  const [likedIds, setLikedIds] = useState<Record<string, boolean>>({});
+  const [likedIds, setLikedIds] = useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('domtak_liked_taks') || '{}');
+    } catch {
+      return {};
+    }
+  });
+  const [shareOpen, setShareOpen] = useState(false);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [takComments, setTakComments] = useState<TrackComment[]>([]);
+  const [commentText, setCommentText] = useState('');
+  const [replyTargetId, setReplyTargetId] = useState<string | null>(null);
+  const [replyText, setReplyText] = useState('');
+
+  const loadTakComments = async (takId: string) => {
+    try {
+      const r = await fetch(`/api/taks/${encodeURIComponent(takId)}/comments`);
+      const d = await r.json();
+      setTakComments(d.comments || []);
+    } catch {
+      setTakComments([]);
+    }
+  };
+
+  useEffect(() => {
+    const activeTakId = feed?.taks?.[activeIndex]?.id;
+    if (activeTakId) loadTakComments(activeTakId);
+  }, [feed, activeIndex]);
+
+  const handlePostTakComment = async (e: React.FormEvent, parentId: string | null = null) => {
+    e.preventDefault();
+    if (!current) return;
+    const text = (parentId ? replyText : commentText).trim();
+    if (!text) return;
+    const token = localStorage.getItem('domtak_token');
+    const r = await fetch(`/api/taks/${encodeURIComponent(current.id)}/comments`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify({ body: text, parentId })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      onToast(d.error || (isAr ? 'تعذر نشر التعليق' : 'Could not post comment'));
+      return;
+    }
+    if (parentId) {
+      setReplyTargetId(null);
+      setReplyText('');
+    } else {
+      setCommentText('');
+    }
+    await loadTakComments(current.id);
+  };
   const [loading, setLoading] = useState(true);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -272,14 +331,34 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
 
   const handleLike = () => {
     if (!current) return;
-    setLikedIds((prev) => ({ ...prev, [current.id]: true }));
-    emitBehaviorSilently(current, 'like');
+    const nextLiked = !likedIds[current.id];
+    const nextMap = { ...likedIds, [current.id]: nextLiked };
+    setLikedIds(nextMap);
+    try {
+      localStorage.setItem('domtak_liked_taks', JSON.stringify(nextMap));
+    } catch { /* ignore */ }
+    setFeed((prev) =>
+      prev
+        ? {
+            ...prev,
+            taks: prev.taks.map((tk) =>
+              tk.id === current.id ? { ...tk, likes: Math.max(0, tk.likes + (nextLiked ? 1 : -1)) } : tk
+            )
+          }
+        : prev
+    );
+    recordTakBehavior({
+      takId: current.id,
+      eventType: nextLiked ? 'like' : 'unlike',
+      watchMs: 0,
+      durationMs: (current.durationSec || 24) * 1000
+    }).catch(() => {});
   };
 
   const handleShare = () => {
     if (!current) return;
     emitBehaviorSilently(current, 'share');
-    onToast(isAr ? 'تم نسخ رابط التَكّة!' : 'Tak link copied!');
+    setShareOpen(true);
   };
 
   const formatCat = (cat: string) => TAK_CATEGORY_LABELS[cat]?.[isAr ? 'ar' : 'en'] || cat;
@@ -379,6 +458,12 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
             {(current.linkedTrackId || current.linkedSeriesId) && (
               <button
                 onClick={() => {
+                  // Immediately stop & silence Tak video so it never keeps playing in the background!
+                  if (videoRef.current) {
+                    videoRef.current.pause();
+                    videoRef.current.muted = true;
+                  }
+                  setPaused(true);
                   if (current.linkedSeriesId) onOpenLinkedSeries(current.linkedSeriesId);
                   else if (current.linkedTrackId) onOpenLinkedTrack(current.linkedTrackId);
                 }}
@@ -471,18 +556,13 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
           </button>
 
           <button
-            onClick={() => {
-              emitBehaviorSilently(current, 'replay_loop');
-              if (videoRef.current) {
-                videoRef.current.currentTime = 0;
-                videoRef.current.play().catch(() => {});
-              }
-            }}
+            onClick={() => setCommentsOpen(true)}
             className="flex flex-col items-center gap-1 p-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition cursor-pointer"
-            title={isAr ? 'إعادة' : 'Replay'}
+            title={isAr ? 'التعليقات والردود' : 'Comments & Replies'}
           >
-            <RotateCcw className="w-6 h-6" />
-            <span className="text-xs font-bold">{current.replays.toLocaleString()}</span>
+            <MessageCircle className="w-6 h-6" />
+            <span className="text-xs font-bold">{takComments.length}</span>
+            <span className="text-[10px] text-zinc-400">{isAr ? 'تعليقات' : 'Comments'}</span>
           </button>
 
           <button
@@ -509,6 +589,122 @@ export const TaksFeed: React.FC<TaksFeedProps> = ({
           </button>
         </div>
       </div>
+
+      {shareOpen && current && (
+        <DomTakShareModal
+          lang={lang}
+          contentType="tak"
+          contentId={current.id}
+          title={isAr ? current.titleAr || current.title : current.title}
+          artistName={current.creatorName}
+          onClose={() => setShareOpen(false)}
+        />
+      )}
+
+      {/* Global Standard Taks Threaded Comments & Replies Drawer */}
+      {commentsOpen && current && (
+        <div
+          dir={isAr ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-[75] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div className="w-full sm:max-w-md max-h-[80vh] rounded-t-3xl sm:rounded-3xl bg-zinc-900 border border-zinc-700 flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-extrabold text-white">
+                <MessageCircle className="w-4 h-4 text-cyan-400" />
+                {isAr ? `التعليقات (${takComments.length})` : `Comments (${takComments.length})`}
+              </div>
+              <button
+                type="button"
+                onClick={() => setCommentsOpen(false)}
+                className="p-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {takComments.filter((c) => !c.parentId).length === 0 ? (
+                <div className="py-10 text-center text-xs text-zinc-400">
+                  {isAr ? 'كن أول من يعلّق على هذه التَكّة!' : 'Be the first to comment on this Tak!'}
+                </div>
+              ) : (
+                takComments
+                  .filter((c) => !c.parentId)
+                  .map((c) => {
+                    const replies = takComments.filter((r) => r.parentId === c.id);
+                    return (
+                      <div key={c.id} className="rounded-2xl bg-zinc-950/80 border border-zinc-800 p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-bold text-white">{c.authorName}</span>
+                            {c.isCreatorReply && (
+                              <span className="px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-300 text-[10px] font-bold">
+                                {isAr ? 'المبدع' : 'Creator'}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setReplyTargetId(replyTargetId === c.id ? null : c.id)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                          >
+                            <Reply className="w-3 h-3" /> {isAr ? 'رد' : 'Reply'}
+                          </button>
+                        </div>
+                        <p className="text-xs text-zinc-200 leading-relaxed">{c.body}</p>
+
+                        {replies.length > 0 && (
+                          <div className="ms-3 ps-3 border-s border-zinc-800 space-y-1.5">
+                            {replies.map((rep) => (
+                              <div key={rep.id} className="rounded-xl bg-zinc-900/80 p-2 text-xs">
+                                <span className="font-bold text-white me-1.5">{rep.authorName}</span>
+                                <span className="text-zinc-300">{rep.body}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {replyTargetId === c.id && (
+                          <form onSubmit={(e) => handlePostTakComment(e, c.id)} className="flex items-center gap-2 pt-1">
+                            <input
+                              type="text"
+                              value={replyText}
+                              onChange={(e) => setReplyText(e.target.value)}
+                              placeholder={isAr ? 'اكتب ردك...' : 'Write a reply...'}
+                              className="flex-1 px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white"
+                            />
+                            <button
+                              type="submit"
+                              className="px-3 py-1.5 rounded-xl bg-cyan-600 text-white text-xs font-bold cursor-pointer"
+                            >
+                              {isAr ? 'رد' : 'Send'}
+                            </button>
+                          </form>
+                        )}
+                      </div>
+                    );
+                  })
+              )}
+            </div>
+
+            <form onSubmit={(e) => handlePostTakComment(e, null)} className="p-3 border-t border-zinc-800 bg-zinc-950 flex items-center gap-2">
+              <input
+                type="text"
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                placeholder={isAr ? 'أضف تعليقاً...' : 'Add a comment...'}
+                className="flex-1 px-3.5 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white focus:outline-none focus:border-violet-500"
+              />
+              <button
+                type="submit"
+                className="p-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white cursor-pointer"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -234,9 +234,11 @@ export async function createArtist(payload: {
   name: string;
   handle: string;
   accountType: 'ai_persona' | 'human_artist' | 'ai_label';
+  creatorCategory?: 'singer' | 'dj' | 'comedian' | 'influencer' | 'studio';
   labelId?: string | null;
   genre: string;
   bio: string;
+  socialLinks?: { youtube?: string; tiktok?: string; instagram?: string };
 }): Promise<{ artist: Artist }> {
   const res = await fetch('/api/artists', {
     method: 'POST',
@@ -245,6 +247,17 @@ export async function createArtist(payload: {
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to create artist');
+  return data;
+}
+
+export async function updateArtistBranding(artistId: string, formData: FormData): Promise<{ ok: boolean; artist: Artist }> {
+  const res = await fetch(`/api/artists/${encodeURIComponent(artistId)}/branding`, {
+    method: 'POST',
+    headers: { ...authHeaders() },
+    body: formData
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to update branding');
   return data;
 }
 
@@ -266,9 +279,10 @@ export async function fetchTaks(category?: string): Promise<TaksResponse> {
 
 export async function recordTakBehavior(payload: {
   takId: string;
-  eventType: 'quick_skip' | 'dwell_50' | 'complete_100' | 'replay_loop' | 'like' | 'save' | 'share' | 'follow';
+  eventType: 'quick_skip' | 'dwell_50' | 'complete_100' | 'replay_loop' | 'like' | 'unlike' | 'save' | 'share' | 'follow';
   watchMs?: number;
   durationMs?: number;
+  sessionId?: string;
 }): Promise<{
   ok: boolean;
   weightApplied: number;
@@ -343,4 +357,60 @@ export async function publishTak(formData: FormData): Promise<void> {
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to publish Tak');
+}
+
+export async function fetchLoraJobs(artistId?: string): Promise<import('./types').CharacterLoraJob[]> {
+  const qs = artistId ? `?artistId=${encodeURIComponent(artistId)}` : '';
+  const res = await fetch(`/api/lora/jobs${qs}`, { headers: authHeaders() });
+  const data = await res.json();
+  return data.jobs || [];
+}
+
+export async function createLoraJob(formData: FormData): Promise<import('./types').CharacterLoraJob> {
+  const res = await fetch('/api/lora/jobs', {
+    method: 'POST',
+    headers: authHeaders(),
+    body: formData
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to create Character LoRA job');
+  return data.job;
+}
+
+export async function triggerLoraAngles(jobId: string): Promise<import('./types').CharacterLoraJob> {
+  const res = await fetch(`/api/lora/jobs/${jobId}/generate-angles`, {
+    method: 'POST',
+    headers: authHeaders()
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Angle generation failed');
+  return data.job;
+}
+
+export async function triggerLoraMotion(jobId: string): Promise<import('./types').CharacterLoraJob> {
+  const res = await fetch(`/api/lora/jobs/${jobId}/generate-motion`, {
+    method: 'POST',
+    headers: authHeaders()
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Motion clips generation failed');
+  return data.job;
+}
+
+export async function triggerLoraTrain(jobId: string): Promise<import('./types').CharacterLoraJob> {
+  const res = await fetch(`/api/lora/jobs/${jobId}/train`, {
+    method: 'POST',
+    headers: authHeaders()
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'LoRA training failed');
+  return data.job;
+}
+
+export async function deleteLoraJob(jobId: string): Promise<void> {
+  const res = await fetch(`/api/lora/jobs/${jobId}`, {
+    method: 'DELETE',
+    headers: authHeaders()
+  });
+  if (!res.ok) throw new Error('Failed to delete job');
 }

@@ -5,8 +5,9 @@ import { promisify } from 'util';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from './db.js';
 import { planAutoDirectorBatchWithGemini } from './vertexBrain.js';
-import { MODAL_ENGINE_URL, getRenderJob, startSceneRenderJob, uploadAssetToModal } from './modalBridge.js';
+import { MODAL_ENGINE_URL, generateCheckedKeyframe, getRenderJob, startSceneRenderJob, uploadAssetToModal } from './modalBridge.js';
 import { uploadToEdgeStorage } from './storage.js';
+import { transcodeAndPublishHlsToEdge } from './hls.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -285,6 +286,21 @@ export async function generateAutoDirectorBlueprint({
     customRulesText: mergedCustomRules
   });
 
+  // Rule #19 Deterministic Sanitizer: map @ref_N -> official FLUX.2-klein "image N" syntax, block stray mics on non-stage shots, and gate rear-view lip-sync
+  const cleanPromptTokens = (txt = '', isStage = false) => {
+    let out = String(txt || '')
+      .replace(/@ref_1\b/gi, 'the exact subject from image 1')
+      .replace(/@ref_2\b/gi, 'the exact subject from image 2')
+      .replace(/@ref_(\d+)\b/gi, 'the exact subject from image $1');
+    if (!isStage) {
+      out = out
+        .replace(/\b(?:holding|gripping|singing into|clutching|carrying)\s+(?:a\s+)?(?:matte\s+black\s+)?(?:handheld\s+)?(?:dynamic\s+|vintage\s+|wireless\s+|cordless\s+)?(?:stage\s+)?microphone\b/gi, 'with natural empty hands')
+        .replace(/\b(?:into|near|towards?)\s+(?:a\s+|the\s+)?(?:matte\s+black\s+)?(?:handheld\s+)?(?:dynamic\s+|vintage\s+)?microphone\b/gi, 'passionately into the air')
+        .replace(/\b(?:handheld\s+|dynamic\s+|stage\s+)?microphone\b/gi, '');
+    }
+    return out.replace(/\s{2,}/g, ' ').trim();
+  };
+
   // Attach public ref preview URL + exact cumulative audio timeline + cutMode + isLipSync to each shot
   const assetByTag = new Map(assets.map((a) => [a.tag, a]));
   let cursorSec = 0;
@@ -294,7 +310,14 @@ export async function generateAutoDirectorBlueprint({
     const audioStartSec = Number.isFinite(Number(s.audioStartSec)) ? Math.max(0, Number(s.audioStartSec)) : cursorSec;
     cursorSec = audioStartSec + durationSec;
     const cutMode = idx > 0 && s.cutMode === 'continue_seamless' ? 'continue_seamless' : 'new_angle';
-    const isLipSync = Boolean(s.isLipSync);
+    const loc = String(s.sceneLocation || '').toLowerCase();
+    const combinedRaw = `${s.fluxPrompt || ''} ${s.ltxPrompt || ''} ${s.cameraLabelAr || ''}`.toLowerCase();
+    const isStageShot = loc.includes('stage') || /\b(domtak\s+stage|concert\s+stage|truss|stage\s+lights|spotlights\s+sweeping)\b/i.test(combinedRaw);
+    const isRearView = /\b(rear\s+tracking|from\s+behind|behind\s+him|behind\s+her|back\s+to\s+camera|walking\s+away)\b/i.test(combinedRaw);
+    const isLipSync = Boolean(s.isLipSync) && !isRearView;
+    const fluxPrompt = cleanPromptTokens(s.fluxPrompt, isStageShot);
+    const endFluxPrompt = isLipSync ? '' : cleanPromptTokens(s.endFluxPrompt || '', isStageShot);
+    const ltxPrompt = cleanPromptTokens(s.ltxPrompt, isStageShot);
     return {
       ...s,
       shotNumber: Number(s.shotNumber || idx + 1),
@@ -302,7 +325,9 @@ export async function generateAutoDirectorBlueprint({
       isLipSync,
       durationSec,
       audioStartSec,
-      endFluxPrompt: isLipSync ? '' : (s.endFluxPrompt || ''),
+      fluxPrompt,
+      endFluxPrompt,
+      ltxPrompt,
       refTag: matched?.tag || '',
       refPreviewUrl: matched?.publicUrl || ''
     };
@@ -313,7 +338,94 @@ export async function generateAutoDirectorBlueprint({
     projectTitleAr: plan?.projectTitleAr || 'مشروع سينا دايركتور — المخرج سينا',
     projectTitleEn: plan?.projectTitleEn || 'CINA Director Production',
     directorSummaryAr: plan?.directorSummaryAr || '',
+    continuityLedger: plan?.continuityLedger || '',
     shots
+  };
+}
+
+/**
+ * STAGE 3 (Visual Storyboard Approval BEFORE Video Render — pennies per shot!):
+ * Generates all shot keyframes sequentially using Multi-Ref Visual Chaining
+ * (`[@ref_X, previousShotKeyFrame]`) + Gemini 3.8 Flash Visual Continuity & Blocking Auto-QC
+ * so the creator inspects and approves EVERY shot before spending H100 video credits!
+ */
+export async function generateCinaStoryboardFrames({
+  packId,
+  shots = [],
+  continuityLedger = '',
+  aspectRatio = '16:9'
+}) {
+  const pack = packId ? getAutoDirectorPack(packId) : null;
+  const assetByTag = new Map((pack?.assets || []).map((a) => [a.tag, a]));
+  const uploadedRefCache = new Map();
+  const previewId = `prv-${uuidv4().slice(0, 8)}`;
+
+  let prevModalImagePath = null;
+  const enrichedShots = [];
+
+  for (let idx = 0; idx < shots.length; idx += 1) {
+    const s = shots[idx];
+    const refAsset = assetByTag.get(s.refTag) || null;
+    let refModalPath = s.refTag && uploadedRefCache.has(s.refTag) ? uploadedRefCache.get(s.refTag) : null;
+
+    const kf = await generateCheckedKeyframe({
+      projectId: previewId,
+      sceneNum: Number(s.shotNumber || idx + 1),
+      fluxPrompt: s.fluxPrompt || s.ltxPrompt,
+      ltxPrompt: s.ltxPrompt || s.fluxPrompt,
+      continuityLedger,
+      aspectRatio,
+      refImageLocalPath: refModalPath ? null : (refAsset?.localPath || null),
+      existingRefModalPath: refModalPath,
+      prevShotModalImagePath: prevModalImagePath
+    });
+
+    if (s.refTag && kf.refModalPath) uploadedRefCache.set(s.refTag, kf.refModalPath);
+    prevModalImagePath = kf.modalImagePath || prevModalImagePath;
+
+    enrichedShots.push({
+      ...s,
+      fluxPrompt: kf.usedPrompt || s.fluxPrompt,
+      imageUrl: kf.imageUrl,
+      modalImagePath: kf.modalImagePath,
+      qc: kf.qc
+    });
+  }
+
+  return { previewId, shots: enrichedShots };
+}
+
+/**
+ * Re-rolls a single shot keyframe in Stage 3 while preserving continuity from the previous shot.
+ */
+export async function regenerateSingleCinaFrame({
+  packId,
+  shot,
+  prevShotModalImagePath = null,
+  continuityLedger = '',
+  aspectRatio = '16:9'
+}) {
+  const pack = packId ? getAutoDirectorPack(packId) : null;
+  const assetByTag = new Map((pack?.assets || []).map((a) => [a.tag, a]));
+  const refAsset = assetByTag.get(shot?.refTag) || null;
+
+  const kf = await generateCheckedKeyframe({
+    projectId: `rr-${uuidv4().slice(0, 6)}`,
+    sceneNum: Number(shot?.shotNumber || 1),
+    fluxPrompt: shot?.fluxPrompt || shot?.ltxPrompt,
+    ltxPrompt: shot?.ltxPrompt || shot?.fluxPrompt,
+    continuityLedger,
+    aspectRatio,
+    refImageLocalPath: refAsset?.localPath || null,
+    prevShotModalImagePath
+  });
+
+  return {
+    ...shot,
+    fluxPrompt: kf.usedPrompt || shot?.fluxPrompt,
+    imageUrl: kf.imageUrl,
+    modalImagePath: kf.modalImagePath,
+    qc: kf.qc
   };
 }
 
@@ -466,6 +578,9 @@ export function startAutoDirectorBatch({
         for (let step = 0; step < chain.length; step += 1) {
           const { s, idx } = chain[step];
           const refAsset = assetByTag.get(s.refTag) || null;
+          // Prefer client-approved Stage-3 keyframe if present (zero surprises!), or chained last-frame!
+          const preApprovedModalPath = chainedModalImagePath || s.modalImagePath || null;
+          const prevVisualModalPath = idx > 0 ? (normalizedShots[idx - 1]?.modalImagePath || null) : null;
           const job = startSceneRenderJob({
             projectId: batchId,
             sceneNum: s.shotNumber,
@@ -475,8 +590,9 @@ export function startAutoDirectorBatch({
             ltxPrompt: s.ltxPrompt || s.fluxPrompt,
             aspectRatio,
             durationSeconds: s.durationSec,
-            refImageLocalPath: chainedModalImagePath ? null : (refAsset?.localPath || null),
-            existingModalImagePath: chainedModalImagePath,
+            refImageLocalPath: preApprovedModalPath ? null : (refAsset?.localPath || null),
+            prevShotModalImagePath: preApprovedModalPath ? null : prevVisualModalPath,
+            existingModalImagePath: preApprovedModalPath,
             audioLocalPath: s.isLipSync ? (slicedAudioPaths[idx] || null) : null
           });
           batch.shots[idx].jobId = job.id;
@@ -522,7 +638,7 @@ export function startAutoDirectorBatch({
 
       // 4) Stitch completed shots into a single Master HD MP4 using FFmpeg
       batch.stage = 'stitching_master';
-      batch.stageLabelAr = 'جاري تجميع كل المشاهد بملف Master HD MP4 نهائي عبر FFmpeg...';
+      batch.stageLabelAr = 'جاري المونتاج النهائي وتصدير الفيديو عالي الدقة...';
       batch.progress = 92;
       persistBatch(batch);
 
@@ -531,9 +647,33 @@ export function startAutoDirectorBatch({
         const rel = sh.videoUrl.replace(/^\/api\/modal\/files\//, '');
         const resp = await fetch(`${MODAL_ENGINE_URL}/files/${rel}`);
         if (!resp.ok) continue;
-        const localClip = path.join(outDir, `shot_${sh.shotNumber}.mp4`);
-        fs.writeFileSync(localClip, Buffer.from(await resp.arrayBuffer()));
-        listLines.push(`file '${localClip.replace(/'/g, "'\\''")}'`);
+        const rawClip = path.join(outDir, `shot_${sh.shotNumber}_raw.mp4`);
+        const exactClip = path.join(outDir, `shot_${sh.shotNumber}.mp4`);
+        fs.writeFileSync(rawClip, Buffer.from(await resp.arrayBuffer()));
+
+        // Rule #19.5: Exact millisecond slot trimming at 24fps -> ZERO cumulative A/V drift across full-length songs!
+        const exactDur = Math.max(2, Number(sh.durationSec || 6)).toFixed(4);
+        await execFileAsync('ffmpeg', [
+          '-y', '-i', rawClip,
+          '-t', exactDur,
+          '-r', '24',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', '192k',
+          exactClip
+        ]);
+        listLines.push(`file '${exactClip.replace(/'/g, "'\\''")}'`);
+
+        // Muse-style per-shot archival to Cloudflare R2 so creators can inspect or re-roll any single shot!
+        try {
+          const shotEdgeUrl = await uploadToEdgeStorage(
+            exactClip,
+            `cina/${batchId}/shots/shot_${String(sh.shotNumber).padStart(2, '0')}.mp4`,
+            'video/mp4'
+          );
+          if (shotEdgeUrl) sh.edgeVideoUrl = shotEdgeUrl;
+        } catch {
+          // non-fatal
+        }
       }
 
       const concatTxt = path.join(outDir, 'concat.txt');
@@ -578,12 +718,24 @@ export function startAutoDirectorBatch({
       }
 
       batch.masterVideoUrl = finalMasterUrl;
+      batch.hlsMasterUrl = null;
       batch.status = 'completed';
       batch.stage = 'completed';
-      batch.stageLabelAr = 'تم إنتاج وتجميع الفيديو النهائي (Master HD MP4) بتزامن 100% بنجاح! 🎬';
+      batch.stageLabelAr = 'تم إنتاج وتصدير الفيديو النهائي بنجاح! 🎬';
       batch.progress = 100;
       batch.finishedAt = Date.now();
       persistBatch(batch);
+
+      // Background CPU HLS ABR transcode -> Cloudflare R2 (non-blocking so user gets Master MP4 instantly!)
+      const hlsOutDir = path.join(outDir, 'hls');
+      transcodeAndPublishHlsToEdge(finalMaster, hlsOutDir, `cina-${batchId}`)
+        .then((hlsRes) => {
+          batch.hlsMasterUrl = hlsRes.hlsUrl;
+          persistBatch(batch);
+        })
+        .catch((hlsErr) => {
+          console.warn(`[CINA] Background HLS ABR transcode skipped for ${batchId}:`, hlsErr?.message);
+        });
     } catch (err) {
       batch.status = 'failed';
       batch.stage = 'failed';

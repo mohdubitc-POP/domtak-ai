@@ -15,7 +15,10 @@ import {
   Loader2,
   KeyRound,
   Settings2,
-  Users
+  Users,
+  Mail,
+  Send,
+  Reply
 } from 'lucide-react';
 import { DomTakSelect } from './DomTakSelect';
 
@@ -94,7 +97,67 @@ interface AdminDashboardProps {
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) => {
   const isAr = lang === 'ar';
-  const [tab, setTab] = useState<'packs' | 'services' | 'discounts' | 'secrets' | 'settings' | 'kyc' | 'team' | 'margin'>('packs');
+  const [tab, setTab] = useState<'packs' | 'services' | 'discounts' | 'secrets' | 'mail' | 'settings' | 'kyc' | 'team' | 'margin'>('packs');
+  const [mailConfigured, setMailConfigured] = useState(false);
+  const [mailFrom, setMailFrom] = useState('DomTak.ai <support@domtak.ai>');
+  const [mailAllowed, setMailAllowed] = useState('@domtak.ai');
+  const [emails, setEmails] = useState<Array<{ id: string; direction: string; fromEmail: string; toEmail: string; subject: string; bodyText: string; createdAt: string }>>([]);
+  const [composeTo, setComposeTo] = useState('');
+  const [composeSubject, setComposeSubject] = useState('');
+  const [composeBody, setComposeBody] = useState('');
+  const [replyingToId, setReplyingToId] = useState<string | null>(null);
+
+  const loadMail = async () => {
+    try {
+      const token = localStorage.getItem('domtak_token');
+      const d = await fetch('/api/admin/emails', {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      }).then((r) => r.json());
+      setMailConfigured(Boolean(d.configured));
+      setMailFrom(d.fromEmail || 'DomTak.ai <support@domtak.ai>');
+      setMailAllowed(d.allowedEmails || '@domtak.ai');
+      setEmails(d.emails || []);
+    } catch { /* ignore */ }
+  };
+
+  useEffect(() => {
+    if (tab === 'mail') loadMail();
+  }, [tab]);
+
+  const handleSendAdminMail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!composeTo.trim() || !composeSubject.trim()) return;
+    setSaving(true);
+    setMsg(null);
+    try {
+      const token = localStorage.getItem('domtak_token');
+      const r = await fetch('/api/admin/emails/send', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          to: composeTo.trim(),
+          subject: composeSubject.trim(),
+          text: composeBody.trim(),
+          inReplyTo: replyingToId
+        })
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'Failed to send');
+      setComposeTo('');
+      setComposeSubject('');
+      setComposeBody('');
+      setReplyingToId(null);
+      setMsg(isAr ? 'تم إرسال الإيميل بنجاح عبر Resend.' : 'Email sent successfully via Resend.');
+      await loadMail();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Send failed');
+    } finally {
+      setSaving(false);
+    }
+  };
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -295,7 +358,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) 
       if (res.ok) {
         setSecrets(data.secrets || []);
         setSecretDrafts((prev) => ({ ...prev, [secretKey]: '' }));
-        flash(isAr ? `تم تشفير وحفظ ${secretKey} بنجاح 🔒` : `Encrypted & saved ${secretKey} 🔒`);
+        flash(isAr ? `تم تشفير وحفظ ${secretKey} بنجاح ` : `Encrypted & saved ${secretKey} `);
       }
     } finally {
       setSaving(false);
@@ -417,7 +480,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) 
             { id: 'packs', icon: Coins, ar: 'باقات الكريديت', en: 'Credit Packs' },
             { id: 'services', icon: Sliders, ar: 'أسعار الخدمات', en: 'Service Pricing' },
             { id: 'discounts', icon: Tag, ar: 'الخصومات والكوبونات', en: 'Discounts & Promos' },
-            { id: 'secrets', icon: KeyRound, ar: 'المفاتيح والتكاملات 🔒', en: 'Secrets & Integrations 🔒' },
+            { id: 'secrets', icon: KeyRound, ar: 'المفاتيح والتكاملات', en: 'Secrets & Integrations' },
+            { id: 'mail', icon: Mail, ar: 'البريد والردود (Resend)', en: 'Mail & Replies (Resend)' },
             { id: 'settings', icon: Settings2, ar: 'إعدادات الضرائب والسحب', en: 'Tax & Payout Settings' },
             { id: 'kyc', icon: ShieldCheck, ar: 'الـ KYC والبنوك', en: 'KYC & Banks' },
             { id: 'team', icon: Users, ar: 'الفريق والصلاحيات والمستخدمين', en: 'Team RBAC & Users' },
@@ -906,8 +970,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) 
               <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 overflow-x-auto">
                 <div className="px-4 py-3 border-b border-zinc-800 bg-zinc-950 text-xs text-zinc-400">
                   {isAr
-                    ? '🔒 جميع المفاتيح تُشفّر فوراً بـ AES-256-GCM ولا تُرسل أبداً كنص صريح للمتصفح بعد الحفظ (تعمل مع Google Cloud Secret Manager عبر DOMTAK_MASTER_KEY).'
-                    : '🔒 All keys are encrypted with AES-256-GCM and never returned in plaintext to the browser (backed by DOMTAK_MASTER_KEY in Google Cloud Secret Manager).'}
+                    ? ' جميع المفاتيح تُشفّر فوراً بـ AES-256-GCM ولا تُرسل أبداً كنص صريح للمتصفح بعد الحفظ (تعمل مع Google Cloud Secret Manager عبر DOMTAK_MASTER_KEY).'
+                    : ' All keys are encrypted with AES-256-GCM and never returned in plaintext to the browser (backed by DOMTAK_MASTER_KEY in Google Cloud Secret Manager).'}
                 </div>
                 <table className="w-full text-xs text-start">
                   <thead className="bg-zinc-950 text-zinc-400 border-b border-zinc-800">
@@ -1048,7 +1112,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) 
                             {k.voice_consent_signed ? (
                               <span className="text-emerald-400 font-bold">✓ Signed</span>
                             ) : (
-                              <span className="text-rose-400">✗ No</span>
+                              <span className="text-rose-400"> No</span>
                             )}
                           </td>
                           <td className="p-3">
@@ -1092,7 +1156,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) 
               {/* Creator Bank Accounts / IBAN Review Table */}
               <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 overflow-x-auto">
                 <div className="px-4 py-3 border-b border-zinc-800 bg-zinc-950 text-xs font-extrabold text-cyan-300">
-                  {isAr ? '🏦 مراجعة الحسابات البنكية وشهادات الـ IBAN' : '🏦 Creator Bank Accounts & IBAN Certificates'}
+                  {isAr ? ' مراجعة الحسابات البنكية وشهادات الـ IBAN' : ' Creator Bank Accounts & IBAN Certificates'}
                 </div>
                 <table className="w-full text-xs text-start">
                   <thead className="bg-zinc-950 text-zinc-400 border-b border-zinc-800">
@@ -1221,7 +1285,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) 
                 {/* Admin Team Table */}
                 <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 overflow-x-auto">
                   <div className="px-4 py-3 border-b border-zinc-800 bg-zinc-950 text-xs font-extrabold text-white">
-                    {isAr ? '🛡️ فريق الأدمن الحالي وصلاحياته' : '🛡️ Active Admin Team & Permissions'}
+                    {isAr ? ' فريق الأدمن الحالي وصلاحياته' : ' Active Admin Team & Permissions'}
                   </div>
                   <table className="w-full text-xs text-start">
                     <thead className="bg-zinc-950 text-zinc-400 border-b border-zinc-800">
@@ -1275,7 +1339,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) 
                 {/* All Platform Users & Manual Credit Control */}
                 <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 overflow-x-auto">
                   <div className="px-4 py-3 border-b border-zinc-800 bg-zinc-950 text-xs font-extrabold text-cyan-300">
-                    {isAr ? '👥 مستخدمو ومبدعو المنصة (تحكم مباشر بالكريديت)' : '👥 Platform Users & Creators (Direct Credit Control)'}
+                    {isAr ? ' مستخدمو ومبدعو المنصة (تحكم مباشر بالكريديت)' : ' Platform Users & Creators (Direct Credit Control)'}
                   </div>
                   <table className="w-full text-xs text-start">
                     <thead className="bg-zinc-950 text-zinc-400 border-b border-zinc-800">
@@ -1379,6 +1443,156 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ lang, onBack }) 
                       ))}
                     </tbody>
                   </table>
+                </div>
+              </div>
+            )}
+
+            {/* TAB: RESEND MAIL INBOX, FILTERED DOMTAK EMAILS & REPLIES */}
+            {tab === 'mail' && (
+              <div className="space-y-5">
+                <div className="rounded-2xl bg-gradient-to-r from-violet-950/70 via-zinc-900 to-emerald-950/60 border border-zinc-800 p-5 flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
+                      <Mail className="w-4 h-4" />
+                      {isAr ? 'بريد دُم تَك (إرسال واستقبال وردود عبر Resend)' : 'DomTak Mail (Send, Receive & Reply via Resend)'}
+                    </div>
+                    <p className="text-xs text-zinc-300">
+                      {isAr
+                        ? `الإرسال من: ${mailFrom} • فلتر الاستقبال الحصري لدُم تَك: ${mailAllowed} (يتم تجاهل أي إيميلات لمشاريعك الأخرى تلقائياً).`
+                        : `Sending as: ${mailFrom} • Strict DomTak Inbound Filter: ${mailAllowed} (other projects on your Resend account are automatically ignored).`}
+                    </p>
+                    <p className="text-[11px] font-mono text-cyan-300">
+                      Inbound Webhook: /api/webhooks/resend/inbound
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-3 py-1.5 rounded-full text-xs font-bold border ${
+                        mailConfigured
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                          : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                      }`}
+                    >
+                      {mailConfigured
+                        ? isAr ? 'Resend مربوط وجاهز' : 'Resend Connected'
+                        : isAr ? 'أدخل RESEND_API_KEY في تبويب المفاتيح' : 'Add RESEND_API_KEY in Secrets tab'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setTab('secrets')}
+                      className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-white cursor-pointer"
+                    >
+                      {isAr ? 'إعداد المفتاح' : 'Configure Key'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Compose / Reply Form */}
+                <form onSubmit={handleSendAdminMail} className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                      <Send className="w-4 h-4 text-violet-400" />
+                      {replyingToId
+                        ? isAr ? 'الرد على رسالة واردة' : 'Replying to Inbound Email'
+                        : isAr ? 'إرسال بريد جديد عبر Resend' : 'Compose Email via Resend'}
+                    </h3>
+                    {replyingToId && (
+                      <button
+                        type="button"
+                        onClick={() => setReplyingToId(null)}
+                        className="text-xs text-zinc-400 hover:text-white cursor-pointer"
+                      >
+                        {isAr ? 'إلغاء الرد' : 'Cancel Reply'}
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <input
+                      type="email"
+                      required
+                      value={composeTo}
+                      onChange={(e) => setComposeTo(e.target.value)}
+                      placeholder={isAr ? 'إلى (البريد الإلكتروني)' : 'To (Email Address)'}
+                      className="px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={composeSubject}
+                      onChange={(e) => setComposeSubject(e.target.value)}
+                      placeholder={isAr ? 'الموضوع' : 'Subject'}
+                      className="px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                    />
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={composeBody}
+                    onChange={(e) => setComposeBody(e.target.value)}
+                    placeholder={isAr ? 'اكتب نص الرسالة أو الرد...' : 'Write your message or reply...'}
+                    className="w-full px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white"
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      {isAr ? 'إرسال الآن' : 'Send Now'}
+                    </button>
+                  </div>
+                </form>
+
+                {/* DomTak-Only Inbox & Sent List */}
+                <div className="space-y-2.5">
+                  {emails.length === 0 ? (
+                    <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-8 text-center text-xs text-zinc-400">
+                      {isAr
+                        ? 'لا توجد رسائل واردة أو صادرة لدُم تَك بعد.'
+                        : 'No inbound or outbound DomTak emails yet.'}
+                    </div>
+                  ) : (
+                    emails.map((em) => (
+                      <div key={em.id} className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-4 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                em.direction === 'inbound'
+                                  ? 'bg-cyan-500/20 text-cyan-300'
+                                  : 'bg-emerald-500/20 text-emerald-300'
+                              }`}
+                            >
+                              {em.direction === 'inbound' ? (isAr ? 'وارد' : 'Inbound') : isAr ? 'صادر' : 'Sent'}
+                            </span>
+                            <span className="font-bold text-xs text-white">{em.subject}</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] text-zinc-500">{new Date(em.createdAt).toLocaleString()}</span>
+                            {em.direction === 'inbound' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReplyingToId(em.id);
+                                  setComposeTo(em.fromEmail);
+                                  setComposeSubject(em.subject.startsWith('Re:') ? em.subject : `Re: ${em.subject}`);
+                                  setComposeBody('');
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-[11px] font-bold cursor-pointer"
+                              >
+                                <Reply className="w-3 h-3" /> {isAr ? 'رد' : 'Reply'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-[11px] text-zinc-400">
+                          {isAr ? 'من:' : 'From:'} <span className="text-zinc-200">{em.fromEmail}</span> • {isAr ? 'إلى:' : 'To:'}{' '}
+                          <span className="text-zinc-200">{em.toEmail}</span>
+                        </div>
+                        {em.bodyText && <p className="text-xs text-zinc-300 whitespace-pre-wrap">{em.bodyText}</p>}
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
             )}

@@ -56,7 +56,8 @@ export function decryptSecret(ciphertext) {
 function maskValue(val, isSecret = true) {
   const s = String(val || '').trim();
   if (!s) return '';
-  if (!isSecret) return s;
+  const looksLikeSecret = /^(re_|sk_|rk_|whsec_|AIza|ghp_|dtk_live_)/i.test(s);
+  if (!isSecret && !looksLikeSecret) return s;
   if (s.length <= 8) return '••••••••';
   return `${s.slice(0, 6)}••••${s.slice(-4)}`;
 }
@@ -74,11 +75,14 @@ const DEFAULT_SECRET_SLOTS = [
   { key: 'SMTP_HOST', category: 'smtp', labelEn: 'Email SMTP Host', labelAr: 'سيرفر الإيميل (SMTP Host)', isSecret: 0 },
   { key: 'SMTP_USER', category: 'smtp', labelEn: 'Email SMTP User', labelAr: 'مستخدم الإيميل (SMTP User)', isSecret: 0 },
   { key: 'SMTP_PASS', category: 'smtp', labelEn: 'Email SMTP Password', labelAr: 'كلمة مرور الإيميل (SMTP Pass)', isSecret: 1 },
+  { key: 'RESEND_API_KEY', category: 'resend_email', labelEn: 'Resend API Secret Key (Send & Receive All @domtak.ai)', labelAr: 'مفتاح Resend السري الوحيد (إرسال واستقبال كل إيميلات @domtak.ai)', isSecret: 1 },
   { key: 'R2_ACCOUNT_ID', category: 'cloudflare_edge', labelEn: 'Cloudflare Account ID (R2 Global Edge)', labelAr: 'معرّف حساب Cloudflare (Account ID)', isSecret: 0 },
   { key: 'R2_BUCKET_NAME', category: 'cloudflare_edge', labelEn: 'Cloudflare R2 Bucket Name (e.g. domtak-media)', labelAr: 'اسم حاوية Cloudflare R2 (مثل domtak-media)', isSecret: 0 },
   { key: 'R2_ACCESS_KEY_ID', category: 'cloudflare_edge', labelEn: 'Cloudflare R2 Access Key ID', labelAr: 'مفتاح وصول Cloudflare R2 (Access Key)', isSecret: 0 },
   { key: 'R2_SECRET_ACCESS_KEY', category: 'cloudflare_edge', labelEn: 'Cloudflare R2 Secret Access Key', labelAr: 'المفتاح السري لـ Cloudflare R2', isSecret: 1 },
-  { key: 'CDN_BASE_URL', category: 'cloudflare_edge', labelEn: 'Global Edge Media Domain (e.g. https://media.domtak.ai)', labelAr: 'دومين الميديا العالمي (مثل https://media.domtak.ai)', isSecret: 0 }
+  { key: 'CDN_BASE_URL', category: 'cloudflare_edge', labelEn: 'Global Edge Media Domain (e.g. https://media.domtak.ai)', labelAr: 'دومين الميديا العالمي (مثل https://media.domtak.ai)', isSecret: 0 },
+  { key: 'ISRC_COUNTRY_CODE', category: 'isrc', labelEn: 'Official ISRC Country Code (e.g. US)', labelAr: 'كود الدولة الرسمي للـ ISRC (مثل US)', isSecret: 0 },
+  { key: 'ISRC_REGISTRANT_CODE', category: 'isrc', labelEn: 'Official US ISRC 3-Char Registrant Code (from usisrc.org)', labelAr: 'كود الشركة الرسمي للـ ISRC ذو 3 خانات (من usisrc.org)', isSecret: 0 }
 ];
 
 const DEFAULT_SETTINGS = [

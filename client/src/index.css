@@ -187,13 +187,50 @@ html.light .bg-amber-600 *,
 html.light .bg-black,
 html.light .bg-black *,
 html.light .bg-gradient-to-r.from-violet-500,
+html.light .bg-gradient-to-r.from-violet-500 *,
 html.light .bg-gradient-to-r.from-violet-600,
 html.light .bg-gradient-to-r.from-violet-600 *,
+html.light .bg-gradient-to-r.from-fuchsia-600,
+html.light .bg-gradient-to-r.from-fuchsia-600 *,
+html.light .bg-gradient-to-r.from-emerald-600,
+html.light .bg-gradient-to-r.from-emerald-600 *,
+html.light .bg-gradient-to-r.from-cyan-600,
+html.light .bg-gradient-to-r.from-cyan-600 *,
+html.light .bg-gradient-to-br.from-violet-600,
+html.light .bg-gradient-to-br.from-violet-600 *,
 html.light .bg-gradient-to-t,
 html.light .bg-gradient-to-t *,
 html.light .hero-dark-surface,
-html.light .hero-dark-surface * {
+html.light .hero-dark-surface *,
+html.light [class*="bg-gradient"][class*="-950"],
+html.light [class*="bg-gradient"][class*="-950"] *,
+html.light [class*="bg-gradient"][class*="from-zinc-900"],
+html.light [class*="bg-gradient"][class*="from-zinc-900"] *,
+html.light [class*="bg-gradient"][class*="from-slate-900"],
+html.light [class*="bg-gradient"][class*="from-slate-900"] *,
+html.light [class*="bg-gradient"][class*="from-indigo-900"],
+html.light [class*="bg-gradient"][class*="from-indigo-900"] *,
+html.light [class*="bg-gradient"][class*="from-purple-900"],
+html.light [class*="bg-gradient"][class*="from-purple-900"] * {
   color: #ffffff !important;
+}
+
+/* Keep inputs/selects inside dark gradient banners readable on white input background in Light Mode */
+html.light [class*="bg-gradient"][class*="-950"] input,
+html.light [class*="bg-gradient"][class*="-950"] textarea,
+html.light [class*="bg-gradient"][class*="-950"] select,
+html.light [class*="bg-gradient"][class*="from-zinc-900"] input,
+html.light [class*="bg-gradient"][class*="from-zinc-900"] textarea,
+html.light [class*="bg-gradient"][class*="from-zinc-900"] select {
+  color: #0f172a !important;
+}
+
+/* Keep secondary muted text inside dark gradient banners crisp light-slate instead of dark */
+html.light [class*="bg-gradient"][class*="-950"] .text-zinc-300,
+html.light [class*="bg-gradient"][class*="-950"] .text-zinc-400,
+html.light [class*="bg-gradient"][class*="from-zinc-900"] .text-zinc-300,
+html.light [class*="bg-gradient"][class*="from-zinc-900"] .text-zinc-400 {
+  color: #e2e8f0 !important;
 }
 
 html.light .bg-white.text-black:hover {

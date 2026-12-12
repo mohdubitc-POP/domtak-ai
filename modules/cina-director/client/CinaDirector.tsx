@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Clapperboard,
   Upload,
@@ -11,7 +11,11 @@ import {
   Image as ImageIcon,
   Music,
   Download,
-  Lock
+  Lock,
+  Mic,
+  Square,
+  Send,
+  MessageSquare
 } from 'lucide-react';
 import { DomTakSelect } from './DomTakSelect';
 
@@ -34,6 +38,9 @@ interface BlueprintShot {
   fluxPrompt: string;
   endFluxPrompt?: string;
   ltxPrompt: string;
+  imageUrl?: string;
+  modalImagePath?: string;
+  qc?: { passed?: boolean; reason?: string; issues?: string[]; attempts?: number } | null;
 }
 
 interface CinaDirectorProps {
@@ -50,7 +57,22 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
   apiBase = '/api/cina-director'
 }) => {
   const isAr = lang === 'ar';
-  const [access, setAccess] = useState<{ allowed: boolean; currentTier: string; batchCostCredits: number; balanceCredits: number } | null>(null);
+  const [access, setAccess] = useState<{ allowed: boolean; voiceChatAllowed?: boolean; currentTier: string; batchCostCredits: number; balanceCredits: number } | null>(null);
+  const [chatOpen, setChatOpen] = useState(true);
+  const [chatMessages, setChatMessages] = useState<Array<{ role: 'user' | 'cina'; text: string; action?: string; targetShot?: number | null }>>([
+    {
+      role: 'cina',
+      text: isAr
+        ? 'أهلاً بك مع المخرج سينا 🎬 — احكي معي بالصوت (بأي لهجة عربية أو إنجليزية) أو اكتب فكرتك، وراح أكتبلك السكريبت والأزياء وأعدّل أي لقطة تطلبها خطوة بخطوة!'
+        : 'Welcome to CINA Director 🎬 — speak by voice or type your vision, and I will direct your script, Act wardrobes, and critique/refine any shot step-by-step!'
+    }
+  ]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatSending, setChatSending] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
   const [packId, setPackId] = useState<string | null>(null);
   const [assets, setAssets] = useState<RefAsset[]>([]);
   const [audioAsset, setAudioAsset] = useState<{ filename: string; publicUrl: string } | null>(null);
@@ -61,7 +83,15 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
 
   const [uploading, setUploading] = useState(false);
   const [planning, setPlanning] = useState(false);
-  const [blueprint, setBlueprint] = useState<{ projectTitleAr: string; projectTitleEn: string; directorSummaryAr: string; shots: BlueprintShot[] } | null>(null);
+  const [generatingFrames, setGeneratingFrames] = useState(false);
+  const [rerollingShotNum, setRerollingShotNum] = useState<number | null>(null);
+  const [blueprint, setBlueprint] = useState<{
+    projectTitleAr: string;
+    projectTitleEn: string;
+    directorSummaryAr: string;
+    continuityLedger?: string;
+    shots: BlueprintShot[];
+  } | null>(null);
 
   const [batch, setBatch] = useState<any>(null);
   const [historyBatches, setHistoryBatches] = useState<any[]>([]);
@@ -144,6 +174,67 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     }
   };
 
+  const handlePreviewFrames = async () => {
+    if (!blueprint?.shots?.length) return;
+    setGeneratingFrames(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await fetch(`${apiBase}/preview-frames`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          packId,
+          shots: blueprint.shots,
+          continuityLedger: blueprint.continuityLedger || '',
+          aspectRatio
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to generate preview frames');
+      setBlueprint({ ...blueprint, shots: data.shots });
+      setMsg(
+        isAr
+          ? 'تم توليد وفحص كل صور المشاهد (مع ربط الاستمرارية)! راجع كل صورة، وإذا أعجبك الكل اضغط «اعتماد وريندر الفيديو».'
+          : 'All continuity-chained storyboard frames generated & QC-checked! Review and approve before video rendering.'
+      );
+    } catch (e: any) {
+      setErr(e?.message || 'Preview frame error');
+    } finally {
+      setGeneratingFrames(false);
+    }
+  };
+
+  const handleRegenerateSingleFrame = async (idx: number) => {
+    if (!blueprint?.shots?.[idx]) return;
+    const shot = blueprint.shots[idx];
+    const prevModal = idx > 0 ? (blueprint.shots[idx - 1]?.modalImagePath || null) : null;
+    setRerollingShotNum(shot.shotNumber);
+    setErr(null);
+    try {
+      const res = await fetch(`${apiBase}/regenerate-frame`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          packId,
+          shot,
+          prevShotModalImagePath: prevModal,
+          continuityLedger: blueprint.continuityLedger || '',
+          aspectRatio
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Frame regeneration failed');
+      const next = [...blueprint.shots];
+      next[idx] = data.shot;
+      setBlueprint({ ...blueprint, shots: next });
+    } catch (e: any) {
+      setErr(e?.message || 'Frame regeneration error');
+    } finally {
+      setRerollingShotNum(null);
+    }
+  };
+
   const handleRenderBatch = async () => {
     if (!blueprint?.shots?.length) return;
     setErr(null);
@@ -187,6 +278,92 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
       window.setTimeout(poll, 4000);
     } catch (e: any) {
       setErr(e?.message || 'Batch error');
+    }
+  };
+
+  const handleSendCinaChat = async (overrideText?: string) => {
+    const text = String(overrideText ?? chatInput).trim();
+    if (!text || chatSending) return;
+    setChatInput('');
+    setErr(null);
+    const nextHistory = [...chatMessages, { role: 'user' as const, text }];
+    setChatMessages(nextHistory);
+    setChatSending(true);
+    try {
+      const res = await fetch(`${apiBase}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          packId,
+          message: text,
+          history: nextHistory.slice(-10),
+          currentBlueprint: blueprint,
+          format,
+          aspectRatio
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'CINA chat failed');
+      if (data.updatedBlueprint?.shots?.length) {
+        setBlueprint(data.updatedBlueprint);
+      }
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          role: 'cina',
+          text: data.reply || (isAr ? 'تم التحديث!' : 'Updated!'),
+          action: data.suggestedAction,
+          targetShot: data.targetShotNumber
+        }
+      ]);
+    } catch (e: any) {
+      setErr(e?.message || 'Chat error');
+    } finally {
+      setChatSending(false);
+    }
+  };
+
+  const toggleVoiceRecording = async () => {
+    if (isRecording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setIsRecording(false);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mr = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      mr.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      mr.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(audioChunksRef.current, { type: mr.mimeType || 'audio/webm' });
+        setTranscribing(true);
+        try {
+          const fd = new FormData();
+          fd.append('audio', blob, 'voice-note.webm');
+          const res = await fetch(`${apiBase}/transcribe`, {
+            method: 'POST',
+            headers: authHeaders(),
+            body: fd
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Transcription failed');
+          if (data.transcript) {
+            await handleSendCinaChat(data.transcript);
+          }
+        } catch (e: any) {
+          setErr(e?.message || 'Voice transcription error');
+        } finally {
+          setTranscribing(false);
+        }
+      };
+      mediaRecorderRef.current = mr;
+      mr.start();
+      setIsRecording(true);
+    } catch {
+      setErr(isAr ? 'يرجى السماح بالوصول إلى الميكروفون للتحدث مع المخرج سينا.' : 'Please allow microphone access to speak with CINA.');
     }
   };
 
@@ -246,6 +423,135 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           <AlertCircle className="w-4 h-4 shrink-0" /> {err}
         </div>
       )}
+
+      {/* VIP CINA CONVERSATIONAL VOICE-FIRST DIRECTOR CHAT */}
+      <div className="rounded-3xl bg-zinc-900/95 border border-fuchsia-500/30 p-5 space-y-4 shadow-xl">
+        <div className="flex items-center justify-between flex-wrap gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-fuchsia-600 to-cyan-500 flex items-center justify-center">
+              <MessageSquare className="w-4 h-4 text-white" />
+            </div>
+            <div>
+              <h3 className="text-sm font-black text-white flex items-center gap-2">
+                {isAr ? 'تحدث مع المخرج سينا (صوت أو نص — كل اللهجات)' : 'Talk to CINA Director (Voice & Text)'}
+                <span className="px-2 py-0.5 rounded-full bg-fuchsia-500/20 border border-fuchsia-500/40 text-fuchsia-300 text-[10px] font-extrabold">
+                  VIP VOICE STUDIO
+                </span>
+              </h3>
+              <p className="text-[11px] text-zinc-400">
+                {isAr
+                  ? 'سجّل ملاحظتك الصوتية بأي لهجة عربية أو إنجليزية — سينا يكتب السكريبت، يغيّر الأزياء، وينتقد ويعيد أي لقطة مباشرة.'
+                  : 'Speak naturally in any Arabic dialect or English — CINA writes scripts, updates wardrobes, and critiques/re-rolls any shot live.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setChatOpen((v) => !v)}
+            className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200"
+          >
+            {chatOpen ? (isAr ? 'إخفاء الشات' : 'Hide Chat') : (isAr ? 'فتح شات سينا' : 'Open CINA Chat')}
+          </button>
+        </div>
+
+        {chatOpen && (
+          <>
+            {access && access.voiceChatAllowed === false ? (
+              <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-4 flex items-center gap-3 text-xs text-amber-200 font-bold">
+                <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                {isAr
+                  ? 'شات المخرج سينا الصوتي (VIP Voice Studio) متاح لمشتركي باقات Creator Pro و Studio Label.'
+                  : 'CINA Voice Director Chat requires an active Creator Pro or Studio Label subscription.'}
+              </div>
+            ) : (
+              <>
+                <div className="max-h-72 overflow-y-auto space-y-2.5 pr-1">
+                  {chatMessages.map((m, idx) => (
+                    <div
+                      key={idx}
+                      className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
+                    >
+                      <div
+                        className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
+                          m.role === 'user'
+                            ? 'bg-violet-600/30 border border-violet-500/40 text-white'
+                            : 'bg-zinc-950/90 border border-zinc-800 text-zinc-200'
+                        }`}
+                      >
+                        <div className="text-[10px] font-black mb-1 text-zinc-400">
+                          {m.role === 'user' ? (isAr ? 'أنت' : 'You') : (isAr ? '🎬 المخرج سينا' : '🎬 CINA Director')}
+                        </div>
+                        {m.text}
+                        {m.role === 'cina' && m.action === 'preview_frames' && blueprint && (
+                          <button
+                            type="button"
+                            onClick={handlePreviewFrames}
+                            disabled={generatingFrames}
+                            className="mt-2.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-fuchsia-600 to-cyan-600 text-white text-[11px] font-extrabold flex items-center gap-1.5"
+                          >
+                            <ImageIcon className="w-3.5 h-3.5" />
+                            {isAr ? 'توليد صور المشاهد للمعاينة الآن' : 'Generate Storyboard Keyframes Now'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {(chatSending || transcribing) && (
+                    <div className="flex items-center gap-2 text-xs text-fuchsia-300 font-bold px-2">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      {transcribing
+                        ? (isAr ? 'جاري تحويل صوتك لنص بدقة عبر كل اللهجات...' : 'Transcribing your voice note...')
+                        : (isAr ? 'المخرج سينا يفكّر ويحدّث الخطة...' : 'CINA Director is thinking...')}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={toggleVoiceRecording}
+                    disabled={transcribing || chatSending}
+                    className={`px-3.5 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shrink-0 transition ${
+                      isRecording
+                        ? 'bg-rose-600 hover:bg-rose-500 text-white animate-pulse'
+                        : 'bg-gradient-to-r from-fuchsia-600 to-violet-600 hover:opacity-95 text-white'
+                    }`}
+                  >
+                    {isRecording ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                    {isRecording ? (isAr ? 'إيقاف وإرسال' : 'Stop & Send') : (isAr ? 'احكي بالصوت' : 'Voice')}
+                  </button>
+                  <input
+                    type="text"
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendCinaChat();
+                      }
+                    }}
+                    placeholder={
+                      isAr
+                        ? 'اكتب أو احكي بالصوت لسينا... مثلاً: بدي سكريبت فضائي بـ 3 أزياء مختلفة مع لامبورغيني'
+                        : 'Type or speak to CINA... e.g., Direct a 3-act sci-fi music video with a Lamborghini'
+                    }
+                    className="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-fuchsia-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleSendCinaChat()}
+                    disabled={chatSending || !chatInput.trim()}
+                    className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {isAr ? 'إرسال' : 'Send'}
+                  </button>
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </div>
 
       {/* STEP 1: ZIP / MULTI-FILE ASSET DOCK */}
       <div className="rounded-3xl bg-zinc-900/90 border border-zinc-800 p-5 space-y-4">
@@ -351,18 +657,36 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                 {isAr ? blueprint.projectTitleAr : blueprint.projectTitleEn}
               </h3>
               {blueprint.directorSummaryAr && <p className="text-xs text-zinc-400 mt-0.5">{blueprint.directorSummaryAr}</p>}
+              {blueprint.continuityLedger && (
+                <p className="text-[11px] text-emerald-300/90 mt-1 font-semibold">
+                  🎬 {isAr ? 'دفتر الاستمرارية (Rule #18):' : 'Continuity Ledger:'} {blueprint.continuityLedger}
+                </p>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={handleRenderBatch}
-              disabled={batch?.status === 'running' || (access !== null && !access.allowed)}
-              className="px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-600 hover:opacity-95 text-white font-black text-xs flex items-center gap-2 shadow-xl cursor-pointer disabled:opacity-50"
-            >
-              {batch?.status === 'running' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
-              {isAr
-                ? `🚀 توليد كل الـ ${blueprint.shots.length} مشاهد بالتوازي + Master MP4`
-                : `🚀 Render All ${blueprint.shots.length} Shots in Parallel + Master MP4`}
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={handlePreviewFrames}
+                disabled={generatingFrames || batch?.status === 'running'}
+                className="px-4 py-3 rounded-2xl bg-violet-600 hover:bg-violet-500 text-white font-extrabold text-xs flex items-center gap-2 shadow-lg cursor-pointer disabled:opacity-50"
+              >
+                {generatingFrames ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4" />}
+                {isAr
+                  ? '3) توليد ومعاينة صور المشاهد أولاً (فحص الاستمرارية)'
+                  : '3) Preview & Approve Storyboard Frames First'}
+              </button>
+              <button
+                type="button"
+                onClick={handleRenderBatch}
+                disabled={batch?.status === 'running' || generatingFrames || (access !== null && !access.allowed)}
+                className="px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-600 hover:opacity-95 text-white font-black text-xs flex items-center gap-2 shadow-xl cursor-pointer disabled:opacity-50"
+              >
+                {batch?.status === 'running' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
+                {isAr
+                  ? `4) 🚀 اعتماد الصور وريندر الـ ${blueprint.shots.length} مشاهد + Master MP4`
+                  : `4) 🚀 Approve & Render ${blueprint.shots.length} Shots + Master MP4`}
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -435,6 +759,29 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                     }}
                     className="w-full rounded-xl bg-zinc-900/70 border border-zinc-800 p-2 text-[11px] text-zinc-300"
                   />
+
+                  {sh.imageUrl && (
+                    <div className="rounded-xl overflow-hidden border border-zinc-800 bg-black space-y-1.5 p-2">
+                      <img src={sh.imageUrl} alt={`Shot #${sh.shotNumber}`} className="w-full h-40 object-cover rounded-lg" />
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <span className={sh.qc?.passed === false ? 'text-amber-300 font-bold' : 'text-emerald-400 font-bold'}>
+                          {sh.qc?.passed === false
+                            ? `⚠️ QC: ${sh.qc.reason || 'Needs review'}`
+                            : `✓ Continuity & Blocking QC OK`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleRegenerateSingleFrame(idx)}
+                          disabled={rerollingShotNum === sh.shotNumber || generatingFrames}
+                          className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {rerollingShotNum === sh.shotNumber
+                            ? (isAr ? 'جاري التوليد...' : 'Re-rolling...')
+                            : (isAr ? '🔄 إعادة توليد الصورة' : '🔄 Re-roll Frame')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {liveShot && (
                     <div className="space-y-1.5">

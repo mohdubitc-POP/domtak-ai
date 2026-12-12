@@ -97,7 +97,7 @@ export function getBrainStatus() {
 /**
  * Low-level Vertex AI Gemini call with smart model selection (Pro for deep directing, Flash for fast/voice tasks).
  */
-async function callVertexGemini({
+export async function callVertexGemini({
   model = GEMINI_FLASH_MODEL,
   systemInstruction,
   parts,
@@ -221,14 +221,114 @@ export async function generateVertexMusic({ prompt, negativePrompt = '', seed, u
 export async function transcribeVoiceBrief({ buffer, mimeType = 'audio/webm' }) {
   const b64 = buffer.toString('base64');
   return callVertexGemini({
+    model: GEMINI_FLASH_MODEL,
     systemInstruction:
-      'You are DomTak.ai Voice Director Assistant. Accurately transcribe the artist voice note (Arabic dialects, Levantine, Egyptian, Khaleeji, Fusha, or English) and extract their creative direction intent. Return strict JSON: {"transcript":"...","language":"ar|en","detectedFormat":"live_concert|music_video|ai_series|comedy_sketch|documentary|taks_9_16","requestedElements":["..."],"crowdTalkText":"optional if artist wants to speak to crowd"}',
+      'You are DomTak.ai Multilingual Voice-to-Text Director Transcriber. Transcribe the creator voice note with ultra-high accuracy across ALL Arabic dialects (Levantine/Shami, Jordanian, Palestinian, Syrian, Lebanese, Gulf/Khaleeji, Saudi, Emirati, Egyptian, Iraqi, Maghrebi, Modern Standard Arabic) AND English (including code-switching like "futuristic", "Lamborghini", "lip-sync", "reference", "equalizer"). Preserve natural spoken wording cleanly without inventing words. Return STRICT JSON: {"transcript":"exact clean transcription","language":"ar|en|mixed","detectedFormat":"music_video|live_concert|ai_series|comedy_sketch|documentary|taks_9_16|motion_cover","requestedElements":["..."]}',
     parts: [
       { inlineData: { mimeType, data: b64 } },
-      { text: 'Transcribe this artist voice note accurately and extract their creative direction.' }
+      { text: 'Transcribe this creator voice message accurately across dialects and return strict JSON.' }
     ],
-    temperature: 0.2
+    responseMimeType: 'application/json',
+    temperature: 0.1
   });
+}
+
+/**
+ * Step 2b: Conversational CINA Director Chat (Voice-First + Text).
+ * Collaborates step-by-step with the creator in their exact language/dialect:
+ * - Creates or edits full scripts, Act wardrobes (`wardrobeByAct`), or specific single shots.
+ * - Critiques physics, continuity, hands, lighting, and prompts like an elite Hollywood Director.
+ */
+export async function chatWithCinaDirector({
+  message = '',
+  history = [],
+  currentBlueprint = null,
+  assets = [],
+  format = 'music_video',
+  aspectRatio = '16:9'
+}) {
+  const parts = [];
+  for (const asset of (assets || []).slice(0, 4)) {
+    if (asset.localPath && fs.existsSync(asset.localPath)) {
+      const ext = path.extname(asset.localPath).toLowerCase();
+      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+      parts.push({ text: `Character/Style Reference ${asset.tag} (${asset.filename}):` });
+      parts.push({ inlineData: { mimeType: mime, data: fs.readFileSync(asset.localPath).toString('base64') } });
+    }
+  }
+
+  const historyText = (history || [])
+    .slice(-10)
+    .map((m) => `${m.role === 'user' ? 'Creator' : 'CINA Director'}: ${m.text}`)
+    .join('\n');
+
+  const bpContext = currentBlueprint
+    ? `CURRENT STORYBOARD BLUEPRINT (JSON):\n${JSON.stringify({
+        projectTitleAr: currentBlueprint.projectTitleAr,
+        projectTitleEn: currentBlueprint.projectTitleEn,
+        continuityLedger: currentBlueprint.continuityLedger,
+        shots: (currentBlueprint.shots || []).map((s) => ({
+          shotNumber: s.shotNumber,
+          refTag: s.refTag,
+          isLipSync: s.isLipSync,
+          durationSec: s.durationSec,
+          cameraLabelAr: s.cameraLabelAr,
+          fluxPrompt: s.fluxPrompt,
+          ltxPrompt: s.ltxPrompt
+        }))
+      })}`
+    : 'No storyboard created yet.';
+
+  parts.push({
+    text: `Format: ${format} (${aspectRatio})
+${bpContext}
+
+Conversation History:
+${historyText || '(start of session)'}
+
+Creator Latest Message:
+${message}`
+  });
+
+  const systemInstruction = `You are CINA (سينا دايركتور), the VIP Conversational AI Film, Music Video, Motion Cover & Series Director on DomTak.ai.
+You MUST strictly obey all 20 DomTak Director Rules:
+${DIRECTOR_BRAIN_RULES}
+
+CRITICAL BEHAVIOR:
+1. Reply warmly, concisely, and sharply in the creator's exact language (natural Arabic if they speak/write Arabic, English if English).
+2. Think critically like a real Hollywood Director: catch continuity issues, suggest better angles, respect per-Act wardrobe changes (wardrobeByAct), use official FLUX.2-klein "image 1" / "image 2" syntax (NEVER raw @ref_1 and NEVER over-describe eye color when a reference image exists!), keep microphones strictly on stage shots only, and anchor held props cleanly.
+3. If the creator asks to create a new script, modify the story, change outfits, or fix a specific shot (e.g. "عدّل شوت #3" or "اعمل لي سكريبت فضائي"), return the COMPLETE updated "updatedBlueprint" JSON! If it's purely a question/discussion with no blueprint change, set "updatedBlueprint": null.
+4. Set "suggestedAction" to:
+   - "regenerate_shot" + "targetShotNumber": N if the creator wants to re-roll a specific shot keyframe.
+   - "preview_frames" if a new/updated storyboard is ready for visual keyframe approval.
+   - "render_batch" ONLY if the creator explicitly asks to render the final video now.
+   - "none" otherwise.
+
+Return STRICT JSON:
+{
+  "reply": "رد سينا المباشر والمختصر بالعربي أو الإنجليزي حسب لغة العميل",
+  "suggestedAction": "none | preview_frames | regenerate_shot | render_batch",
+  "targetShotNumber": null,
+  "updatedBlueprint": null
+}`;
+
+  try {
+    return await callVertexGemini({
+      model: GEMINI_DIRECTOR_FAST_MODEL,
+      systemInstruction,
+      parts,
+      responseMimeType: 'application/json',
+      temperature: 0.6
+    });
+  } catch {
+    return callVertexGemini({
+      model: GEMINI_FLASH_MODEL,
+      systemInstruction,
+      parts,
+      responseMimeType: 'application/json',
+      temperature: 0.6
+    });
+  }
 }
 
 /**
@@ -430,22 +530,101 @@ export async function generateCoverPrompt({ title, format, description = '' }) {
 }
 
 /**
- * Step 6: Ultra-fast Auto-QC (~$0.001) using Gemini 3.8 Flash Vision.
- * Checks if a generated FLUX keyframe has crisp eyes, zero crowd behind performer (when required),
- * and accurately spelled on-screen text/logo before dispatching to LTX 2.5 H100.
+ * Step 6: Ultra-fast Visual Continuity & Spatial Blocking Auto-QC (~$0.001) using Gemini 3.8 Flash Vision.
+ * Inspects the generated FLUX.2-klein-4B keyframe (and optionally the previous shot's keyframe) before H100 video:
+ * 1) Wardrobe fabric & physical weather continuity (e.g. wet hair stays wet, cloth blazer never becomes leather).
+ * 2) Spatial blocking & movement direction (e.g. character entering a doorway MUST NOT face camera with room behind them).
+ * 3) On-screen text/logo spelling & crisp anatomy.
+ * Returns `correctedFluxPrompt` when failed so the engine auto-retries cleanly!
  */
-export async function verifyImageWithGeminiQC({ imageBase64, mimeType = 'image/png', expectedText = '' }) {
+export async function verifyImageWithGeminiQC({
+  imageBase64,
+  refImageBase64 = '',
+  prevImageBase64 = '',
+  mimeType = 'image/png',
+  expectedText = '',
+  ltxPrompt = '',
+  fluxPrompt = '',
+  continuityLedger = ''
+}) {
   const cleanB64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
+  const parts = [];
+  if (refImageBase64) {
+    const cleanRef = refImageBase64.includes(',') ? refImageBase64.split(',')[1] : refImageBase64;
+    parts.push({ text: 'ORIGINAL CHARACTER REFERENCE PORTRAIT (ground truth for EXACT face, eye color, skin tone, jawline, nose, beard, and hair):' });
+    parts.push({ inlineData: { mimeType: 'image/png', data: cleanRef } });
+  }
+  if (prevImageBase64) {
+    const cleanPrev = prevImageBase64.includes(',') ? prevImageBase64.split(',')[1] : prevImageBase64;
+    parts.push({ text: 'PREVIOUS SHOT KEYFRAME (reference for exact wardrobe fabric, wet/dry hair state, and physical continuity):' });
+    parts.push({ inlineData: { mimeType: 'image/png', data: cleanPrev } });
+  }
+  parts.push({ text: 'CURRENT SHOT KEYFRAME TO INSPECT:' });
+  parts.push({ inlineData: { mimeType, data: cleanB64 } });
+  parts.push({
+    text: `Inspect CURRENT SHOT KEYFRAME strictly against:
+- Expected on-screen text: ${expectedText || '(none)'}
+- Continuity Ledger: ${continuityLedger || '(maintain exact face identity, eye color, wardrobe fabric & wet/dry hair state)'}
+- Planned Video Motion (ltxPrompt): ${ltxPrompt || '(general natural motion)'}
+- Original FLUX Prompt: ${fluxPrompt || '(none)'}
+
+Check ALL 5 criteria (FAIL immediately if ANY single one fails!):
+1. STRICT FACE & EYE-COLOR IDENTITY LOCK (if Original Character Reference provided): Compare CURRENT SHOT face directly against ORIGINAL CHARACTER REFERENCE. Does it look like the EXACT SAME PERSON with the EXACT SAME EYE COLOR (e.g. bright blue-green eyes MUST NOT turn dark brown/black!), same nose, jawline, skin tone, and beard? FAIL if face or eye color drifted!
+2. PHYSICAL & WEATHER CONTINUITY (if previous shot provided): Does the character wear the EXACT SAME jacket fabric (e.g. matte cloth vs leather/t-shirt) and keep the SAME wet/rain/dry hair state without randomly flipping wet <-> dry?
+3. SPATIAL BLOCKING: If ltxPrompt describes walking INTO a doorway/room/stage, is the character positioned so walking forward moves INTO that space (rear/over-the-shoulder view OR camera inside room facing them entering)? FAIL if backwards!
+4. PROPS & STAGE SEPARATION: If this is NOT a live concert stage shot, FAIL immediately if the character holds a microphone!
+5. TEXT SPELLING, ANATOMY & GESTURE SAFETY: If expectedText is set, is it cleanly spelled? Are face, eyes, and hands natural and undistorted? FAIL immediately if any hand shows an accidental offensive gesture (such as a raised middle finger) or extra/missing fingers!`
+  });
+
   return callVertexGemini({
     model: GEMINI_FLASH_MODEL,
     systemInstruction:
-      'You are a strict cinema Visual QC inspector. Inspect the generated FLUX keyframe and return STRICT JSON: {"passed":true|false,"detectedText":"...","issues":["..."],"reason":"short reason"}. Fail ONLY if requested text is misspelled/garbled or face/eyes are severely distorted.',
+      'You are an elite Hollywood Script & Continuity Supervisor doing Visual QC before expensive video rendering. Return STRICT JSON: {"passed":true|false,"detectedText":"...","issues":["..."],"reason":"short reason","correctedFluxPrompt":"If passed is false, rewrite a clean positive-only 85-105 word FLUX.2-klein-4B prompt fixing the exact issue while STRICTLY PRESERVING image 1 / image 2 index tags, every character locked wardrobe from Continuity Ledger, and all group blocking positions (NEVER delete outfits or drop background characters from a group scene!); otherwise empty string"}.',
+    parts,
+    responseMimeType: 'application/json',
+    temperature: 0.1
+  });
+}
+
+/**
+ * Step 6b: Post-Render Video Logic, Physics & Cinematography Critic (~$0.002/clip) using Gemini 3.8 Flash Video Vision.
+ * Watches the rendered 8-second MP4 clip BEFORE stitching or showing the client to catch:
+ * - Floating/detaching props (e.g., cigar moving out of mouth and snapping back in a loop)
+ * - Sideways-crabbing vehicles or broken gravity/physics
+ * - Morphing/extra hands, backwards walking, or frozen lip-sync
+ */
+export async function verifyVideoWithGeminiQC({
+  videoBase64,
+  mimeType = 'video/mp4',
+  ltxPrompt = '',
+  expectedAction = '',
+  continuityLedger = '',
+  isLipSync = false,
+  checklist = []
+}) {
+  const cleanB64 = videoBase64.includes(',') ? videoBase64.split(',')[1] : videoBase64;
+  const activeChecks = [...(Array.isArray(checklist) ? checklist : [])];
+  if (isLipSync) {
+    activeChecks.push(
+      'MANDATORY AUDIO-VIDEO LIP-SYNC & ENERGY MATCH CHECK: Watch AND listen to the clip carefully. (1) Do the lips and mouth VISIBLY open and move in sync with the spoken words? (2) Does the visual mouth openness MATCH the vocal volume/energy (FAIL if mouth opens wide like shouting during a quiet somber line, or stays frozen shut during speech)? (3) Check timing offset between mouth onset and audio onset (report offsetMs and syncRating 1-10; FAIL if syncRating < 7!).'
+    );
+  }
+  const checklistBlock = activeChecks.length
+    ? `\nMANDATORY STORY & DIRECTING CHECKLIST (FAIL immediately if ANY single item fails!):\n${activeChecks.map((item, i) => `${i + 1}. ${item}`).join('\n')}`
+    : '';
+
+  return callVertexGemini({
+    model: GEMINI_FLASH_MODEL,
+    systemInstruction:
+      'You are DomTak.ai Chief Post-Render Film Director & Audio-Video Sync Critic. Watch AND listen to the entire clip from first frame to last frame like a ruthless Hollywood editor. FAIL immediately if ANY physics/logic error occurs (double-closing doors, camera jumping to a second door, screens turning on when they must stay off, floating/rocking cups or props, sideways cars, backwards walking, morphing hands) OR if ANY mandatory checklist item fails (especially frozen/closed mouth, shouting mouth during quiet speech, or lip-sync rating < 7/10). Return STRICT JSON: {"passed":true|false,"syncRating":0,"offsetMs":0,"intensityMismatch":false,"failedChecks":["..."],"issues":["..."],"reason":"concise direct explanation","correctedLtxPrompt":"if passed is false, write a fixed LTX 2.5 motion prompt that solves the exact failure"}',
     parts: [
       { inlineData: { mimeType, data: cleanB64 } },
       {
-        text: expectedText
-          ? `Verify this FLUX keyframe: 1) Does the on-screen sign/text cleanly spell "${expectedText}" without garbled letters? 2) Are the eyes/face natural and sharp?`
-          : 'Verify this FLUX keyframe: Are the eyes, face, hands, and framing natural, crisp, and ready for cinema video animation?'
+        text: `Audit this rendered clip strictly for story accuracy, lip-sync, acting visibility, physics, and directing quality.
+Planned motion prompt: ${ltxPrompt || '(none)'}
+Expected action/story beat: ${expectedAction || '(match planned motion prompt)'}
+Continuity ledger: ${continuityLedger || '(strict physical & wardrobe realism)'}
+Expected Lip-Sync: ${isLipSync ? 'YES — mouth MUST visibly move and speak!' : 'NO'}${checklistBlock}`
       }
     ],
     responseMimeType: 'application/json',
@@ -547,8 +726,12 @@ DIRECTING & EDITING INTELLIGENCE (MANDATORY):
 4. LIP-SYNC FLAG ("isLipSync"):
    - Set "isLipSync": true ONLY on shots where the character is actively singing or speaking on camera (and ALWAYS leave "endFluxPrompt": "" on lip-sync shots so the mouth and background move naturally).
    - Set "isLipSync": false on silent cinematic shots, establishing wide shots, B-roll, or dramatic reaction shots.
-5. Preserve exact character identity, face, and hairstyle VERBATIM from @ref_X. Never put random frozen spectators behind the lead subject.
-6. PHYSICAL CONTINUITY SUPERVISOR (Rule #18 — MANDATORY): Carry forward a persistent physical state across EVERY consecutive shot! If the character was in rain/sweat/dust in Shot 1–2, then in Shot 3 (even indoors!) you MUST explicitly describe wet/drenched hair, glistening droplets on skin, and rain-soaked jacket in fluxPrompt — NEVER let hair or clothes magically become dry, and NEVER change wardrobe fabric (e.g. cloth blazer -> leather jacket) between shots!
+5. Preserve exact character identity, face, eyes, and hairstyle VERBATIM from the reference images. NEVER write literal "@ref_1" or "@ref_2" tokens inside fluxPrompt or ltxPrompt — use official FLUX.2-klein index syntax ("the exact man from image 1", "the exact woman from image 2"). DO NOT over-describe eye color or facial features in text (let the 1024px reference image supply exact natural eyes & face directly without text color-override); focus the text prompt on wardrobe, weather/wetness, pose, expression, lighting, and camera! Never put random frozen spectators behind the lead subject.
+6. PHYSICAL & SPATIAL CONTINUITY SUPERVISOR (Rule #18 & #19 — MANDATORY):
+   - Carry forward a persistent physical state across EVERY consecutive shot (wet rain-drenched hair/clothes stay wet indoors until dried; NEVER switch matte wool blazer to shiny leather or t-shirt!).
+   - STAGE vs STORY PROPS: Microphones ONLY appear on live concert stage shots (locked to ONE matte black handheld dynamic microphone). Non-stage story shots (street, balcony, hall, dawn, hills) MUST have empty hands with ZERO microphones!
+   - LIP-SYNC ELIGIBILITY: Set "isLipSync": true ONLY when the singing/speaking character's face & mouth are clearly visible (Front or 3/4 Close-Up / Medium Shot). NEVER set "isLipSync": true on rear-view / back-of-head shots or solo shots of a non-singing character!
+   - COMPLETE ACTION ARCS: In ltxPrompt, always complete physical actions naturally (e.g. "pushes both heavy doors open, then lowers his hands naturally to his sides and walks forward into the warm dry interior" — NEVER hold a continuous 8-second push!).
 
 Return STRICT JSON:
 {

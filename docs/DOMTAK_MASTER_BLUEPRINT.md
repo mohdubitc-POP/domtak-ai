@@ -334,3 +334,40 @@ Designed so creators can leave and return anytime (`يروح ويرجع`) with d
 
 
 
+
+
+---
+
+## 9. DomTak Motion Visualizer & Visual Style Studio (Economy Tier — `~$0.10/song`)
+A high-margin, instant creator product alongside the Pro 39-shot CINA Director Music Video tier:
+1. **Curated Visual Style Presets (DB-driven via `/admin`):**
+   - Arabic Pop-Art Acrylic, Sci-Fi Cyberpunk Neon, 35mm Hollywood Neo-Noir, Oriental Fine Oil Painting, 3D Stylized Animation, Dreamy Anime, Monochrome Luxury Editorial, Golden Desert Surrealism (+ custom Style Transfer via `image 1` / `image 2`).
+2. **Creator Custom Add-ons:** User chooses style + custom prompt + optional visual effects (floating musical notes, curling smoke, stardust, rain, artist face lock).
+3. **Seamless 8s Motion Loop (`LTX 2.5`, `firstEqualsLast: true`):** Single `$0.08` GPU loop stretched seamlessly across the full 3–5 minute song on CPU (`$0.00` extra GPU), or optional 3-Act 3-loop pack (`$0.24`).
+4. **Beat-Synced Audio-Reactive Equalizer Options (Creator-selectable, `$0.00` CPU FFmpeg / FFT):**
+   - `None` (Clean Artwork)
+   - `Bottom Beat Bars` (Glowing spectrum bars reacting directly to real-time bass/beat frequencies)
+   - `Circular Bass Pulse` (Radial ring pulsing on every kick/beat)
+   - `Minimal Mirror Wave` (Sleek symmetrical waveform matching track energy)
+5. **Smart 3-Step Creator Wizard UX:**
+   - **Step 1 (Style & Prompt):** Upload audio / pick duration + select Style Preset + write custom prompt/elements -> Generate instant preview cover (`$0.005`, ~4s).
+   - **Step 2 (Approve & Choose Mode):** Creator inspects & approves the cover (or re-rolls), then picks **Static Cover + Beat Equalizer** (`$0.00` GPU, ~5s) OR **Seamless Animated Motion Cover + Beat Equalizer** (`$0.08` GPU, ~45s) + chooses Equalizer style (`None` / `Bottom Beat Bars` / `Circular Bass Pulse` / `Minimal Mirror Wave`).
+   - **Step 3 (Instant Publish):** Auto-renders Full HD 1080p + HLS ABR + DomTak Outro directly to Cloudflare Global Edge (`media.domtak.ai`).
+
+
+---
+
+## 10. Per-Project Full Asset Retention & Storage-Tier Auto-Cleanup (Muse-Style Editing)
+Every CINA Director project archives ALL intermediate and final assets on Cloudflare R2 (`media.domtak.ai/cina/<projectId>/`):
+- Uploaded references (`refs/`), Director script JSON (`plan.json`), audio stems (`stems/`), individual approved keyframes (`keyframes/shot_XX.png`), individual rendered clips (`shots/shot_XX.mp4`), and Final Master MP4 + HLS ABR (`master.mp4`, `hls/master.m3u8`).
+- **Retention & Auto-Expiry Policy (100% DB-driven via `/admin` plan tiers):**
+  - While active + during the plan's **Edit Window** (e.g., `7 days` Starter / `30 days` Pro / `90 days` Studio), ALL individual shots & keyframes remain instantly available so the creator can re-roll or edit **any single shot** and re-stitch in `0.2s`.
+  - After the Edit Window expires (or when approaching the client's storage quota), raw intermediate clips/keyframes are automatically pruned while the **Final Master MP4 + HLS** remains preserved within the client's permanent storage capacity.
+
+---
+
+## 11. CINA Conversational Voice-First Director (`الباقة المميزة` — Chat + Audio-to-Text Workspace)
+An interactive, voice-enabled Director Chat experience inside DomTak.ai (mirroring real director-to-client collaboration):
+- **Voice-to-Text (`transcribeVoiceBrief` in `vertexBrain.js`) + Text Chat:** Creators speak naturally in Arabic dialects or English directly to **CINA (`سينا`)** to brainstorm concepts, change scripts, request Act-level wardrobe changes (`wardrobeByAct`), or critique any specific shot (*"أعد لي شوت #05 بزاوية 3/4"*).
+- **Live Visual Cards Inside Chat:** CINA outputs storyboard cards, numbered keyframe approval grids, single-shot previews, and final HLS/MP4 players directly inline in the chat thread.
+- **Autonomous Visual Critic (`Ref-vs-Frame Identity & Continuity QC`):** CINA proactively inspects EVERY generated frame against the original character reference + previous shot (catching face/eye drift, baldness, wet/dry hair flips, backwards walking, stray microphones, deformed hands, or offensive finger gestures) and auto-fixes or flags issues directly to the creator in chat before spending H100 video credits.

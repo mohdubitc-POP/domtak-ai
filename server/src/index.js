@@ -9,10 +9,10 @@ import { promisify } from 'util';
 import { fileURLToPath } from 'url';
 import { v4 as uuidv4 } from 'uuid';
 import { db, rawDb, mapArtistRow, mapTrackRow } from './db.js';
-import { generateHlsAbrPackage } from './hls.js';
+import { generateHlsAbrPackage, transcodeAndPublishHlsToEdge } from './hls.js';
 import { signJwt, verifyJwt } from './jwt.js';
 import { aiModerateSubmission, aiTriageTakedown, computeFileSha256 } from './aiAutomation.js';
-import { createSignedUploadUrl, getStorageStatus } from './storage.js';
+import { createSignedUploadUrl, getStorageStatus, uploadToEdgeStorage } from './storage.js';
 import { bootstrapPostgresSchema, flushPostgresWrites, getPostgresStatus } from './postgres.js';
 import { decideAdForListener } from './adEngine.js';
 import { compileDomTakPrompts, dispatchToModalEngine, getMediaEngineStatus } from './mediaEngine.js';
@@ -61,6 +61,11 @@ import {
   startSceneRenderJob
 } from './modalBridge.js';
 import {
+  generateStudioCover,
+  getStudioCoverCatalogPayload,
+  renderBeatEqualizerVideo
+} from './visualizerStudio.js';
+import {
   chargeCredits,
   deleteDiscount,
   deletePack,
@@ -78,6 +83,13 @@ import {
   upsertService,
   validatePromoCode
 } from './creditsKyc.js';
+import {
+  getResendConfig,
+  processResendInboundWebhook,
+  sendDomTakEmail,
+  syncResendInbox
+} from './resendMail.js';
+import { detectEmailLang, renderPinEmail } from './emailTemplates.js';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -111,6 +123,7 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), (req,
 });
 
 app.use(express.json());
+app.use('/uploads', express.static(UPLOADS_DIR));
 
 // Embedded Stripe Elements PaymentIntent API (Publishable + Secret Key — works with or without Webhook!)
 app.get('/api/stripe/config', (_req, res) => {
@@ -218,13 +231,15 @@ function mapUserRow(u) {
 // Multer storage for audio, full video, cover art, and ad creatives
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    if (file.fieldname === 'cover') return cb(null, COVERS_DIR);
+    if (file.fieldname === 'cover' || file.fieldname === 'avatar' || file.fieldname === 'banner') return cb(null, COVERS_DIR);
     if (file.fieldname === 'creativeMedia') return cb(null, ADS_DIR);
     cb(null, file.mimetype.startsWith('video/') ? VIDEO_DIR : AUDIO_DIR);
   },
   filename: (req, file, cb) => {
     const defaultExt =
-      file.fieldname === 'cover' ? '.jpg' : file.mimetype.startsWith('video/') ? '.mp4' : '.mp3';
+      file.fieldname === 'cover' || file.fieldname === 'avatar' || file.fieldname === 'banner'
+        ? '.jpg'
+        : file.mimetype.startsWith('video/') ? '.mp4' : '.mp3';
     const ext = path.extname(file.originalname) || defaultExt;
     cb(null, `${uuidv4()}${ext}`);
   }
@@ -707,14 +722,18 @@ app.use(
 
 // --- TRACKS & RELEASES API ---
 app.get('/api/tracks', (req, res) => {
-  const { q, genre, category, artistId, videoOnly } = req.query;
+  const { q, genre, category, artistId, videoOnly, includeUnpublished } = req.query;
   const conditions = [];
   const params = [];
 
+  if (includeUnpublished !== 'true') {
+    conditions.push("(visibility = 'public' OR visibility IS NULL OR (visibility = 'scheduled' AND scheduled_at <= ?))");
+    params.push(new Date().toISOString());
+  }
   if (q) {
-    conditions.push('(LOWER(title) LIKE ? OR LOWER(artist_name) LIKE ? OR LOWER(genre) LIKE ? OR LOWER(category) LIKE ?)');
+    conditions.push('(LOWER(title) LIKE ? OR LOWER(artist_name) LIKE ? OR LOWER(genre) LIKE ? OR LOWER(category) LIKE ? OR LOWER(hashtags) LIKE ? OR LOWER(description) LIKE ?)');
     const like = `%${String(q).toLowerCase()}%`;
-    params.push(like, like, like, like);
+    params.push(like, like, like, like, like, like);
   }
   if (genre && genre !== 'All') {
     conditions.push('LOWER(genre) = ?');
@@ -739,6 +758,209 @@ app.get('/api/tracks', (req, res) => {
   const tracks = rows.map((r) => mapTrackRow(r, splitStmt.all(r.id)));
   res.json({ tracks });
 });
+
+// --- GLOBAL DDEX / IFPI STANDARD: ALBUMS & EPs (UPC at Album level + Unique QTB2A ISRC per Track/Video) ---
+app.get('/api/albums', (req, res) => {
+  const { artistId } = req.query;
+  const rows = artistId
+    ? db.prepare('SELECT * FROM albums WHERE artist_id = ? ORDER BY created_at DESC').all(String(artistId))
+    : db.prepare('SELECT * FROM albums ORDER BY created_at DESC').all();
+
+  const trackStmt = db.prepare(
+    'SELECT id, title, artist_id, artist_name, isrc, has_video, duration_sec, cover_url, track_number, category, created_at FROM tracks WHERE album_id = ? ORDER BY track_number ASC, created_at ASC'
+  );
+
+  const albums = rows.map((a) => ({
+    id: a.id,
+    artistId: a.artist_id,
+    artistName: a.artist_name,
+    title: a.title,
+    releaseType: a.release_type,
+    upcCode: a.upc_code,
+    catalogNumber: a.catalog_number,
+    coverUrl: a.cover_url,
+    genre: a.genre,
+    releaseYear: a.release_year,
+    description: a.description,
+    createdAt: a.created_at,
+    tracks: trackStmt.all(a.id).map((t) => ({
+      id: t.id,
+      title: t.title,
+      artistId: t.artist_id,
+      artistName: t.artist_name,
+      isrc: t.isrc,
+      hasVideo: Boolean(t.has_video),
+      durationSec: t.duration_sec,
+      coverUrl: t.cover_url,
+      trackNumber: t.track_number || 1,
+      category: t.category,
+      createdAt: t.created_at
+    }))
+  }));
+
+  res.json({ albums });
+});
+
+app.post('/api/albums', requireAuth, (req, res) => {
+  try {
+    const {
+      artistId,
+      title,
+      releaseType = 'Album',
+      upcCode = '',
+      genre = 'Pop',
+      releaseYear = new Date().getFullYear(),
+      description = '',
+      coverUrl = null
+    } = req.body || {};
+
+    if (!artistId || !String(title || '').trim()) {
+      return res.status(400).json({ error: 'Artist and Album title are required.' });
+    }
+    const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(String(artistId));
+    if (!artist) {
+      return res.status(404).json({ error: 'Artist not found.' });
+    }
+
+    const id = `alb-${uuidv4().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    const yy = String(new Date().getFullYear()).slice(-2);
+    const albCount = db.prepare('SELECT COUNT(*) AS c FROM albums').get().c + 1;
+    const catalogNumber = `DTK-ALB-${yy}-${String(albCount).padStart(4, '0')}`;
+    const autoUpc = `840${yy}${String(albCount).padStart(6, '0')}1`;
+    const cleanType = ['Album', 'EP', 'Single'].includes(releaseType) ? releaseType : 'Album';
+
+    db.prepare(`
+      INSERT INTO albums (
+        id, artist_id, artist_name, title, release_type, upc_code, catalog_number, cover_url, genre, release_year, description, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      artist.id,
+      artist.name,
+      String(title).trim(),
+      cleanType,
+      String(upcCode || '').trim() || autoUpc,
+      catalogNumber,
+      coverUrl || artist.avatar_url || null,
+      String(genre || artist.genre || 'Pop').trim(),
+      Number(releaseYear) || new Date().getFullYear(),
+      String(description || '').trim(),
+      now
+    );
+
+    const created = db.prepare('SELECT * FROM albums WHERE id = ?').get(id);
+    res.status(201).json({
+      ok: true,
+      album: {
+        id: created.id,
+        artistId: created.artist_id,
+        artistName: created.artist_name,
+        title: created.title,
+        releaseType: created.release_type,
+        upcCode: created.upc_code,
+        catalogNumber: created.catalog_number,
+        coverUrl: created.cover_url,
+        genre: created.genre,
+        releaseYear: created.release_year,
+        description: created.description,
+        createdAt: created.created_at,
+        tracks: []
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Failed to create album' });
+  }
+});
+
+app.delete('/api/albums/:id', requireAuth, (req, res) => {
+  const { id } = req.params;
+  db.prepare('UPDATE tracks SET album_id = NULL WHERE album_id = ?').run(id);
+  db.prepare('DELETE FROM albums WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+
+// Smart Cover & Beat-Synced Equalizer Visualizer Studio (Creator All-in-One)
+app.get('/api/studio/cover-styles', (_req, res) => {
+  res.json(getStudioCoverCatalogPayload());
+});
+
+app.post('/api/studio/generate-cover', requireAuth, async (req, res) => {
+  try {
+    const { styleId, userPrompt, aspectRatio = '16:9', reserveEqualizerSpace = true } = req.body || {};
+    const result = await generateStudioCover({
+      styleId,
+      userPrompt,
+      aspectRatio,
+      reserveEqualizerSpace,
+      uploadsRoot: UPLOADS_DIR
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Cover generation failed' });
+  }
+});
+
+app.post(
+  '/api/studio/render-visualizer',
+  requireAuth,
+  upload.fields([
+    { name: 'audio', maxCount: 1 },
+    { name: 'cover', maxCount: 1 }
+  ]),
+  async (req, res) => {
+    try {
+      const files = req.files || {};
+      const audioFile = files.audio?.[0];
+      const coverFile = files.cover?.[0];
+      const {
+        coverUrl = '',
+        equalizerStyle = 'bottom_bars',
+        equalizerColor = 'cyan',
+        maxDurationSec = null
+      } = req.body || {};
+
+      if (!audioFile) {
+        return res.status(400).json({ error: 'Please upload an audio track (MP3/WAV/FLAC) first.' });
+      }
+
+      let resolvedCoverPath = coverFile?.path || '';
+      if (!resolvedCoverPath && coverUrl) {
+        // Resolve local /uploads/... or /images/... cover URL safely
+        const cleanRel = String(coverUrl).replace(/^\/+/, '');
+        if (cleanRel.startsWith('uploads/')) {
+          const candidate = path.resolve(UPLOADS_DIR, cleanRel.replace(/^uploads\//, ''));
+          if (candidate.startsWith(path.resolve(UPLOADS_DIR)) && fs.existsSync(candidate)) {
+            resolvedCoverPath = candidate;
+          }
+        } else if (cleanRel.startsWith('images/')) {
+          const publicDir = path.resolve(__dirname, '../../client/public');
+          const candidate = path.resolve(publicDir, cleanRel);
+          if (candidate.startsWith(publicDir) && fs.existsSync(candidate)) {
+            resolvedCoverPath = candidate;
+          }
+        }
+      }
+
+      if (!resolvedCoverPath || !fs.existsSync(resolvedCoverPath)) {
+        return res.status(400).json({ error: 'Please upload or generate a cover image first.' });
+      }
+
+      const result = await renderBeatEqualizerVideo({
+        audioPath: audioFile.path,
+        coverPath: resolvedCoverPath,
+        equalizerStyle,
+        equalizerColor,
+        uploadsRoot: UPLOADS_DIR,
+        maxDurationSec: maxDurationSec ? Number(maxDurationSec) : null
+      });
+
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err?.message || 'Visualizer render failed' });
+    }
+  }
+);
 
 app.post(
   '/api/tracks/upload',
@@ -780,7 +1002,14 @@ app.post(
         humanContribution = 'Curated & Mastered by Creator',
         licensePriceUsd = '29',
         commercialRightsConfirmed = 'true',
-        splitsJson = ''
+        splitsJson = '',
+        description = '',
+        hashtags = '',
+        lyrics = '',
+        visibility = 'public',
+        scheduledAt = '',
+        commentsEnabled = 'true',
+        identifaiAssetId = ''
       } = req.body;
 
       if (!title || !artistId) {
@@ -843,15 +1072,17 @@ app.post(
         const extractedAudioPath = path.join(AUDIO_DIR, extractedAudioName);
         const hlsOutDir = path.join(HLS_DIR, videoSlug);
 
-        // Extract Car-Mode MP3 + Generate Real HLS Adaptive Bitrate (720p + 480p)
-        await Promise.all([
+        // Extract Car-Mode MP3 + Generate Real GCP CPU HLS Adaptive Bitrate (4K HDR10 / 1080p / 720p / 480p / 360p) -> Cloudflare R2
+        const [, hlsResult] = await Promise.all([
           extractAudioFromVideo(videoPath, extractedAudioPath),
-          generateHlsAbrPackage(videoPath, hlsOutDir)
+          transcodeAndPublishHlsToEdge(videoPath, hlsOutDir, videoSlug)
         ]);
         durationSec = await getDurationSec(videoPath);
-        videoUrl = `/api/stream/video/${videoFilename}`;
-        hlsUrl = `/api/stream/hls/${videoSlug}/master.m3u8`;
-        audioUrl = `/api/stream/audio/${extractedAudioName}`;
+        const edgeVideoUrl = await uploadToEdgeStorage(videoPath, `video/${videoFilename}`, 'video/mp4').catch(() => null);
+        const edgeAudioUrl = await uploadToEdgeStorage(extractedAudioPath, `audio/${extractedAudioName}`, 'audio/mpeg').catch(() => null);
+        videoUrl = edgeVideoUrl || `/api/stream/video/${videoFilename}`;
+        hlsUrl = hlsResult.hlsUrl || `/api/stream/hls/${videoSlug}/master.m3u8`;
+        audioUrl = edgeAudioUrl || `/api/stream/audio/${extractedAudioName}`;
       } else {
         const audioFilename = mediaFile.filename;
         durationSec = await getDurationSec(path.join(AUDIO_DIR, audioFilename));
@@ -871,11 +1102,31 @@ app.post(
 
       const releaseId = `rel-${uuidv4().slice(0, 8)}`;
       const trackId = `track-${uuidv4().slice(0, 8)}`;
-      const isrcCountry = (process.env.ISRC_COUNTRY_CODE || 'DT').toUpperCase().slice(0, 2);
-      const isrcReg = (process.env.ISRC_REGISTRANT_CODE || 'AI0').toUpperCase().slice(0, 3);
-      const yy = String(new Date().getFullYear()).slice(-2);
-      const seqNum = String(count + 1).padStart(5, '0');
-      const autoIsrc = `${isrcCountry}-${isrcReg}-${yy}-${seqNum}`;
+      // ISRC is strictly OPTIONAL per creator choice:
+      // - isrcMode === 'none' -> '' (IDENTAY.com certification only, does NOT consume a QTB2A sequence number!)
+      // - isrcMode === 'custom' -> validates strict ISO 3901 (CC-XXX-YY-NNNNN or 12 alphanumeric chars)
+      // - isrcMode === 'auto_domtak' -> allocates next monotonic official QT-B2A-YY-NNNNN from isrc_sequences
+      const rawIsrcMode = String(req.body.isrcMode || (String(isrc || '').trim() ? 'custom' : 'none')).trim();
+      let finalIsrc = '';
+      if (rawIsrcMode === 'custom') {
+        const cleaned = String(isrc || '').trim().toUpperCase().replace(/\s+/g, '');
+        const compact = cleaned.replace(/-/g, '');
+        if (!/^[A-Z]{2}[A-Z0-9]{3}[0-9]{2}[0-9]{5}$/.test(compact)) {
+          return res.status(400).json({
+            error: 'Invalid ISRC format. Global ISO 3901 standard requires 12 characters: CC-XXX-YY-NNNNN (e.g. QT-B2A-26-00001).'
+          });
+        }
+        finalIsrc = `${compact.slice(0, 2)}-${compact.slice(2, 5)}-${compact.slice(5, 7)}-${compact.slice(7, 12)}`;
+      } else if (rawIsrcMode === 'auto_domtak') {
+        const isrcCountry = (getDecryptedSecret('ISRC_COUNTRY_CODE') || process.env.ISRC_COUNTRY_CODE || 'QT').toUpperCase().slice(0, 2);
+        const isrcReg = (getDecryptedSecret('ISRC_REGISTRANT_CODE') || process.env.ISRC_REGISTRANT_CODE || 'B2A').toUpperCase().slice(0, 3);
+        const yy = String(new Date().getFullYear()).slice(-2);
+        db.prepare('INSERT OR IGNORE INTO isrc_sequences (year_two, last_seq) VALUES (?, 0)').run(yy);
+        db.prepare('UPDATE isrc_sequences SET last_seq = last_seq + 1 WHERE year_two = ?').run(yy);
+        const nextSeq = db.prepare('SELECT last_seq FROM isrc_sequences WHERE year_two = ?').get(yy).last_seq;
+        const seqNum = String(nextSeq).padStart(5, '0');
+        finalIsrc = `${isrcCountry}-${isrcReg}-${yy}-${seqNum}`;
+      }
 
       // Create Release record
       db.prepare(`
@@ -896,14 +1147,24 @@ app.post(
         now
       );
 
-      // Create Track record (with SHA-256 fingerprint & Category)
+      // Create Track record (with SHA-256 fingerprint, Album link, Track #, Category, Hashtags, Visibility, Comments & IDENTAY.com ID)
+      const cleanVisibility = ['public', 'unlisted', 'private', 'scheduled'].includes(visibility) ? visibility : 'public';
+      const cleanAlbumId = String(req.body.albumId || '').trim() || null;
+      let resolvedTrackNumber = Number(req.body.trackNumber || 0) || 1;
+      if (cleanAlbumId && !Number(req.body.trackNumber)) {
+        const maxRow = db
+          .prepare('SELECT COALESCE(MAX(track_number), 0) AS m FROM tracks WHERE album_id = ?')
+          .get(cleanAlbumId);
+        resolvedTrackNumber = (maxRow?.m || 0) + 1;
+      }
+
       db.prepare(`
         INSERT INTO tracks (
           id, release_id, artist_id, artist_name, title, genre, category, release_type, language, explicit, isrc, media_sha256,
           duration_sec, audio_url, video_url, hls_url, has_video, cover_url, cover_gradient, plays_count, likes_count,
           is_ai_generated, tool_used, human_contribution, commercial_rights_confirmed, originality_check_passed,
-          license_price_usd, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 1, ?, ?, ?, 1, ?, ?)
+          license_price_usd, description, hashtags, lyrics, visibility, scheduled_at, comments_enabled, identifai_asset_id, album_id, track_number, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 1, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         trackId,
         releaseId,
@@ -915,7 +1176,7 @@ app.post(
         releaseType,
         language,
         explicit === 'true' ? 1 : 0,
-        isrc.trim() || autoIsrc,
+        finalIsrc,
         mediaSha256,
         durationSec,
         audioUrl,
@@ -928,8 +1189,43 @@ app.post(
         humanContribution,
         commercialRightsConfirmed === 'true' ? 1 : 0,
         Math.max(5, Number(licensePriceUsd) || 29),
+        String(description || '').trim(),
+        String(hashtags || '').trim(),
+        String(lyrics || '').trim(),
+        cleanVisibility,
+        cleanVisibility === 'scheduled' && scheduledAt ? String(scheduledAt).trim() : null,
+        commentsEnabled === 'false' || commentsEnabled === false ? 0 : 1,
+        String(identifaiAssetId || '').trim() || null,
+        cleanAlbumId,
+        resolvedTrackNumber,
         now
       );
+
+      // Insert Creative Credits (Lyricist, Composer, Producer/Arranger, AI Creative Director) into track_credits table
+      if (req.body.creditsJson) {
+        try {
+          const parsedCredits = JSON.parse(String(req.body.creditsJson));
+          if (Array.isArray(parsedCredits)) {
+            const creditInsert = db.prepare(
+              'INSERT INTO track_credits (id, track_id, role, person_name, contribution_note, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+            );
+            for (const c of parsedCredits) {
+              const pName = String(c?.personName || '').trim();
+              const role = String(c?.role || '').trim();
+              if (pName && role) {
+                creditInsert.run(
+                  `cred-${uuidv4().slice(0, 8)}`,
+                  trackId,
+                  role,
+                  pName,
+                  String(c?.note || '').trim(),
+                  now
+                );
+              }
+            }
+          }
+        } catch {}
+      }
 
       // Insert Royalty Splits (default 100% to artist if not provided)
       const splitInsert = db.prepare(`
@@ -1018,29 +1314,125 @@ app.post('/api/tracks/:id/like', (req, res) => {
   res.json({ likes: updated.likes_count });
 });
 
-// --- COMMENTS (Timed Community Comments) ---
+// --- AUTH GUARD MIDDLEWARE (Security Lock for Creator, Studio & Admin Routes) ---
+function requireAuth(req, res, next) {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+  req.authUser = user;
+  next();
+}
+
+function requireAdmin(req, res, next) {
+  const user = getAuthUser(req);
+  if (!user || user.role !== 'admin') {
+    return res.status(403).json({ error: 'Admin access required.' });
+  }
+  req.authUser = user;
+  next();
+}
+
+// --- CONTENT MANAGER: EDIT & DELETE TRACK ---
+app.patch('/api/tracks/:id', requireAuth, (req, res) => {
+  const track = db.prepare('SELECT * FROM tracks WHERE id = ?').get(req.params.id);
+  if (!track) return res.status(404).json({ error: 'Track not found' });
+
+  const {
+    title,
+    description,
+    hashtags,
+    lyrics,
+    visibility,
+    scheduledAt,
+    commentsEnabled,
+    isMadeForKids,
+    licensePriceUsd,
+    identifaiAssetId
+  } = req.body || {};
+
+  const nextVisibility =
+    visibility && ['public', 'unlisted', 'private', 'scheduled'].includes(visibility)
+      ? visibility
+      : track.visibility || 'public';
+  const nextKids = isMadeForKids !== undefined ? (isMadeForKids ? 1 : 0) : (track.is_made_for_kids || 0);
+  // U.S. COPPA enforcement: Made-for-Kids releases automatically disable comments
+  const nextComments = nextKids ? 0 : (commentsEnabled !== undefined ? (commentsEnabled ? 1 : 0) : (track.comments_enabled ?? 1));
+
+  db.prepare(`
+    UPDATE tracks
+    SET title = ?, description = ?, hashtags = ?, lyrics = ?, visibility = ?, scheduled_at = ?,
+        comments_enabled = ?, is_made_for_kids = ?, license_price_usd = ?, identifai_asset_id = ?
+    WHERE id = ?
+  `).run(
+    title !== undefined ? String(title).trim() || track.title : track.title,
+    description !== undefined ? String(description).trim() : track.description || '',
+    hashtags !== undefined ? String(hashtags).trim() : track.hashtags || '',
+    lyrics !== undefined ? String(lyrics).trim() : track.lyrics || '',
+    nextVisibility,
+    nextVisibility === 'scheduled' ? (scheduledAt || track.scheduled_at || null) : null,
+    nextComments,
+    nextKids,
+    licensePriceUsd !== undefined ? Math.max(5, Number(licensePriceUsd) || 29) : track.license_price_usd,
+    identifaiAssetId !== undefined ? String(identifaiAssetId).trim() || null : track.identifai_asset_id || null,
+    track.id
+  );
+
+  const updated = db.prepare('SELECT * FROM tracks WHERE id = ?').get(track.id);
+  const splits = db.prepare('SELECT * FROM royalty_splits WHERE track_id = ?').all(track.id);
+  res.json({ ok: true, track: mapTrackRow(updated, splits) });
+});
+
+app.delete('/api/tracks/:id', requireAuth, (req, res) => {
+  const track = db.prepare('SELECT id FROM tracks WHERE id = ?').get(req.params.id);
+  if (!track) return res.status(404).json({ error: 'Track not found' });
+  db.prepare('DELETE FROM comments WHERE track_id = ?').run(track.id);
+  db.prepare('DELETE FROM royalty_splits WHERE track_id = ?').run(track.id);
+  db.prepare('DELETE FROM tracks WHERE id = ?').run(track.id);
+  res.json({ ok: true, id: track.id });
+});
+
+// --- COMMENTS (Threaded Community Comments on Both Audio & Video) ---
+function mapCommentRow(c) {
+  return {
+    id: c.id,
+    trackId: c.track_id,
+    trackTitle: c.track_title || undefined,
+    trackHasVideo: c.track_has_video !== undefined ? Boolean(c.track_has_video) : undefined,
+    artistId: c.artist_id || undefined,
+    parentId: c.parent_id || null,
+    authorName: c.author_name,
+    body: c.body,
+    timestampSec: c.timestamp_sec || 0,
+    isPinned: Boolean(c.is_pinned),
+    isCreatorReply: Boolean(c.is_creator_reply),
+    isHidden: Boolean(c.is_hidden),
+    createdAt: c.created_at
+  };
+}
+
 app.get('/api/tracks/:id/comments', (req, res) => {
+  const track = db.prepare('SELECT id, comments_enabled FROM tracks WHERE id = ?').get(req.params.id);
+  if (!track) return res.status(404).json({ error: 'Track not found' });
+  if (track.comments_enabled === 0) {
+    return res.json({ commentsEnabled: false, comments: [] });
+  }
   const rows = db
-    .prepare('SELECT * FROM comments WHERE track_id = ? ORDER BY created_at DESC')
+    .prepare('SELECT * FROM comments WHERE track_id = ? AND (is_hidden = 0 OR is_hidden IS NULL) ORDER BY is_pinned DESC, created_at DESC')
     .all(req.params.id);
   res.json({
-    comments: rows.map((c) => ({
-      id: c.id,
-      trackId: c.track_id,
-      authorName: c.author_name,
-      body: c.body,
-      timestampSec: c.timestamp_sec,
-      createdAt: c.created_at
-    }))
+    commentsEnabled: true,
+    comments: rows.map(mapCommentRow)
   });
 });
 
 app.post('/api/tracks/:id/comments', async (req, res) => {
-  const track = db.prepare('SELECT id FROM tracks WHERE id = ?').get(req.params.id);
+  const track = db.prepare('SELECT id, artist_id, comments_enabled FROM tracks WHERE id = ?').get(req.params.id);
   if (!track) return res.status(404).json({ error: 'Track not found' });
+  if (track.comments_enabled === 0) {
+    return res.status(403).json({ error: 'Comments are disabled by the creator for this release.' });
+  }
 
   const user = getAuthUser(req);
-  const { body, authorName, timestampSec = 0 } = req.body;
+  const { body, authorName, timestampSec = 0, parentId = null } = req.body;
   if (!body || !String(body).trim()) return res.status(400).json({ error: 'Comment text is required.' });
 
   const verdict = await aiModerateSubmission({ text: String(body) });
@@ -1049,14 +1441,670 @@ app.post('/api/tracks/:id/comments', async (req, res) => {
   const id = `cmt-${uuidv4().slice(0, 8)}`;
   const now = new Date().toISOString();
   const finalAuthor = user?.display_name || authorName?.trim() || 'Listener';
+  const isCreatorReply = user && (user.role === 'artist' || user.role === 'label') ? 1 : 0;
 
   db.prepare(`
-    INSERT INTO comments (id, track_id, user_id, author_name, body, timestamp_sec, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(id, track.id, user?.id || null, finalAuthor, String(body).trim(), Math.max(0, Number(timestampSec) || 0), now);
+    INSERT INTO comments (id, track_id, user_id, parent_id, author_name, body, timestamp_sec, is_pinned, is_creator_reply, is_hidden, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)
+  `).run(id, track.id, user?.id || null, parentId || null, finalAuthor, String(body).trim(), Math.max(0, Number(timestampSec) || 0), isCreatorReply, now);
 
+  const row = db.prepare('SELECT * FROM comments WHERE id = ?').get(id);
+  res.status(201).json({ comment: mapCommentRow(row) });
+});
+
+// --- CREATOR STUDIO COMMENTS MODERATION & REPLIES ---
+app.get('/api/creator/comments', (req, res) => {
+  const artistId = String(req.query.artistId || '').trim();
+  const rows = artistId
+    ? db.prepare(`
+        SELECT c.*, t.title AS track_title, t.has_video AS track_has_video, t.artist_id AS artist_id
+        FROM comments c
+        JOIN tracks t ON t.id = c.track_id
+        WHERE t.artist_id = ?
+        ORDER BY c.is_pinned DESC, c.created_at DESC
+        LIMIT 200
+      `).all(artistId)
+    : db.prepare(`
+        SELECT c.*, t.title AS track_title, t.has_video AS track_has_video, t.artist_id AS artist_id
+        FROM comments c
+        JOIN tracks t ON t.id = c.track_id
+        ORDER BY c.is_pinned DESC, c.created_at DESC
+        LIMIT 200
+      `).all();
+  res.json({ ok: true, comments: rows.map(mapCommentRow) });
+});
+
+app.post('/api/creator/comments/:id/reply', (req, res) => {
+  const parent = db.prepare('SELECT * FROM comments WHERE id = ?').get(req.params.id);
+  if (!parent) return res.status(404).json({ error: 'Parent comment not found' });
+  const { body, authorName } = req.body || {};
+  if (!body || !String(body).trim()) return res.status(400).json({ error: 'Reply text is required.' });
+
+  const user = getAuthUser(req);
+  const track = db.prepare('SELECT artist_name FROM tracks WHERE id = ?').get(parent.track_id);
+  const replyAuthor = String(authorName || user?.display_name || track?.artist_name || 'Creator').trim();
+  const id = `cmt-${uuidv4().slice(0, 8)}`;
+  const now = new Date().toISOString();
+
+  db.prepare(`
+    INSERT INTO comments (id, track_id, user_id, parent_id, author_name, body, timestamp_sec, is_pinned, is_creator_reply, is_hidden, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 0, 0, 1, 0, ?)
+  `).run(id, parent.track_id, user?.id || null, parent.parent_id || parent.id, replyAuthor, String(body).trim(), now);
+
+  const row = db.prepare('SELECT * FROM comments WHERE id = ?').get(id);
+  res.status(201).json({ ok: true, reply: mapCommentRow(row) });
+});
+
+app.patch('/api/creator/comments/:id', (req, res) => {
+  const row = db.prepare('SELECT * FROM comments WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Comment not found' });
+  const { isPinned, isHidden } = req.body || {};
+  db.prepare('UPDATE comments SET is_pinned = ?, is_hidden = ? WHERE id = ?').run(
+    isPinned !== undefined ? (isPinned ? 1 : 0) : row.is_pinned || 0,
+    isHidden !== undefined ? (isHidden ? 1 : 0) : row.is_hidden || 0,
+    row.id
+  );
+  const updated = db.prepare('SELECT * FROM comments WHERE id = ?').get(row.id);
+  res.json({ ok: true, comment: mapCommentRow(updated) });
+});
+
+app.delete('/api/creator/comments/:id', (req, res) => {
+  db.prepare('DELETE FROM comments WHERE id = ? OR parent_id = ?').run(req.params.id, req.params.id);
+  res.json({ ok: true });
+});
+
+// --- CREATOR EXTERNAL PUBLISHING & SOCIAL MANAGEMENT API (v1 — Global Publishing Partners Ready) ---
+app.get('/api/creator/api-keys', (req, res) => {
+  const artistId = String(req.query.artistId || '').trim();
+  const rows = artistId
+    ? db.prepare('SELECT * FROM creator_api_keys WHERE artist_id = ? ORDER BY created_at DESC').all(artistId)
+    : db.prepare('SELECT * FROM creator_api_keys ORDER BY created_at DESC LIMIT 50').all();
+  res.json({
+    ok: true,
+    keys: rows.map((k) => ({
+      id: k.id,
+      artistId: k.artist_id,
+      label: k.label,
+      apiKey: k.api_key,
+      scopes: k.scopes.split(','),
+      webhookUrl: k.webhook_url || null,
+      lastUsedAt: k.last_used_at || null,
+      createdAt: k.created_at
+    }))
+  });
+});
+
+app.post('/api/creator/api-keys', requireAuth, (req, res) => {
+  const { artistId, label = 'Publishing Partner Key', webhookUrl = '' } = req.body || {};
+  if (!artistId) return res.status(400).json({ error: 'artistId is required' });
+  const id = `ckey-${uuidv4().slice(0, 8)}`;
+  const apiKey = `dtk_live_${uuidv4().replace(/-/g, '')}`;
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO creator_api_keys (id, artist_id, label, api_key, scopes, webhook_url, created_at)
+    VALUES (?, ?, ?, ?, 'content:read,content:write,comments:read,comments:reply', ?, ?)
+  `).run(id, artistId, String(label).trim(), apiKey, String(webhookUrl).trim() || null, now);
   res.status(201).json({
-    comment: { id, trackId: track.id, authorName: finalAuthor, body: String(body).trim(), timestampSec: Number(timestampSec) || 0, createdAt: now }
+    ok: true,
+    key: { id, artistId, label: String(label).trim(), apiKey, webhookUrl: String(webhookUrl).trim() || null, createdAt: now }
+  });
+});
+
+app.delete('/api/creator/api-keys/:id', requireAuth, (req, res) => {
+  db.prepare('DELETE FROM creator_api_keys WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+function requireCreatorApiKey(req, res, next) {
+  const rawKey = String(req.headers['x-domtak-api-key'] || '').trim();
+  if (!rawKey) return res.status(401).json({ error: 'Missing X-DomTak-API-Key header.' });
+  const keyRow = db.prepare('SELECT * FROM creator_api_keys WHERE api_key = ?').get(rawKey);
+  if (!keyRow) return res.status(403).json({ error: 'Invalid DomTak Creator API key.' });
+  db.prepare('UPDATE creator_api_keys SET last_used_at = ? WHERE id = ?').run(new Date().toISOString(), keyRow.id);
+  req.creatorApiKey = keyRow;
+  next();
+}
+
+app.get('/api/v1/creator/content', requireCreatorApiKey, (req, res) => {
+  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(req.creatorApiKey.artist_id);
+  const rows =
+    artist?.account_type === 'ai_label'
+      ? db.prepare(`
+          SELECT * FROM tracks
+          WHERE artist_id = ? OR artist_id IN (SELECT id FROM artists WHERE label_id = ?)
+          ORDER BY created_at DESC
+        `).all(artist.id, artist.id)
+      : db.prepare('SELECT * FROM tracks WHERE artist_id = ? ORDER BY created_at DESC').all(req.creatorApiKey.artist_id);
+  res.json({ ok: true, count: rows.length, content: rows.map((r) => mapTrackRow(r)) });
+});
+
+app.patch('/api/v1/creator/content/:id', requireCreatorApiKey, (req, res) => {
+  const track = db.prepare('SELECT * FROM tracks WHERE id = ?').get(req.params.id);
+  if (!track) return res.status(404).json({ error: 'Content not found' });
+  const { title, description, hashtags, lyrics, visibility, scheduledAt, commentsEnabled } = req.body || {};
+  db.prepare(`
+    UPDATE tracks
+    SET title = ?, description = ?, hashtags = ?, lyrics = ?, visibility = ?, scheduled_at = ?, comments_enabled = ?
+    WHERE id = ?
+  `).run(
+    title !== undefined ? String(title).trim() : track.title,
+    description !== undefined ? String(description).trim() : track.description || '',
+    hashtags !== undefined ? String(hashtags).trim() : track.hashtags || '',
+    lyrics !== undefined ? String(lyrics).trim() : track.lyrics || '',
+    visibility || track.visibility || 'public',
+    scheduledAt !== undefined ? scheduledAt : track.scheduled_at,
+    commentsEnabled !== undefined ? (commentsEnabled ? 1 : 0) : (track.comments_enabled ?? 1),
+    track.id
+  );
+  res.json({ ok: true, content: mapTrackRow(db.prepare('SELECT * FROM tracks WHERE id = ?').get(track.id)) });
+});
+
+app.delete('/api/v1/creator/content/:id', requireCreatorApiKey, (req, res) => {
+  db.prepare('DELETE FROM comments WHERE track_id = ?').run(req.params.id);
+  db.prepare('DELETE FROM tracks WHERE id = ?').run(req.params.id);
+  res.json({ ok: true, deletedId: req.params.id });
+});
+
+app.get('/api/v1/creator/comments', requireCreatorApiKey, (req, res) => {
+  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(req.creatorApiKey.artist_id);
+  const rows =
+    artist?.account_type === 'ai_label'
+      ? db.prepare(`
+          SELECT c.*, t.title AS track_title, t.has_video AS track_has_video, t.artist_id AS artist_id
+          FROM comments c
+          JOIN tracks t ON t.id = c.track_id
+          WHERE t.artist_id = ? OR t.artist_id IN (SELECT id FROM artists WHERE label_id = ?)
+          ORDER BY c.is_pinned DESC, c.created_at DESC
+          LIMIT 200
+        `).all(artist.id, artist.id)
+      : db.prepare(`
+          SELECT c.*, t.title AS track_title, t.has_video AS track_has_video, t.artist_id AS artist_id
+          FROM comments c
+          JOIN tracks t ON t.id = c.track_id
+          WHERE t.artist_id = ?
+          ORDER BY c.is_pinned DESC, c.created_at DESC
+          LIMIT 200
+        `).all(req.creatorApiKey.artist_id);
+  res.json({ ok: true, count: rows.length, comments: rows.map(mapCommentRow) });
+});
+
+app.post('/api/v1/creator/comments/:id/reply', requireCreatorApiKey, (req, res) => {
+  const parent = db.prepare('SELECT * FROM comments WHERE id = ?').get(req.params.id);
+  if (!parent) return res.status(404).json({ error: 'Comment not found' });
+  const { body, authorName } = req.body || {};
+  if (!body || !String(body).trim()) return res.status(400).json({ error: 'Reply body is required.' });
+  const artist = db.prepare('SELECT name FROM artists WHERE id = ?').get(req.creatorApiKey.artist_id);
+  const id = `cmt-${uuidv4().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO comments (id, track_id, user_id, parent_id, author_name, body, timestamp_sec, is_pinned, is_creator_reply, is_hidden, created_at)
+    VALUES (?, ?, NULL, ?, ?, ?, 0, 0, 1, 0, ?)
+  `).run(id, parent.track_id, parent.parent_id || parent.id, String(authorName || artist?.name || 'Creator').trim(), String(body).trim(), now);
+  res.status(201).json({ ok: true, reply: mapCommentRow(db.prepare('SELECT * FROM comments WHERE id = ?').get(id)) });
+});
+
+app.patch('/api/v1/creator/comments/:id', requireCreatorApiKey, (req, res) => {
+  const row = db.prepare('SELECT * FROM comments WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Comment not found' });
+  const { isPinned, isHidden } = req.body || {};
+  db.prepare('UPDATE comments SET is_pinned = ?, is_hidden = ? WHERE id = ?').run(
+    isPinned !== undefined ? (isPinned ? 1 : 0) : row.is_pinned || 0,
+    isHidden !== undefined ? (isHidden ? 1 : 0) : row.is_hidden || 0,
+    row.id
+  );
+  res.json({ ok: true, comment: mapCommentRow(db.prepare('SELECT * FROM comments WHERE id = ?').get(row.id)) });
+});
+
+// --- CHANNEL CUSTOMIZATION (Bio, Genre, Social Links, Trailer) ---
+app.patch('/api/artists/:id/profile', requireAuth, (req, res) => {
+  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(req.params.id);
+  if (!artist) return res.status(404).json({ error: 'Artist or Studio not found' });
+
+  const { name, bio, genre, creatorCategory, socialLinks, trailerUrl } = req.body || {};
+  let nextLinks = artist.social_links_json || '{}';
+  if (socialLinks && typeof socialLinks === 'object') {
+    nextLinks = JSON.stringify(socialLinks);
+  }
+
+  db.prepare(`
+    UPDATE artists
+    SET name = ?, bio = ?, genre = ?, creator_category = ?, social_links_json = ?, trailer_url = ?
+    WHERE id = ?
+  `).run(
+    name !== undefined ? String(name).trim() || artist.name : artist.name,
+    bio !== undefined ? String(bio).trim() : artist.bio || '',
+    genre !== undefined ? String(genre).trim() || artist.genre : artist.genre,
+    creatorCategory && ['singer', 'comedian', 'influencer', 'studio'].includes(creatorCategory)
+      ? creatorCategory
+      : artist.creator_category || 'singer',
+    nextLinks,
+    trailerUrl !== undefined ? String(trailerUrl).trim() || null : artist.trailer_url || null,
+    artist.id
+  );
+
+  const updated = db.prepare('SELECT * FROM artists WHERE id = ?').get(artist.id);
+  res.json({ ok: true, artist: mapArtistRow(updated) });
+});
+
+// --- STUDIO TEAM & ROLES (Owner / Editor / Finance) ---
+app.get('/api/studio/team', (req, res) => {
+  const studioId = String(req.query.studioId || '').trim();
+  const rows = studioId
+    ? db.prepare('SELECT * FROM studio_team_members WHERE studio_id = ? ORDER BY created_at DESC').all(studioId)
+    : db.prepare('SELECT * FROM studio_team_members ORDER BY created_at DESC LIMIT 50').all();
+  res.json({
+    ok: true,
+    members: rows.map((m) => ({
+      id: m.id,
+      studioId: m.studio_id,
+      memberName: m.member_name,
+      memberEmail: m.member_email,
+      role: m.role,
+      status: m.status,
+      createdAt: m.created_at
+    }))
+  });
+});
+
+app.post('/api/studio/team', requireAuth, (req, res) => {
+  const { studioId, memberName, memberEmail, role = 'editor' } = req.body || {};
+  if (!studioId || !memberName || !memberEmail) {
+    return res.status(400).json({ error: 'studioId, memberName, and memberEmail are required.' });
+  }
+  const cleanRole = ['owner', 'editor', 'finance'].includes(role) ? role : 'editor';
+  const id = `team-${uuidv4().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO studio_team_members (id, studio_id, member_name, member_email, role, status, created_at)
+    VALUES (?, ?, ?, ?, ?, 'active', ?)
+  `).run(id, studioId, String(memberName).trim(), String(memberEmail).trim().toLowerCase(), cleanRole, now);
+  res.status(201).json({
+    ok: true,
+    member: {
+      id,
+      studioId,
+      memberName: String(memberName).trim(),
+      memberEmail: String(memberEmail).trim().toLowerCase(),
+      role: cleanRole,
+      status: 'active',
+      createdAt: now
+    }
+  });
+});
+
+app.delete('/api/studio/team/:id', requireAuth, (req, res) => {
+  db.prepare('DELETE FROM studio_team_members WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+// --- CREATOR EARNINGS STATEMENT EXPORT (CSV) ---
+app.get('/api/creator/earnings/csv', (req, res) => {
+  const tokenFromQuery = String(req.query.token || '').trim();
+  const user = getAuthUser(req) || (tokenFromQuery ? getAuthUser({ headers: { authorization: `Bearer ${tokenFromQuery}` } }) : null);
+  if (!user) return res.status(401).json({ error: 'Authentication required to export earnings statement.' });
+  const rows = db.prepare(`
+    SELECT id, type, track_title, buyer_name, amount_usd, creator_share_usd, created_at
+    FROM transactions
+    ORDER BY created_at DESC
+    LIMIT 500
+  `).all();
+  const header = 'TransactionID,Type,ReleaseTitle,SupporterOrBuyer,GrossUSD,CreatorShareUSD,Date';
+  const lines = rows.map((r) =>
+    [
+      r.id,
+      r.type,
+      `"${String(r.track_title || '').replace(/"/g, '""')}"`,
+      `"${String(r.buyer_name || '').replace(/"/g, '""')}"`,
+      Number(r.amount_usd || 0).toFixed(2),
+      Number(r.creator_share_usd || 0).toFixed(2),
+      r.created_at
+    ].join(',')
+  );
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="domtak-creator-earnings.csv"');
+  res.send([header, ...lines].join('\n'));
+});
+
+// --- PRAYER MODE API (Real Prayer Times by Country / City / IP via AlAdhan API) ---
+const prayerCache = new Map();
+const COUNTRY_DEFAULT_CITY = {
+  'Saudi Arabia': { city: 'Riyadh', country: 'Saudi Arabia', method: 4 },
+  'السعودية': { city: 'Riyadh', country: 'Saudi Arabia', method: 4 },
+  'United Arab Emirates': { city: 'Dubai', country: 'United Arab Emirates', method: 16 },
+  'الإمارات': { city: 'Dubai', country: 'United Arab Emirates', method: 16 },
+  'Jordan': { city: 'Amman', country: 'Jordan', method: 23 },
+  'الأردن': { city: 'Amman', country: 'Jordan', method: 23 },
+  'Egypt': { city: 'Cairo', country: 'Egypt', method: 5 },
+  'مصر': { city: 'Cairo', country: 'Egypt', method: 5 },
+  'Qatar': { city: 'Doha', country: 'Qatar', method: 10 },
+  'قطر': { city: 'Doha', country: 'Qatar', method: 10 },
+  'Kuwait': { city: 'Kuwait City', country: 'Kuwait', method: 9 },
+  'الكويت': { city: 'Kuwait City', country: 'Kuwait', method: 9 },
+  'Morocco': { city: 'Casablanca', country: 'Morocco', method: 3 },
+  'United Kingdom': { city: 'London', country: 'United Kingdom', method: 3 },
+  'United States': { city: 'New York', country: 'United States', method: 2 }
+};
+
+app.get('/api/prayer-times', async (req, res) => {
+  try {
+    let country = String(req.query.country || '').trim();
+    let city = String(req.query.city || '').trim();
+
+    if (!country && !city) {
+      // Detect country/city from client IP (falls back cleanly on localhost)
+      try {
+        const ipResp = await fetch('https://ipapi.co/json/', { signal: AbortSignal.timeout(2500) });
+        if (ipResp.ok) {
+          const geo = await ipResp.json();
+          if (geo?.country_name) country = geo.country_name;
+          if (geo?.city) city = geo.city;
+        }
+      } catch { /* fallback below */ }
+    }
+
+    const mapped = COUNTRY_DEFAULT_CITY[country] || {
+      city: city || 'Amman',
+      country: country || 'Jordan',
+      method: 4
+    };
+    const finalCity = city || mapped.city;
+    const finalCountry = mapped.country;
+    const todayKey = `${finalCountry}:${finalCity}:${new Date().toISOString().slice(0, 10)}`;
+
+    if (prayerCache.has(todayKey)) {
+      return res.json(prayerCache.get(todayKey));
+    }
+
+    const url = `https://api.aladhan.com/v1/timingsByCity?city=${encodeURIComponent(finalCity)}&country=${encodeURIComponent(finalCountry)}&method=${mapped.method}`;
+    const apiRes = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!apiRes.ok) throw new Error(`AlAdhan ${apiRes.status}`);
+    const data = await apiRes.json();
+    const t = data?.data?.timings || {};
+
+    const payload = {
+      ok: true,
+      city: finalCity,
+      country: finalCountry,
+      date: data?.data?.date?.readable || new Date().toISOString().slice(0, 10),
+      source: 'aladhan.com',
+      timings: {
+        Fajr: String(t.Fajr || '05:00').slice(0, 5),
+        Dhuhr: String(t.Dhuhr || '12:20').slice(0, 5),
+        Asr: String(t.Asr || '15:35').slice(0, 5),
+        Maghrib: String(t.Maghrib || '18:05').slice(0, 5),
+        Isha: String(t.Isha || '19:30').slice(0, 5)
+      }
+    };
+    prayerCache.set(todayKey, payload);
+    res.json(payload);
+  } catch {
+    res.json({
+      ok: true,
+      city: String(req.query.city || 'Amman'),
+      country: String(req.query.country || 'Jordan'),
+      date: new Date().toISOString().slice(0, 10),
+      source: 'fallback',
+      timings: {
+        Fajr: '05:05',
+        Dhuhr: '12:20',
+        Asr: '15:35',
+        Maghrib: '18:05',
+        Isha: '19:30'
+      }
+    });
+  }
+});
+
+// --- RESEND EMAIL (DOMTAK-ONLY SEND, RECEIVE & REPLY) ---
+app.post('/api/webhooks/resend/inbound', async (req, res) => {
+  try {
+    const result = await processResendInboundWebhook(req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Inbound webhook error' });
+  }
+});
+
+app.get('/api/admin/emails', requireAdmin, async (_req, res) => {
+  await syncResendInbox();
+  const cfg = getResendConfig();
+  const rows = db.prepare('SELECT * FROM platform_emails ORDER BY created_at DESC LIMIT 200').all();
+  res.json({
+    ok: true,
+    configured: cfg.configured,
+    fromEmail: cfg.fromEmail,
+    allowedEmails: cfg.allowedRaw,
+    emails: rows.map((e) => ({
+      id: e.id,
+      direction: e.direction,
+      fromEmail: e.from_email,
+      toEmail: e.to_email,
+      subject: e.subject,
+      bodyText: e.body_text,
+      bodyHtml: e.body_html,
+      resendEmailId: e.resend_email_id,
+      inReplyTo: e.in_reply_to,
+      status: e.status,
+      createdAt: e.created_at
+    }))
+  });
+});
+
+app.post('/api/admin/emails/send', requireAdmin, async (req, res) => {
+  try {
+    const { to, subject, text, html, from, inReplyTo } = req.body || {};
+    if (!to || !subject) return res.status(400).json({ error: 'Recipient (to) and subject are required.' });
+    const result = await sendDomTakEmail({ to, subject, text, html, from, inReplyTo });
+    if (!result.ok) return res.status(400).json(result);
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to send email via Resend' });
+  }
+});
+
+// --- CUSTOM AI ARTIST REQUESTS ($50 Song / $100 Video Greeting / $200 Song + Music Video) ---
+function mapCustomRequestRow(r) {
+  return {
+    id: r.id,
+    artistId: r.artist_id,
+    artistName: r.artist_name,
+    buyerName: r.buyer_name,
+    buyerEmail: r.buyer_email,
+    tier: r.tier,
+    amountUsd: r.amount_usd,
+    recipientName: r.recipient_name,
+    dedicationNotes: r.dedication_notes,
+    status: r.status,
+    deliveryUrl: r.delivery_url || null,
+    revisionsUsed: r.revisions_used || 0,
+    dueAt: r.due_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at
+  };
+}
+
+app.get('/api/custom-requests', (req, res) => {
+  const artistId = String(req.query.artistId || '').trim();
+  const buyerEmail = String(req.query.buyerEmail || '').trim().toLowerCase();
+  let rows = [];
+  if (artistId) {
+    rows = db.prepare('SELECT * FROM custom_requests WHERE artist_id = ? ORDER BY created_at DESC LIMIT 100').all(artistId);
+  } else if (buyerEmail) {
+    rows = db.prepare('SELECT * FROM custom_requests WHERE LOWER(buyer_email) = ? ORDER BY created_at DESC LIMIT 100').all(buyerEmail);
+  } else {
+    rows = db.prepare('SELECT * FROM custom_requests ORDER BY created_at DESC LIMIT 100').all();
+  }
+  res.json({ ok: true, requests: rows.map(mapCustomRequestRow) });
+});
+
+app.post('/api/custom-requests', async (req, res) => {
+  const {
+    artistId,
+    buyerName,
+    buyerEmail,
+    tier = 'song_50',
+    recipientName,
+    dedicationNotes = ''
+  } = req.body || {};
+
+  if (!artistId || !buyerEmail || !recipientName) {
+    return res.status(400).json({ error: 'Artist, buyer email, and recipient name are required.' });
+  }
+  const artist = db.prepare('SELECT id, name FROM artists WHERE id = ?').get(artistId);
+  if (!artist) return res.status(404).json({ error: 'Artist not found.' });
+
+  const verdict = await aiModerateSubmission({
+    title: String(recipientName),
+    text: String(dedicationNotes)
+  });
+  if (!verdict.approved) {
+    return res.status(422).json({ error: verdict.reason });
+  }
+
+  const TIER_PRICES = { song_50: 50, video_100: 100, clip_200: 200 };
+  const amountUsd = TIER_PRICES[tier] || 50;
+  const id = `creq-${uuidv4().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  const dueAt = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
+
+  db.prepare(`
+    INSERT INTO custom_requests (
+      id, artist_id, artist_name, buyer_name, buyer_email, tier, amount_usd,
+      recipient_name, dedication_notes, status, delivery_url, revisions_used, due_at, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'held', NULL, 0, ?, ?, ?)
+  `).run(
+    id,
+    artist.id,
+    artist.name,
+    String(buyerName || buyerEmail.split('@')[0]).trim(),
+    String(buyerEmail).trim().toLowerCase(),
+    TIER_PRICES[tier] ? tier : 'song_50',
+    amountUsd,
+    String(recipientName).trim(),
+    String(dedicationNotes).trim(),
+    dueAt,
+    now,
+    now
+  );
+
+  const created = db.prepare('SELECT * FROM custom_requests WHERE id = ?').get(id);
+  res.status(201).json({
+    ok: true,
+    request: mapCustomRequestRow(created),
+    message: 'Payment hold placed under DomTak Payment Protection. Your card will only be charged upon delivery & approval.'
+  });
+});
+
+app.patch('/api/custom-requests/:id/deliver', requireAuth, (req, res) => {
+  const row = db.prepare('SELECT * FROM custom_requests WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Custom request not found.' });
+  const deliveryUrl = String(req.body?.deliveryUrl || '').trim();
+  if (!deliveryUrl) return res.status(400).json({ error: 'Delivery media URL is required.' });
+  const now = new Date().toISOString();
+  db.prepare("UPDATE custom_requests SET delivery_url = ?, status = 'delivered', updated_at = ? WHERE id = ?").run(
+    deliveryUrl,
+    now,
+    row.id
+  );
+  res.json({ ok: true, request: mapCustomRequestRow(db.prepare('SELECT * FROM custom_requests WHERE id = ?').get(row.id)) });
+});
+
+app.patch('/api/custom-requests/:id/resolve', (req, res) => {
+  const row = db.prepare('SELECT * FROM custom_requests WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Custom request not found.' });
+  const action = String(req.body?.action || '').trim();
+  const now = new Date().toISOString();
+
+  if (action === 'approve') {
+    if (row.status !== 'approved') {
+      const creatorShare = Number((row.amount_usd * 0.6).toFixed(2));
+      db.prepare("UPDATE custom_requests SET status = 'approved', updated_at = ? WHERE id = ?").run(now, row.id);
+      db.prepare('UPDATE artists SET tips_balance_usd = tips_balance_usd + ? WHERE id = ?').run(creatorShare, row.artist_id);
+      const txId = `tx-${uuidv4().slice(0, 8)}`;
+      db.prepare(`
+        INSERT INTO transactions (id, type, track_id, track_title, artist_id, buyer_name, amount_usd, creator_share_usd, platform_fee_usd, created_at)
+        VALUES (?, 'tip', NULL, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        txId,
+        `Custom Request (${row.tier}) for ${row.recipient_name}`,
+        row.artist_id,
+        row.buyer_name,
+        row.amount_usd,
+        creatorShare,
+        Number((row.amount_usd - creatorShare).toFixed(2)),
+        now
+      );
+    }
+    return res.json({ ok: true, request: mapCustomRequestRow(db.prepare('SELECT * FROM custom_requests WHERE id = ?').get(row.id)) });
+  }
+
+  if (action === 'request_revision') {
+    if ((row.revisions_used || 0) >= 1) {
+      return res.status(400).json({ error: 'The 1 free name/text revision has already been used for this order.' });
+    }
+    const notes = String(req.body?.notes || '').trim();
+    const updatedNotes = notes ? `${row.dedication_notes}\n[Revision Note]: ${notes}` : row.dedication_notes;
+    db.prepare(
+      "UPDATE custom_requests SET status = 'revision_requested', revisions_used = revisions_used + 1, dedication_notes = ?, updated_at = ? WHERE id = ?"
+    ).run(updatedNotes, now, row.id);
+    return res.json({ ok: true, request: mapCustomRequestRow(db.prepare('SELECT * FROM custom_requests WHERE id = ?').get(row.id)) });
+  }
+
+  if (action === 'cancel_hold' && row.status === 'held') {
+    db.prepare("UPDATE custom_requests SET status = 'expired_released', updated_at = ? WHERE id = ?").run(now, row.id);
+    return res.json({ ok: true, request: mapCustomRequestRow(db.prepare('SELECT * FROM custom_requests WHERE id = ?').get(row.id)) });
+  }
+
+  res.status(400).json({ error: 'Invalid resolve action.' });
+});
+
+// --- VIRAL SHARE REACH & DEDICATION CARDS (Zero-DM Reach Booster) ---
+app.post('/api/shares', (req, res) => {
+  const user = getAuthUser(req);
+  const {
+    contentType = 'track',
+    contentId,
+    channel = 'whatsapp',
+    dedicationFrom = '',
+    dedicationMsg = ''
+  } = req.body || {};
+  if (!contentId) return res.status(400).json({ error: 'contentId is required.' });
+
+  const id = `shr-${uuidv4().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO share_events (id, content_type, content_id, sharer_user_id, channel, dedication_from, dedication_msg, clicks, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+  `).run(
+    id,
+    String(contentType),
+    String(contentId),
+    user?.id || null,
+    String(channel),
+    String(dedicationFrom || '').trim().slice(0, 60),
+    String(dedicationMsg || '').trim().slice(0, 180),
+    now
+  );
+
+  const totalShares = db.prepare('SELECT COUNT(*) AS c FROM share_events WHERE content_id = ?').get(String(contentId))?.c || 1;
+  res.status(201).json({ ok: true, shareId: id, totalShares });
+});
+
+app.get('/api/shares/:id', (req, res) => {
+  const row = db.prepare('SELECT * FROM share_events WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Share link not found.' });
+  db.prepare('UPDATE share_events SET clicks = clicks + 1 WHERE id = ?').run(row.id);
+  res.json({
+    ok: true,
+    share: {
+      id: row.id,
+      contentType: row.content_type,
+      contentId: row.content_id,
+      channel: row.channel,
+      dedicationFrom: row.dedication_from,
+      dedicationMsg: row.dedication_msg,
+      clicks: (row.clicks || 0) + 1
+    }
   });
 });
 
@@ -1139,12 +2187,35 @@ app.get('/api/artists', (req, res) => {
 
 app.post('/api/artists', (req, res) => {
   const user = getAuthUser(req);
-  const { name, handle, accountType = 'ai_persona', labelId = null, genre = 'Pop', bio = '' } = req.body;
+  if (user && user.role === 'artist') {
+    const owned = db.prepare('SELECT COUNT(*) AS cnt FROM artists WHERE owner_user_id = ?').get(user.id);
+    if ((owned?.cnt || 0) >= 1) {
+      return res.status(403).json({
+        error: 'Standalone Creator accounts are limited to 1 Artist profile. Upgrade to a Studio account to manage multiple artists.'
+      });
+    }
+  }
+  const {
+    name,
+    handle,
+    accountType = 'ai_persona',
+    creatorCategory = 'singer',
+    labelId = null,
+    genre = 'Pop',
+    bio = '',
+    avatarUrl = null,
+    bannerUrl = null,
+    socialLinks = {},
+    loraPath = null
+  } = req.body;
   if (!name) return res.status(400).json({ error: 'Name is required' });
 
   const id = `${accountType === 'ai_label' ? 'label' : 'artist'}-${uuidv4().slice(0, 8)}`;
-  const cleanHandle = handle?.trim() || `@${String(name).toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+  const cleanHandle = handle?.trim() || `@${String(name).toLowerCase().replace(/[^a-z0-9]/g, '') || id.slice(-6)}`;
   const now = new Date().toISOString();
+  const validCategory = ['singer', 'comedian', 'influencer', 'studio'].includes(creatorCategory)
+    ? creatorCategory
+    : accountType === 'ai_label' ? 'studio' : 'singer';
 
   // If a logged-in Label creates an artist, automatically link it to their Label Roster!
   const effectiveLabelId =
@@ -1152,18 +2223,24 @@ app.post('/api/artists', (req, res) => {
 
   db.prepare(`
     INSERT INTO artists (
-      id, owner_user_id, name, handle, account_type, label_id, bio, avatar_gradient,
+      id, owner_user_id, name, handle, account_type, creator_category, label_id, bio,
+      avatar_url, banner_url, social_links_json, lora_path, avatar_gradient,
       genre, followers_count, monthly_listeners, verification_status, external_identity_id,
       royalty_balance_usd, tips_balance_usd, licenses_balance_usd, paid_out_usd, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'from-fuchsia-600 via-purple-600 to-indigo-600', ?, 1, 1, 'pending_link', NULL, 0, 0, 0, 0, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'from-fuchsia-600 via-purple-600 to-indigo-600', ?, 1, 1, 'pending_link', NULL, 0, 0, 0, 0, ?)
   `).run(
     id,
     user?.id || null,
     String(name).trim(),
     cleanHandle.startsWith('@') ? cleanHandle : `@${cleanHandle}`,
     accountType,
+    validCategory,
     effectiveLabelId,
-    bio.trim() || 'Original AI music persona on DomTak.ai.',
+    bio.trim() || 'Original AI creator on DomTak.ai.',
+    avatarUrl,
+    bannerUrl,
+    JSON.stringify(socialLinks || {}),
+    loraPath,
     genre,
     now
   );
@@ -1171,6 +2248,45 @@ app.post('/api/artists', (req, res) => {
   const created = db.prepare('SELECT * FROM artists WHERE id = ?').get(id);
   res.status(201).json({ artist: mapArtistRow(created) });
 });
+
+app.post(
+  '/api/artists/:id/branding',
+  upload.fields([
+    { name: 'avatar', maxCount: 1 },
+    { name: 'banner', maxCount: 1 }
+  ]),
+  (req, res) => {
+    const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(req.params.id);
+    if (!artist) return res.status(404).json({ error: 'Artist or Studio not found' });
+
+    const avatarFile = req.files?.avatar?.[0];
+    const bannerFile = req.files?.banner?.[0];
+    const avatarUrl = avatarFile ? `/uploads/covers/${avatarFile.filename}` : (req.body.avatarUrl ?? artist.avatar_url);
+    const bannerUrl = bannerFile ? `/uploads/covers/${bannerFile.filename}` : (req.body.bannerUrl ?? artist.banner_url);
+    const name = req.body.name?.trim() || artist.name;
+    const bio = req.body.bio !== undefined ? String(req.body.bio).trim() : artist.bio;
+    const genre = req.body.genre?.trim() || artist.genre;
+    const creatorCategory = ['singer', 'comedian', 'influencer', 'studio'].includes(req.body.creatorCategory)
+      ? req.body.creatorCategory
+      : artist.creator_category || 'singer';
+    let socialLinksJson = artist.social_links_json || '{}';
+    if (req.body.socialLinks) {
+      try {
+        const parsed = typeof req.body.socialLinks === 'string' ? JSON.parse(req.body.socialLinks) : req.body.socialLinks;
+        socialLinksJson = JSON.stringify(parsed);
+      } catch { /* keep existing */ }
+    }
+
+    db.prepare(`
+      UPDATE artists
+      SET name = ?, bio = ?, genre = ?, creator_category = ?, avatar_url = ?, banner_url = ?, social_links_json = ?
+      WHERE id = ?
+    `).run(name, bio, genre, creatorCategory, avatarUrl, bannerUrl, socialLinksJson, artist.id);
+
+    const updated = db.prepare('SELECT * FROM artists WHERE id = ?').get(artist.id);
+    res.json({ ok: true, artist: mapArtistRow(updated) });
+  }
+);
 
 app.post('/api/artists/:id/follow', (req, res) => {
   const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(req.params.id);
@@ -1455,24 +2571,200 @@ app.get('/api/creator/analytics', (req, res) => {
 });
 
 // --- ADVERTISERS PORTAL & PROGRAMMATIC AD-SERVING API (/api/v1/ads/serve) ---
+function getAuthAdvertiser(req) {
+  const raw = String(req.headers['x-advertiser-token'] || req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+  if (!raw) return null;
+  const payload = verifyJwt(raw);
+  if (!payload?.advId) return null;
+  return db.prepare('SELECT * FROM advertiser_accounts WHERE id = ?').get(payload.advId) || null;
+}
+
+function mapAdvertiser(a) {
+  if (!a) return null;
+  return {
+    id: a.id,
+    email: a.email,
+    companyName: a.company_name,
+    country: a.country,
+    verified: Boolean(a.verified),
+    card: a.card_last4
+      ? { brand: a.card_brand || 'Visa', last4: a.card_last4, holder: a.card_holder || a.company_name, exp: a.card_exp || '12/29' }
+      : null,
+    totalSpentUsd: Number((a.total_spent_usd || 0).toFixed(2)),
+    createdAt: a.created_at
+  };
+}
+
+// --- TARGETED PRE-ROLL / AUDIO AD SERVING (Used by HybridPlayer 5s Skippable Ad) ---
+app.get('/api/ads/targeted', (req, res) => {
+  const placement = String(req.query.placement || 'video_preroll').trim();
+  const genre = String(req.query.genre || 'All').trim();
+  const row =
+    db.prepare(`
+      SELECT c.*, t.cta_label_ar, t.cta_label_en
+      FROM ad_campaigns c
+      LEFT JOIN ad_campaign_targeting t ON t.campaign_id = c.id
+      WHERE c.status = 'active' AND (LOWER(c.target_genre) = LOWER(?) OR c.target_genre = 'All')
+      ORDER BY CASE WHEN LOWER(c.target_genre) = LOWER(?) THEN 0 ELSE 1 END, RANDOM()
+      LIMIT 1
+    `).get(genre, genre) ||
+    db.prepare(`
+      SELECT c.*, t.cta_label_ar, t.cta_label_en
+      FROM ad_campaigns c
+      LEFT JOIN ad_campaign_targeting t ON t.campaign_id = c.id
+      WHERE c.status = 'active'
+      ORDER BY RANDOM()
+      LIMIT 1
+    `).get();
+
+  if (!row) return res.json({ ok: true, ad: null });
+  db.prepare('UPDATE ad_campaigns SET impressions = impressions + 1 WHERE id = ?').run(row.id);
+  res.json({
+    ok: true,
+    placement,
+    ad: {
+      id: row.id,
+      advertiserName: row.advertiser_name,
+      campaignTitle: row.campaign_title,
+      creativeHeadline: row.creative_headline,
+      creativeMediaUrl: row.creative_media_url || '',
+      clickUrl: row.click_url || 'https://domtak.ai',
+      ctaLabelAr: row.cta_label_ar || 'اعرف المزيد',
+      ctaLabelEn: row.cta_label_en || 'Learn More'
+    }
+  });
+});
+
+app.post('/api/ads/auth/send-pin', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const companyName = String(req.body?.companyName || '').trim();
+  const country = String(req.body?.country || 'Saudi Arabia').trim();
+  const lang = detectEmailLang(`${companyName} ${country}`, req.body?.lang || '');
+  if (!email || !email.includes('@')) return res.status(400).json({ error: 'Valid business email is required.' });
+
+  const now = new Date().toISOString();
+  const otp = String(crypto.randomInt(100000, 999999));
+  const exp = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+  let acc = db.prepare('SELECT * FROM advertiser_accounts WHERE email = ?').get(email);
+  if (!acc) {
+    const id = `adv-${uuidv4().slice(0, 8)}`;
+    db.prepare(`
+      INSERT INTO advertiser_accounts (id, email, company_name, country, verified, otp_code, otp_expires_at, total_spent_usd, created_at)
+      VALUES (?, ?, ?, ?, 0, ?, ?, 0, ?)
+    `).run(id, email, companyName || email.split('@')[0], country, otp, exp, now);
+  } else {
+    db.prepare(`
+      UPDATE advertiser_accounts
+      SET company_name = CASE WHEN ? != '' THEN ? ELSE company_name END,
+          country = CASE WHEN ? != '' THEN ? ELSE country END,
+          otp_code = ?, otp_expires_at = ?
+      WHERE id = ?
+    `).run(companyName, companyName, country, country, otp, exp, acc.id);
+  }
+
+  let sentViaResend = false;
+  if (getResendConfig().configured) {
+    try {
+      const tpl = renderPinEmail({ code: otp, lang, purpose: 'advertiser' });
+      const r = await sendDomTakEmail({ to: email, subject: tpl.subject, html: tpl.html, text: tpl.text, lang });
+      sentViaResend = Boolean(r.ok);
+    } catch { /* fallback to demoCode if Resend rejects */ }
+  }
+
+  res.json({
+    ok: true,
+    pendingPin: true,
+    sentViaResend,
+    email,
+    demoCode: sentViaResend ? undefined : otp
+  });
+});
+
+app.post('/api/ads/auth/verify-pin', (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const code = String(req.body?.code || '').trim();
+  if (!email || !code) return res.status(400).json({ error: 'Email and 6-digit PIN are required.' });
+  const acc = db.prepare('SELECT * FROM advertiser_accounts WHERE email = ?').get(email);
+  if (!acc || acc.otp_code !== code) return res.status(400).json({ error: 'Invalid 6-digit PIN code.' });
+  if (acc.otp_expires_at && new Date(acc.otp_expires_at).getTime() < Date.now()) {
+    return res.status(400).json({ error: 'PIN code expired. Request a new one.' });
+  }
+  db.prepare('UPDATE advertiser_accounts SET verified = 1, otp_code = NULL WHERE id = ?').run(acc.id);
+  const fresh = db.prepare('SELECT * FROM advertiser_accounts WHERE id = ?').get(acc.id);
+  const token = signJwt({ advId: fresh.id, email: fresh.email });
+  const charges = db.prepare('SELECT * FROM advertiser_charges WHERE advertiser_id = ? ORDER BY created_at DESC LIMIT 20').all(fresh.id);
+  res.json({ ok: true, token, advertiser: mapAdvertiser(fresh), charges });
+});
+
+app.get('/api/ads/account', (req, res) => {
+  const acc = getAuthAdvertiser(req);
+  if (!acc) return res.status(401).json({ error: 'Advertiser sign-in required.' });
+  const charges = db.prepare('SELECT * FROM advertiser_charges WHERE advertiser_id = ? ORDER BY created_at DESC LIMIT 20').all(acc.id);
+  res.json({ ok: true, advertiser: mapAdvertiser(acc), charges });
+});
+
+app.post('/api/ads/billing/card', (req, res) => {
+  const acc = getAuthAdvertiser(req);
+  if (!acc) return res.status(401).json({ error: 'Advertiser sign-in required.' });
+  const cardNumber = String(req.body?.cardNumber || '').replace(/\D/g, '');
+  const cardHolder = String(req.body?.cardHolder || acc.company_name || '').trim();
+  const cardExp = String(req.body?.cardExp || '').trim();
+  const cardCvc = String(req.body?.cardCvc || '').replace(/\D/g, '');
+  if (cardNumber.length < 12 || cardCvc.length < 3 || !cardExp) {
+    return res.status(400).json({ error: 'Valid card number, expiry (MM/YY), and CVC are required.' });
+  }
+  const brand = cardNumber.startsWith('4') ? 'Visa' : cardNumber.startsWith('5') ? 'Mastercard' : cardNumber.startsWith('3') ? 'Amex' : 'Card';
+  const last4 = cardNumber.slice(-4);
+  db.prepare('UPDATE advertiser_accounts SET card_brand = ?, card_last4 = ?, card_holder = ?, card_exp = ? WHERE id = ?')
+    .run(brand, last4, cardHolder, cardExp, acc.id);
+  const updated = db.prepare('SELECT * FROM advertiser_accounts WHERE id = ?').get(acc.id);
+  res.json({ ok: true, advertiser: mapAdvertiser(updated) });
+});
+
+app.patch('/api/ads/campaigns/:id/status', (req, res) => {
+  const status = req.body?.status === 'paused' ? 'paused' : 'active';
+  db.prepare('UPDATE ad_campaigns SET status = ? WHERE id = ?').run(status, req.params.id);
+  res.json({ ok: true, id: req.params.id, status });
+});
+
 app.get('/api/ads/campaigns', (req, res) => {
-  const campaigns = db.prepare('SELECT * FROM ad_campaigns ORDER BY created_at DESC').all().map((c) => ({
-    id: c.id,
-    advertiserName: c.advertiser_name,
-    campaignTitle: c.campaign_title,
-    adFormat: c.ad_format,
-    targetGenre: c.target_genre,
-    targetCountry: c.target_country,
-    budgetUsd: c.budget_usd,
-    cpmUsd: c.cpm_usd,
-    impressions: c.impressions,
-    clicks: c.clicks,
-    clickUrl: c.click_url,
-    creativeHeadline: c.creative_headline,
-    creativeMediaUrl: c.creative_media_url || null,
-    status: c.status,
-    createdAt: c.created_at
-  }));
+  const adv = getAuthAdvertiser(req);
+  const rawCampaigns = adv
+    ? db.prepare('SELECT * FROM ad_campaigns WHERE advertiser_id = ? OR advertiser_id IS NULL ORDER BY created_at DESC').all(adv.id)
+    : db.prepare('SELECT * FROM ad_campaigns ORDER BY created_at DESC').all();
+
+  const targetingRows = db.prepare('SELECT * FROM ad_campaign_targeting').all();
+  const targetMap = new Map(targetingRows.map((t) => [t.campaign_id, t]));
+
+  const campaigns = rawCampaigns.map((c) => {
+    const tg = targetMap.get(c.id);
+    const estReach = Math.max(Math.round((c.impressions || 0) * 0.78), c.impressions > 0 ? 1 : 0);
+    const spendUsd = Number((((c.impressions || 0) / 1000) * (c.cpm_usd || 6)).toFixed(2));
+    return {
+      id: c.id,
+      advertiserId: c.advertiser_id || null,
+      advertiserName: c.advertiser_name,
+      campaignTitle: c.campaign_title,
+      adFormat: c.ad_format,
+      targetGenre: c.target_genre,
+      targetCountry: c.target_country,
+      targetInterests: tg?.target_interests || 'All',
+      targetAgeBands: tg?.target_age_bands || 'All',
+      targetGender: tg?.target_gender || 'All',
+      placement: tg?.placement || 'taks_vertical',
+      budgetUsd: c.budget_usd,
+      cpmUsd: c.cpm_usd,
+      impressions: c.impressions,
+      reach: estReach,
+      spendUsd,
+      clicks: c.clicks,
+      clickUrl: c.click_url,
+      creativeHeadline: c.creative_headline,
+      creativeMediaUrl: c.creative_media_url || null,
+      status: c.status,
+      createdAt: c.created_at
+    };
+  });
 
   const apiKeys = db.prepare('SELECT * FROM ad_api_keys ORDER BY created_at DESC').all().map((k) => ({
     id: k.id,
@@ -1505,7 +2797,13 @@ app.post('/api/ads/campaigns', upload.single('creativeMedia'), (req, res) => {
     maxDailyPerUser = 2
   } = req.body;
 
-  if (!advertiserName || !campaignTitle || !creativeHeadline) {
+  const adv = getAuthAdvertiser(req);
+  if (adv && !adv.card_last4) {
+    return res.status(402).json({ error: 'Please add a payment card in Billing before launching a campaign.' });
+  }
+
+  const effectiveAdvName = String(advertiserName || adv?.company_name || '').trim();
+  if (!effectiveAdvName || !campaignTitle || !creativeHeadline) {
     return res.status(400).json({ error: 'Advertiser name, campaign title, and headline are required.' });
   }
 
@@ -1517,25 +2815,38 @@ app.post('/api/ads/campaigns', upload.single('creativeMedia'), (req, res) => {
 
   const id = `camp-${uuidv4().slice(0, 8)}`;
   const now = new Date().toISOString();
+  const cleanBudget = Math.max(20, Number(budgetUsd) || 100);
   db.prepare(`
     INSERT INTO ad_campaigns (
-      id, advertiser_name, campaign_title, ad_format, target_genre, target_country,
+      id, advertiser_id, advertiser_name, campaign_title, ad_format, target_genre, target_country,
       budget_usd, cpm_usd, impressions, clicks, click_url, creative_headline, creative_media_url, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, 'active', ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, 'active', ?)
   `).run(
     id,
-    String(advertiserName).trim(),
+    adv?.id || null,
+    effectiveAdvName,
     String(campaignTitle).trim(),
     adFormat,
     targetGenre,
     targetCountry,
-    Math.max(20, Number(budgetUsd) || 100),
+    cleanBudget,
     Math.max(1, Number(cpmUsd) || 6),
     String(clickUrl).trim(),
     String(creativeHeadline).trim(),
     creativeMediaUrl,
     now
   );
+
+  let chargeRecord = null;
+  if (adv && adv.card_last4) {
+    const chId = `chg-${uuidv4().slice(0, 8)}`;
+    db.prepare(`
+      INSERT INTO advertiser_charges (id, advertiser_id, campaign_id, amount_usd, card_last4, description, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(chId, adv.id, id, cleanBudget, adv.card_last4, `Campaign Budget: ${String(campaignTitle).trim()}`, now);
+    db.prepare('UPDATE advertiser_accounts SET total_spent_usd = total_spent_usd + ? WHERE id = ?').run(cleanBudget, adv.id);
+    chargeRecord = { id: chId, amountUsd: cleanBudget, cardLast4: adv.card_last4 };
+  }
 
   db.prepare(`
     INSERT INTO ad_campaign_targeting (
@@ -1557,8 +2868,11 @@ app.post('/api/ads/campaigns', upload.single('creativeMedia'), (req, res) => {
   res.status(201).json({
     id,
     creativeMediaUrl,
+    charge: chargeRecord,
     targeting: { targetAgeBands, targetGender, targetInterests, placement, maxDailyPerUser },
-    message: 'Targeted Ad campaign launched on DomTak.ai Ad Brain!'
+    message: chargeRecord
+      ? `Campaign launched & $${chargeRecord.amountUsd} charged to card •••• ${chargeRecord.cardLast4}!`
+      : 'Targeted Ad campaign launched on DomTak.ai Ad Brain!'
   });
 });
 
@@ -3103,7 +4417,7 @@ app.post('/api/engine/jobs', async (req, res) => {
 
 app.post('/api/taks/event', (req, res) => {
   const { takId, eventType, watchMs = 0, durationMs = 24000, sessionId = 'anon-guest' } = req.body || {};
-  if (!takId || !eventType || !(eventType in BEHAVIOR_WEIGHTS)) {
+  if (!takId || !eventType || (eventType !== 'unlike' && !(eventType in BEHAVIOR_WEIGHTS))) {
     return res.status(400).json({ error: 'Valid takId and eventType required.' });
   }
 
@@ -3112,7 +4426,7 @@ app.post('/api/taks/event', (req, res) => {
 
   const user = getAuthUser(req);
   const userKey = user?.id ? `user:${user.id}` : `sess:${String(sessionId).trim()}`;
-  const weight = BEHAVIOR_WEIGHTS[eventType];
+  const weight = eventType === 'unlike' ? -2 : BEHAVIOR_WEIGHTS[eventType];
   const now = new Date().toISOString();
 
   db.prepare(`
@@ -3120,9 +4434,11 @@ app.post('/api/taks/event', (req, res) => {
     VALUES (?, ?, 'short_video', ?, ?, ?, ?, ?, ?)
   `).run(`ev-${uuidv4().slice(0, 10)}`, userKey, takId, eventType, Number(watchMs) || 0, Number(durationMs) || 24000, weight, now);
 
-  // Increment counters on the Tak itself
+  // Increment/decrement counters on the Tak itself
   if (eventType === 'like') {
     db.prepare('UPDATE short_videos SET likes_count = likes_count + 1 WHERE id = ?').run(takId);
+  } else if (eventType === 'unlike') {
+    db.prepare('UPDATE short_videos SET likes_count = MAX(0, likes_count - 1) WHERE id = ?').run(takId);
   } else if (eventType === 'replay_loop') {
     db.prepare('UPDATE short_videos SET replays_count = replays_count + 1, views_count = views_count + 1 WHERE id = ?').run(takId);
   } else if (eventType === 'dwell_50' || eventType === 'complete_100') {
@@ -3442,6 +4758,440 @@ app.post('/api/taks', upload.single('media'), (req, res) => {
   res.status(201).json({ ok: true, id });
 });
 
+// --- TAKS 9:16 THREADED COMMENTS & REPLIES ---
+app.get('/api/taks/:id/comments', (req, res) => {
+  const rows = db
+    .prepare('SELECT * FROM comments WHERE track_id = ? AND (is_hidden = 0 OR is_hidden IS NULL) ORDER BY is_pinned DESC, created_at DESC LIMIT 100')
+    .all(req.params.id);
+  res.json({ ok: true, comments: rows.map(mapCommentRow) });
+});
+
+app.post('/api/taks/:id/comments', async (req, res) => {
+  const user = getAuthUser(req);
+  const { body, authorName, parentId = null } = req.body || {};
+  if (!body || !String(body).trim()) return res.status(400).json({ error: 'Comment text is required.' });
+
+  const verdict = await aiModerateSubmission({ text: String(body) });
+  if (!verdict.approved) return res.status(422).json({ error: verdict.reason });
+
+  const id = `cmt-${uuidv4().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  const finalAuthor = user?.display_name || String(authorName || '').trim() || 'Listener';
+  const isCreatorReply = user && (user.role === 'artist' || user.role === 'label') ? 1 : 0;
+
+  db.prepare(`
+    INSERT INTO comments (id, track_id, user_id, parent_id, author_name, body, timestamp_sec, is_pinned, is_creator_reply, is_hidden, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?)
+  `).run(id, req.params.id, user?.id || null, parentId || null, finalAuthor, String(body).trim(), isCreatorReply, now);
+
+  const row = db.prepare('SELECT * FROM comments WHERE id = ?').get(id);
+  res.status(201).json({ ok: true, comment: mapCommentRow(row) });
+});
+
+// --- CHARACTER PASSPORT & LTX-2.5 LORA PIPELINE (3 ENTRY PATHS) ---
+const LORA_DIR = path.join(UPLOADS_DIR, 'lora');
+fs.mkdirSync(LORA_DIR, { recursive: true });
+
+const loraStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, LORA_DIR),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase() || '.jpg';
+    cb(null, `lora-${Date.now()}-${uuidv4().slice(0, 6)}${ext}`);
+  }
+});
+const loraUpload = multer({
+  storage: loraStorage,
+  limits: { fileSize: 80 * 1024 * 1024 }
+});
+
+function mapLoraJobRow(r) {
+  let sourcePhotos = [];
+  let angleSheet = [];
+  let motionClips = [];
+  try { sourcePhotos = JSON.parse(r.source_photos_json || '[]'); } catch {}
+  try { angleSheet = JSON.parse(r.angle_sheet_json || '[]'); } catch {}
+  try { motionClips = JSON.parse(r.motion_clips_json || '[]'); } catch {}
+  return {
+    id: r.id,
+    artistId: r.artist_id,
+    triggerToken: r.trigger_token,
+    mode: r.mode,
+    status: r.status,
+    prompt: r.prompt || '',
+    sourcePhotos,
+    angleSheet,
+    motionClips,
+    loraPath: r.lora_path || null,
+    identifaiAssetId: r.identifai_asset_id || null,
+    rulesAccepted: Boolean(r.rules_accepted),
+    errorMessage: r.error_message || null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at
+  };
+}
+
+app.get('/api/lora/jobs', (req, res) => {
+  const artistId = String(req.query.artistId || '').trim();
+  const rows = artistId
+    ? db.prepare('SELECT * FROM character_lora_jobs WHERE artist_id = ? ORDER BY updated_at DESC').all(artistId)
+    : db.prepare('SELECT * FROM character_lora_jobs ORDER BY updated_at DESC LIMIT 50').all();
+  res.json({ ok: true, jobs: rows.map(mapLoraJobRow) });
+});
+
+app.post(
+  '/api/lora/jobs',
+  loraUpload.fields([
+    { name: 'photos', maxCount: 24 },
+    { name: 'clips', maxCount: 6 }
+  ]),
+  (req, res) => {
+    const { artistId, mode = 'single_photo_expand', triggerToken, prompt = '', rulesAccepted, identifaiAssetId = '' } = req.body || {};
+    if (!artistId) return res.status(400).json({ error: 'artistId is required' });
+    const artist = db.prepare('SELECT id, name FROM artists WHERE id = ?').get(artistId);
+    if (!artist) return res.status(404).json({ error: 'Artist not found' });
+
+    const allowedModes = ['pro_multi_angle', 'single_photo_expand', 'generate_new'];
+    if (!allowedModes.includes(mode)) {
+      return res.status(400).json({ error: 'Invalid mode' });
+    }
+
+    const accepted = rulesAccepted === 'true' || rulesAccepted === true || rulesAccepted === '1';
+    if (!accepted) {
+      return res.status(400).json({ error: 'Please accept the Character Rules & IdentifAI IP ownership agreement first.' });
+    }
+
+    const cleanIdentifaiId = String(identifaiAssetId || '').trim();
+    if ((mode === 'pro_multi_angle' || mode === 'single_photo_expand') && !cleanIdentifaiId) {
+      return res.status(400).json({
+        error: 'Client-owned characters must be registered on IDENTAY.com first. Please link or enter your IDENTAY Asset Certificate ID.'
+      });
+    }
+
+    const files = req.files || {};
+    const photoFiles = Array.isArray(files.photos) ? files.photos : [];
+    const clipFiles = Array.isArray(files.clips) ? files.clips : [];
+
+    if (mode === 'pro_multi_angle' && photoFiles.length < 6) {
+      return res.status(400).json({
+        error: 'Pro Multi-Angle mode requires at least 6 multi-angle photos (12-20 recommended).'
+      });
+    }
+    if (mode === 'single_photo_expand' && photoFiles.length < 1) {
+      return res.status(400).json({ error: 'Please upload 1 clean front portrait photo.' });
+    }
+    if (mode === 'generate_new' && !String(prompt).trim()) {
+      return res.status(400).json({ error: 'Please enter a character description prompt.' });
+    }
+
+    const cleanToken =
+      String(triggerToken || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, '') || `dtk_${artist.id.replace(/[^a-z0-9]/gi, '').slice(0, 10).toLowerCase()}`;
+
+    const sourcePhotos = photoFiles.map((f) => ({
+      url: `/uploads/lora/${f.filename}`,
+      filename: f.originalname
+    }));
+    const motionClips = clipFiles.map((f) => ({
+      url: `/uploads/lora/${f.filename}`,
+      label: f.originalname,
+      source: 'uploaded'
+    }));
+
+    // Pro mode with uploaded angles + clips can jump directly to ready state
+    let initialStatus = 'draft';
+    let initialAngleSheet = [];
+    if (mode === 'pro_multi_angle') {
+      initialAngleSheet = sourcePhotos.map((p, idx) => ({
+        id: `ang-${idx + 1}`,
+        label: `Angle #${idx + 1}`,
+        url: p.url,
+        approved: true
+      }));
+      initialStatus = motionClips.length >= 2 ? 'motion_ready' : 'angles_ready';
+    }
+
+    const id = `lorajob-${uuidv4().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO character_lora_jobs (
+        id, artist_id, trigger_token, mode, status, prompt,
+        source_photos_json, angle_sheet_json, motion_clips_json,
+        lora_path, identifai_asset_id, rules_accepted, error_message, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 1, NULL, ?, ?)
+    `).run(
+      id,
+      artistId,
+      cleanToken,
+      mode,
+      initialStatus,
+      String(prompt).trim(),
+      JSON.stringify(sourcePhotos),
+      JSON.stringify(initialAngleSheet),
+      JSON.stringify(motionClips),
+      cleanIdentifaiId || null,
+      now,
+      now
+    );
+
+    const created = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(id);
+    res.status(201).json({ ok: true, job: mapLoraJobRow(created) });
+  }
+);
+
+app.post('/api/lora/jobs/:id/generate-angles', async (req, res) => {
+  const row = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'LoRA job not found' });
+  const job = mapLoraJobRow(row);
+  const now = new Date().toISOString();
+
+  const angleSpecs = [
+    { id: 'front', label: 'Front Portrait', prompt: 'Front-facing studio portrait, neutral friendly expression, crisp natural lighting, looking directly at camera' },
+    { id: 'three_quarter_l', label: '3/4 Left', prompt: 'Three-quarter left angle portrait, slight smile, soft studio rim light' },
+    { id: 'three_quarter_r', label: '3/4 Right', prompt: 'Three-quarter right angle portrait, natural candid look, warm studio lighting' },
+    { id: 'profile', label: 'Side Profile', prompt: 'Clean side profile portrait, sharp jawline and hair silhouette, neutral background' },
+    { id: 'speaking', label: 'Expressive Speaking', prompt: 'Medium close-up portrait with expressive warm smile, cinematic key light' },
+    { id: 'full_body', label: 'Full Body Standing', prompt: 'Full-body standing shot in modern studio, natural relaxed posture, sharp focus' }
+  ];
+
+  try {
+    const generated = [];
+    for (const spec of angleSpecs) {
+      const endpoint = job.mode === 'generate_new' ? `${MODAL_ENGINE_URL}/image/qwen` : `${MODAL_ENGINE_URL}/image/qwen-edit`;
+      const payload =
+        job.mode === 'generate_new'
+          ? { prompt: `${job.prompt}, ${spec.prompt}, photorealistic, 8k`, width: 768, height: 768 }
+          : {
+              prompt: `Keep exact same person identity, face, hair, and outfit. ${spec.prompt}`,
+              referenceImageUrl: job.sourcePhotos[0]?.url || '',
+              width: 768,
+              height: 768
+            };
+      const r = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!r.ok) {
+        const txt = await r.text().catch(() => '');
+        throw new Error(`Modal ${r.status}: ${txt.slice(0, 160)}`);
+      }
+      const data = await r.json();
+      generated.push({
+        id: spec.id,
+        label: spec.label,
+        url: data.url || data.imageUrl || data.output_url || '',
+        approved: false
+      });
+    }
+
+    db.prepare(`
+      UPDATE character_lora_jobs
+      SET angle_sheet_json = ?, status = 'angles_ready', error_message = NULL, updated_at = ?
+      WHERE id = ?
+    `).run(JSON.stringify(generated), now, job.id);
+
+    const updated = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
+    res.json({ ok: true, job: mapLoraJobRow(updated) });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Angle generation failed';
+    db.prepare('UPDATE character_lora_jobs SET error_message = ?, updated_at = ? WHERE id = ?').run(msg, now, job.id);
+    res.status(502).json({ error: msg });
+  }
+});
+
+app.post('/api/lora/jobs/:id/generate-motion', async (req, res) => {
+  const row = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'LoRA job not found' });
+  const job = mapLoraJobRow(row);
+  const now = new Date().toISOString();
+
+  const approvedAngles = job.angleSheet.length ? job.angleSheet : job.sourcePhotos;
+  if (!approvedAngles.length) {
+    return res.status(400).json({ error: 'Generate or upload multi-angle photos before creating motion clips.' });
+  }
+
+  const motionSpecs = [
+    { id: 'walk', label: 'Walking Forward (49f)', prompt: `${job.triggerToken} walking naturally forward towards camera in a modern studio, smooth steady tracking shot, realistic facial consistency` },
+    { id: 'head_turn', label: 'Slow Head Turn (49f)', prompt: `${job.triggerToken} slowly turning head from left to right with a confident natural expression, medium close-up, studio lighting` },
+    { id: 'gesture', label: 'Hand Gesture & Nod (49f)', prompt: `${job.triggerToken} nodding naturally with subtle expressive hand gesture, medium shot, crisp focus` },
+    { id: 'profile_turn', label: '3/4 Turn Motion (49f)', prompt: `${job.triggerToken} turning smoothly from three-quarter view to face camera, natural blinking, cinematic lighting` }
+  ];
+
+  try {
+    const clips = [...job.motionClips];
+    for (let i = 0; i < motionSpecs.length; i++) {
+      const spec = motionSpecs[i];
+      const refImg = approvedAngles[i % approvedAngles.length]?.url || approvedAngles[0]?.url;
+      const r = await fetch(`${MODAL_ENGINE_URL}/video`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: spec.prompt,
+          imageUrl: refImg,
+          width: 768,
+          height: 448,
+          numFrames: 49,
+          pureDistilled: true
+        })
+      });
+      if (!r.ok) {
+        const txt = await r.text().catch(() => '');
+        throw new Error(`Modal video ${r.status}: ${txt.slice(0, 160)}`);
+      }
+      const data = await r.json();
+      clips.push({
+        id: spec.id,
+        label: spec.label,
+        url: data.url || data.videoUrl || data.output_url || '',
+        source: 'generated_49f'
+      });
+    }
+
+    db.prepare(`
+      UPDATE character_lora_jobs
+      SET motion_clips_json = ?, status = 'motion_ready', error_message = NULL, updated_at = ?
+      WHERE id = ?
+    `).run(JSON.stringify(clips), now, job.id);
+
+    const updated = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
+    res.json({ ok: true, job: mapLoraJobRow(updated) });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Motion clip generation failed';
+    db.prepare('UPDATE character_lora_jobs SET error_message = ?, updated_at = ? WHERE id = ?').run(msg, now, job.id);
+    res.status(502).json({ error: msg });
+  }
+});
+
+app.post('/api/lora/jobs/:id/train', async (req, res) => {
+  const row = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'LoRA job not found' });
+  const job = mapLoraJobRow(row);
+  const now = new Date().toISOString();
+
+  const images = (job.angleSheet.length ? job.angleSheet : job.sourcePhotos).map((x) => x.url).filter(Boolean);
+  const videos = job.motionClips.map((x) => x.url).filter(Boolean);
+
+  if (images.length < 4) {
+    return res.status(400).json({ error: 'Need at least 4 approved angle images before LoRA training.' });
+  }
+
+  db.prepare("UPDATE character_lora_jobs SET status = 'training', error_message = NULL, updated_at = ? WHERE id = ?").run(now, job.id);
+
+  try {
+    const r = await fetch(`${MODAL_ENGINE_URL}/train/lora`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: `${job.triggerToken}_master`,
+        triggerToken: job.triggerToken,
+        images,
+        videos,
+        rank: 64,
+        steps: 2000,
+        learningRate: 1e-4,
+        targetModules: ['attn1', 'attn2', 'ff.net.0.proj', 'ff.net.2'],
+        buckets: [[768, 768, 1], [1024, 576, 1], [768, 448, 49]]
+      })
+    });
+    if (!r.ok) {
+      const txt = await r.text().catch(() => '');
+      throw new Error(`Modal train ${r.status}: ${txt.slice(0, 160)}`);
+    }
+    const data = await r.json();
+    const loraPath = data.loraPath || data.lora_path || `/domtak_out/loras/${job.triggerToken}_master.safetensors`;
+
+    db.prepare(`
+      UPDATE character_lora_jobs
+      SET status = 'completed', lora_path = ?, error_message = NULL, updated_at = ?
+      WHERE id = ?
+    `).run(loraPath, now, job.id);
+    db.prepare('UPDATE artists SET lora_path = ? WHERE id = ?').run(loraPath, job.artistId);
+
+    const updated = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
+    res.json({ ok: true, job: mapLoraJobRow(updated), loraPath });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'LoRA training failed';
+    db.prepare("UPDATE character_lora_jobs SET status = 'failed', error_message = ?, updated_at = ? WHERE id = ?").run(msg, now, job.id);
+    res.status(502).json({ error: msg });
+  }
+});
+
+app.delete('/api/lora/jobs/:id', (req, res) => {
+  db.prepare('DELETE FROM character_lora_jobs WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+// --- GLOBAL AI & MCP DISCOVERY STANDARD (/llms.txt & /.well-known/mcp.json) ---
+app.get('/llms.txt', (req, res) => {
+  const origin = `${req.protocol}://${req.get('host')}`;
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.send(`# DomTak.ai — AI Entertainment & Autonomous Creation Platform
+
+> Official AI Agent & MCP Discovery Guide for DomTak.ai (https://domtak.ai)
+
+## MCP Server (Model Context Protocol)
+- Discovery JSON: ${origin}/.well-known/mcp.json
+- Transport: stdio JSON-RPC 2.0 (mcp/domtak-mcp-server.js)
+- Authentication: X-DomTak-API-Key (generate inside DomTak Pro Studio -> Content, Comments & API)
+- Available Creator & Studio Tools:
+  - domtak_list_content
+  - domtak_edit_content
+  - domtak_delete_content
+  - domtak_list_comments
+  - domtak_reply_comment
+  - domtak_moderate_comment
+  - domtak_list_custom_requests
+  - domtak_list_characters
+  - domtak_get_analytics
+
+## REST APIs (External Publishing & Advertising Partners)
+- Creator Publishing & Replies API v1 (Header: X-DomTak-API-Key):
+  - GET /api/v1/creator/content
+  - PATCH /api/v1/creator/content/:id
+  - DELETE /api/v1/creator/content/:id
+  - GET /api/v1/creator/comments
+  - POST /api/v1/creator/comments/:id/reply
+  - PATCH /api/v1/creator/comments/:id
+- Advertisers & Campaigns API:
+  - POST /api/ads/auth/send-pin
+  - POST /api/ads/auth/verify-pin
+  - POST /api/ads/campaigns
+  - GET /api/ads/targeted
+
+## Identity & IP Referee
+- All Creators, Studios, Characters, Voices & Releases are certified via https://identay.com
+`);
+});
+
+app.get('/.well-known/mcp.json', (req, res) => {
+  const origin = `${req.protocol}://${req.get('host')}`;
+  res.json({
+    name: 'domtak-mcp-server',
+    version: '1.0.0',
+    description: 'Official DomTak.ai MCP Server for Creators, Production Studios & Autonomous Publishing Agents.',
+    homepage: 'https://domtak.ai',
+    docs: `${origin}/llms.txt`,
+    authentication: {
+      type: 'api_key',
+      header: 'X-DomTak-API-Key',
+      obtainAt: `${origin} (Pro Studio -> Content, Comments & API)`
+    },
+    tools: [
+      'domtak_list_content',
+      'domtak_edit_content',
+      'domtak_delete_content',
+      'domtak_list_comments',
+      'domtak_reply_comment',
+      'domtak_moderate_comment',
+      'domtak_list_custom_requests',
+      'domtak_list_characters',
+      'domtak_get_analytics'
+    ]
+  });
+});
+
 // Serve built frontend in production (GCP Cloud Run) — disable HTML caching so updates show immediately
 const CLIENT_DIST = path.join(__dirname, '..', '..', 'client', 'dist');
 if (fs.existsSync(CLIENT_DIST)) {
@@ -3459,6 +5209,9 @@ if (fs.existsSync(CLIENT_DIST)) {
     })
   );
   app.get('/{*splat}', (req, res) => {
+    if (req.path.startsWith('/uploads/') || req.path.startsWith('/api/')) {
+      return res.status(404).json({ error: 'File not found' });
+    }
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.sendFile(path.join(CLIENT_DIST, 'index.html'), { dotfiles: 'allow' });
   });

@@ -34,6 +34,7 @@ app = modal.App(APP_NAME)
 DOEMI_VOL = modal.Volume.from_name("doemi-models-cache", create_if_missing=False)
 FLUX_VOL = modal.Volume.from_name("blinkband-images-cache", create_if_missing=False)
 BOOSTATI_HF_VOL = modal.Volume.from_name("boostati-hf-cache", create_if_missing=False)
+QWEN_CACHE_VOL = modal.Volume.from_name("postati-qwen-cache", create_if_missing=False)
 AUDIO_SEP_VOL = modal.Volume.from_name("evinti-hf-cache", create_if_missing=False)
 DEMUCS_VOL = modal.Volume.from_name("postati-demucs-cache", create_if_missing=False)
 DOMTAK_OUT_VOL = modal.Volume.from_name("domtak-engine-out", create_if_missing=True)
@@ -42,6 +43,7 @@ ENGINE_VOLUMES = {
     "/models/doemi": DOEMI_VOL.read_only(),
     "/models/flux": FLUX_VOL.read_only(),
     "/models/boostati_hf": BOOSTATI_HF_VOL.read_only(),
+    "/models/qwen_cache": QWEN_CACHE_VOL.read_only(),
     "/models/audio_sep": AUDIO_SEP_VOL.read_only(),
     "/models/demucs": DEMUCS_VOL.read_only(),
     "/domtak_out": DOMTAK_OUT_VOL,
@@ -94,6 +96,13 @@ ltx_image = (
     .run_commands(
         "git clone --depth 1 https://github.com/Lightricks/LTX-2.git /opt/LTX-2",
         "cd /opt/LTX-2 && uv sync --package ltx-pipelines --no-dev",
+    )
+)
+
+ltx_trainer_image = (
+    ltx_image
+    .run_commands(
+        "cd /opt/LTX-2 && uv sync --package ltx-trainer --no-dev",
     )
 )
 
@@ -461,7 +470,17 @@ def run_flux_kontext(
     paths = [p for p in (image_paths or []) if p]
     if image_path and image_path not in paths:
         paths.insert(0, image_path)
-    ref_imgs = [Image.open(p).convert("RGB") for p in paths[:4]]
+
+    # Auto-normalize every reference image to ~1024px longest edge so small portraits
+    # never lose KV-cache visual token budget against higher-resolution refs!
+    ref_imgs = []
+    for p in paths[:4]:
+        im = Image.open(p).convert("RGB")
+        longest = max(im.width, im.height)
+        if longest < 896 or longest > 1280:
+            scale = 1024.0 / float(longest)
+            im = im.resize((max(64, int(im.width * scale)), max(64, int(im.height * scale))), Image.Resampling.LANCZOS)
+        ref_imgs.append(im)
 
     pipe = _KONTEXT_PIPE_CACHE.get(model_source)
     if pipe is None:
@@ -581,15 +600,21 @@ def run_ltx25_video(
     job_id: str = "",
     width: int = 768,
     height: int = 448,
-    num_frames: int = 121,
+    num_frames: Optional[int] = 121,
     first_frame_path: Optional[str] = None,
     vocal_stem_path: Optional[str] = None,
     character_lora_path: Optional[str] = None,
     use_distilled_lora: bool = True,
     first_equals_last: bool = False,
     mix_audio_path: Optional[str] = None,
-    steps: int = 20,
+    steps: int = 30,
     last_frame_path: Optional[str] = None,
+    image_strength: Optional[float] = None,
+    seed: Optional[int] = None,
+    a2v_guidance_scale: Optional[float] = None,
+    video_cfg_scale: Optional[float] = None,
+    pure_distilled: bool = False,
+    lora_strength: float = 0.9,
 ) -> dict:
     """
     Real LTX 2.5 Audio-to-Video (`A2VidPipelineTwoStage`) Worker reading directly from
@@ -597,8 +622,12 @@ def run_ltx25_video(
     Zero model downloads. If `mix_audio_path` is provided, muxes final lip-synced video with full music.
     """
     job_id = job_id or uuid.uuid4().hex[:10]
-    if (num_frames - 1) % 8 != 0:
-        num_frames = ((num_frames - 1) // 8) * 8 + 1
+    DOMTAK_OUT_VOL.reload()
+    auto_audio_dur = bool(vocal_stem_path and (num_frames is None or num_frames <= 0))
+    if not auto_audio_dur:
+        num_frames = int(num_frames or 121)
+        if (num_frames - 1) % 8 != 0:
+            num_frames = ((num_frames - 1) // 8) * 8 + 1
     # Width & height must be divisible by 64 for 2-stage x2 spatial upscaling
     width = max(512, (width // 64) * 64)
     height = max(320, (height // 64) * 64)
@@ -617,7 +646,23 @@ def run_ltx25_video(
     final_mp4 = out_dir / f"{job_id}_final.mp4"
 
     ltx_py = "/opt/LTX-2/.venv/bin/python"
-    if vocal_stem_path:
+    if pure_distilled and not vocal_stem_path:
+        distilled_transformer = official_dir / "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors"
+        cmd = [
+            ltx_py, "-m", "ltx_pipelines.distilled",
+            "--transformer-path", str(distilled_transformer),
+            "--text-encoder-path", str(text_encoder_path),
+            "--video-vae-path", str(video_vae_path),
+            "--audio-vae-path", str(audio_vae_path),
+            "--spatial-upsampler-path", str(upsampler_path),
+            "--prompt", prompt,
+            "--width", str(width),
+            "--height", str(height),
+            "--num-frames", str(num_frames),
+            "--frame-rate", "24.0",
+            "--output-path", str(raw_mp4),
+        ]
+    elif vocal_stem_path:
         cmd = [
             ltx_py, "-m", "ltx_pipelines.a2vid_two_stage",
             "--transformer-path", str(transformer_path),
@@ -625,12 +670,11 @@ def run_ltx25_video(
             "--video-vae-path", str(video_vae_path),
             "--audio-vae-path", str(audio_vae_path),
             "--spatial-upsampler-path", str(upsampler_path),
-            "--distilled-lora", str(distilled_lora), "0.8",
             "--audio-path", str(vocal_stem_path),
             "--prompt", prompt,
             "--width", str(width),
             "--height", str(height),
-            "--num-frames", str(num_frames),
+            *(["--audio-max-duration", "15.0"] if auto_audio_dur else ["--num-frames", str(num_frames)]),
             "--frame-rate", "24.0",
             "--num-inference-steps", str(steps),
             "--output-path", str(raw_mp4),
@@ -643,24 +687,35 @@ def run_ltx25_video(
             "--video-vae-path", str(video_vae_path),
             "--audio-vae-path", str(audio_vae_path),
             "--spatial-upsampler-path", str(upsampler_path),
-            "--distilled-lora", str(distilled_lora), "0.8",
             "--prompt", prompt,
             "--width", str(width),
             "--height", str(height),
-            "--num-frames", str(num_frames),
+            *(["--audio-max-duration", "15.0"] if auto_audio_dur else ["--num-frames", str(num_frames)]),
             "--frame-rate", "24.0",
             "--num-inference-steps", str(steps),
             "--output-path", str(raw_mp4),
         ]
 
+    if use_distilled_lora and not pure_distilled:
+        cmd.extend(["--distilled-lora", str(distilled_lora), "0.8"])
+    if seed is not None:
+        cmd.extend(["--seed", str(int(seed))])
+    if vocal_stem_path:
+        eff_a2v = float(a2v_guidance_scale) if a2v_guidance_scale is not None else 3.5
+        eff_vcfg = float(video_cfg_scale) if video_cfg_scale is not None else 3.0
+        cmd.extend(["--a2v-guidance-scale", f"{eff_a2v:.2f}"])
+        cmd.extend(["--video-cfg-guidance-scale", f"{eff_vcfg:.2f}"])
+
+    # For audio-driven lip-sync, default Frame-0 image strength to 0.80 (locks identity without clamping the jaw shut!)
+    eff_img_strength = image_strength if image_strength is not None else (0.80 if vocal_stem_path else 1.0)
     if first_frame_path:
-        cmd.extend(["--image", str(first_frame_path), "0", "1.0"])
+        cmd.extend(["--image", str(first_frame_path), "0", f"{eff_img_strength:.2f}"])
     if last_frame_path:
         cmd.extend(["--image", str(last_frame_path), str(num_frames - 1), "1.0"])
     elif first_frame_path and first_equals_last:
         cmd.extend(["--image", str(first_frame_path), str(num_frames - 1), "1.0"])
     if character_lora_path:
-        cmd.extend(["--lora", str(character_lora_path), "0.9"])
+        cmd.extend(["--lora", str(character_lora_path), f"{float(lora_strength):.2f}"])
 
     env = os.environ.copy()
     env["HF_HUB_OFFLINE"] = "1"
@@ -695,6 +750,254 @@ def run_ltx25_video(
         "width": width,
         "height": height,
         "numFrames": num_frames,
+    }
+
+
+def _resolve_hf_snapshot(hub_dir: str, repo_folder: str) -> str:
+    snaps = sorted(Path(hub_dir, repo_folder, "snapshots").glob("*"))
+    if not snaps:
+        raise FileNotFoundError(f"No cached snapshot found in {hub_dir}/{repo_folder}/snapshots")
+    return str(snaps[-1])
+
+
+@app.function(
+    image=gpu_image,
+    gpu="H100",
+    volumes=ENGINE_VOLUMES,
+    scaledown_window=60,
+    timeout=600,
+)
+def run_qwen_image(
+    prompt: str,
+    width: int = 1024,
+    height: int = 1024,
+    steps: int = 30,
+    cfg_scale: float = 4.0,
+    seed: Optional[int] = None,
+    job_id: str = "",
+) -> dict:
+    """100% Commercial Apache-2.0 Qwen/Qwen-Image-2512 base image generator."""
+    import torch
+    from diffusers import QwenImagePipeline
+
+    job_id = job_id or f"qimg-{uuid.uuid4().hex[:8]}"
+    os.environ["HF_HOME"] = "/models/qwen_cache/hf"
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    snap = _resolve_hf_snapshot("/models/qwen_cache/hf/hub", "models--Qwen--Qwen-Image-2512")
+
+    pipe = QwenImagePipeline.from_pretrained(snap, torch_dtype=torch.bfloat16, local_files_only=True)
+    pipe.to("cuda")
+    gen = torch.Generator(device="cuda").manual_seed(int(seed) if seed is not None else 42)
+
+    img = pipe(
+        prompt=prompt,
+        negative_prompt=" ",
+        width=int(width),
+        height=int(height),
+        num_inference_steps=int(steps),
+        true_cfg_scale=float(cfg_scale),
+        generator=gen,
+    ).images[0]
+
+    out_dir = Path("/domtak_out/images")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"{job_id}.png"
+    img.save(out_path)
+    DOMTAK_OUT_VOL.commit()
+    return {"jobId": job_id, "status": "completed", "outputPath": str(out_path), "width": width, "height": height, "engine": "Qwen-Image-2512 (Apache-2.0)"}
+
+
+@app.function(
+    image=gpu_image,
+    gpu="H100",
+    volumes=ENGINE_VOLUMES,
+    scaledown_window=60,
+    timeout=600,
+    max_containers=4,
+)
+def run_qwen_image_edit(
+    prompt: str,
+    image_path: str,
+    width: int = 768,
+    height: int = 768,
+    steps: int = 28,
+    cfg_scale: float = 4.0,
+    seed: Optional[int] = None,
+    job_id: str = "",
+) -> dict:
+    """100% Commercial Apache-2.0 Qwen/Qwen-Image-Edit-2511 identity-locked image editor."""
+    import torch
+    from PIL import Image
+    from diffusers import QwenImageEditPlusPipeline
+
+    job_id = job_id or f"qedit-{uuid.uuid4().hex[:8]}"
+    DOMTAK_OUT_VOL.reload()
+    if not image_path or not Path(image_path).exists():
+        raise FileNotFoundError(f"Reference image not found: {image_path}")
+
+    os.environ["HF_HOME"] = "/models/boostati_hf/hf"
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    snap = _resolve_hf_snapshot("/models/boostati_hf/hf/hub", "models--Qwen--Qwen-Image-Edit-2511")
+
+    pipe = QwenImageEditPlusPipeline.from_pretrained(snap, torch_dtype=torch.bfloat16, local_files_only=True)
+    pipe.to("cuda")
+    ref_img = Image.open(image_path).convert("RGB")
+    gen = torch.Generator(device="cuda").manual_seed(int(seed) if seed is not None else 42)
+
+    img = pipe(
+        image=[ref_img],
+        prompt=prompt,
+        negative_prompt=" ",
+        width=int(width),
+        height=int(height),
+        num_inference_steps=int(steps),
+        true_cfg_scale=float(cfg_scale),
+        generator=gen,
+    ).images[0]
+
+    out_dir = Path("/domtak_out/images")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"{job_id}.png"
+    img.save(out_path)
+    DOMTAK_OUT_VOL.commit()
+    return {"jobId": job_id, "status": "completed", "outputPath": str(out_path), "width": width, "height": height, "engine": "Qwen-Image-Edit-2511 (Apache-2.0)"}
+
+
+@app.function(
+    image=ltx_trainer_image,
+    gpu="H100",
+    volumes=ENGINE_VOLUMES,
+    scaledown_window=60,
+    timeout=3600,
+)
+def run_ltx_character_lora_trainer(
+    dataset_items: list,
+    trigger_word: str = "dtk_char",
+    steps: int = 600,
+    rank: int = 32,
+    learning_rate: float = 1e-4,
+    job_id: str = "",
+) -> dict:
+    """
+    Official Lightricks `ltx-trainer` Character Identity LoRA Trainer on LTX-2.5 22B Dev.
+    Trains VIDEO-ONLY attention (attn1 + attn2) so audio-to-video lip-sync stays 100% untouched,
+    and outputs a `.safetensors` LoRA directly compatible with LTX-2.5 Distilled inference!
+    """
+    import shutil
+
+    job_id = job_id or f"lora-{uuid.uuid4().hex[:8]}"
+    DOMTAK_OUT_VOL.reload()
+
+    work_dir = Path(f"/tmp/ltx_train_{job_id}")
+    ds_dir = work_dir / "raw_dataset"
+    pre_dir = work_dir / "preprocessed"
+    out_dir = work_dir / "outputs"
+    ds_dir.mkdir(parents=True, exist_ok=True)
+    pre_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    manifest = []
+    for idx, item in enumerate(dataset_items):
+        src = Path(item.get("mediaPath") or item["imagePath"])
+        dst = ds_dir / f"item_{idx:03d}{src.suffix or '.png'}"
+        shutil.copy2(src, dst)
+        manifest.append({"media_path": dst.name, "caption": str(item["caption"])})
+
+    dataset_json = ds_dir / "dataset.json"
+    dataset_json.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    official_dir = Path("/models/doemi/ltx25_official")
+    cfg = {
+        "training_strategy": {
+            "name": "flexible",
+            "share_sigmas": True,
+            "model": {
+                "model_path": str(official_dir / "diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors"),
+                "video_vae_path": str(official_dir / "vae/ltx-2.5-video-vae-bf16.safetensors"),
+                "audio_vae_path": str(official_dir / "vae/ltx-2.5-audio-vae-bf16.safetensors"),
+                "text_encoder_path": str(official_dir / "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"),
+                "load_text_encoder_in_8bit": False,
+            },
+            "training_mode": "lora",
+            "lora": {
+                "rank": int(rank),
+                "alpha": int(rank),
+                "dropout": 0.0,
+                "target_modules": [
+                    "attn1.to_k", "attn1.to_q", "attn1.to_v", "attn1.to_out.0",
+                    "attn2.to_k", "attn2.to_q", "attn2.to_v", "attn2.to_out.0",
+                    "ff.net.0.proj", "ff.net.2",
+                ],
+            },
+            "quantization": None,
+            "data": {
+                "preprocessed_data_root": str(pre_dir),
+                "num_dataloader_workers": 2,
+                "dataset_file": str(dataset_json),
+                "resolution_buckets": [[768, 768, 1], [1024, 576, 1], [768, 448, 49]],
+            },
+            "video": {"is_generated": True, "latents_dir": "latents"},
+            "optimizer": {
+                "learning_rate": float(learning_rate),
+                "optimizer_type": "adamw",
+                "scheduler_type": "cosine",
+                "scheduler_params": {},
+                "gradient_checkpointing": True,
+            },
+            "timestep_sampling": {
+                "timestep_sampling_mode": "shifted_logit_normal",
+                "timestep_sampling_params": {},
+            },
+        },
+        "optimization": {
+            "steps": int(steps),
+            "batch_size": 1,
+            "gradient_accumulation_steps": 1,
+            "max_grad_norm": 1.0,
+            "mixed_precision_mode": "bf16",
+            "offload_optimizer_during_validation": False,
+        },
+        "validation": {"interval": None, "skip_initial_validation": True},
+        "checkpoints": {"load_checkpoint": None, "interval": int(steps), "keep_last_n": 1, "precision": "bfloat16"},
+        "wandb": {"enabled": False},
+        "allow_stale_preprocessed": True,
+        "seed": 42,
+        "output_dir": str(out_dir),
+    }
+    cfg_path = work_dir / "train_config.yaml"
+    cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+    ltx_py = "/opt/LTX-2/.venv/bin/python"
+    trainer_dir = "/opt/LTX-2/packages/ltx-trainer"
+    env = os.environ.copy()
+    env["HF_HUB_OFFLINE"] = "1"
+    env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+
+    for script_name in ("scripts/preprocess.py", "scripts/train.py"):
+        proc = subprocess.run([ltx_py, script_name, str(cfg_path)], cwd=trainer_dir, env=env, capture_output=True, text=True)
+        if proc.returncode != 0:
+            tail = (proc.stderr or proc.stdout or "")[-3000:]
+            raise RuntimeError(f"{script_name} failed (rc={proc.returncode}):\n{tail}")
+
+    # Locate final .safetensors checkpoint
+    safes = sorted(out_dir.rglob("*.safetensors"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not safes:
+        raise RuntimeError(f"Training completed but no .safetensors found in {out_dir}")
+
+    lora_dir = Path("/domtak_out/loras")
+    lora_dir.mkdir(parents=True, exist_ok=True)
+    final_lora = lora_dir / f"{job_id}.safetensors"
+    shutil.copy2(safes[0], final_lora)
+    DOMTAK_OUT_VOL.commit()
+
+    return {
+        "jobId": job_id,
+        "status": "completed",
+        "triggerWord": trigger_word,
+        "loraPath": str(final_lora),
+        "sizeBytes": final_lora.stat().st_size,
+        "steps": int(steps),
+        "rank": int(rank),
     }
 
 
@@ -793,14 +1096,47 @@ def fastapi_app():
         job_id = d.get("jobId") or f"kln-{uuid.uuid4().hex[:8]}"
         call = run_flux_kontext.spawn(
             d["prompt"],
-            d.get("imagePath", ""),
+            d.get("imagePath") or d.get("referenceImagePath") or "",
             int(d.get("width", 1280)),
             int(d.get("height", 704)),
             int(d.get("steps", 4)),
-            float(d.get("guidance", 1.0)),
+            float(d.get("guidance", d.get("guidanceScale", 1.0))),
             d.get("seed"),
             job_id,
             d.get("imagePaths"),
+        )
+        return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}
+
+    @web.post("/image/qwen")
+    async def qwen_image_endpoint(request: Request, authorization: Optional[str] = Header(default=None)):
+        verify_secret(authorization)
+        d = await request.json()
+        job_id = d.get("jobId") or f"qimg-{uuid.uuid4().hex[:8]}"
+        call = run_qwen_image.spawn(
+            d["prompt"],
+            int(d.get("width", 1024)),
+            int(d.get("height", 1024)),
+            int(d.get("steps", 30)),
+            float(d.get("cfgScale", 4.0)),
+            d.get("seed"),
+            job_id,
+        )
+        return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}
+
+    @web.post("/image/qwen-edit")
+    async def qwen_image_edit_endpoint(request: Request, authorization: Optional[str] = Header(default=None)):
+        verify_secret(authorization)
+        d = await request.json()
+        job_id = d.get("jobId") or f"qedit-{uuid.uuid4().hex[:8]}"
+        call = run_qwen_image_edit.spawn(
+            d["prompt"],
+            d.get("imagePath") or d.get("referenceImagePath") or "",
+            int(d.get("width", 768)),
+            int(d.get("height", 768)),
+            int(d.get("steps", 28)),
+            float(d.get("cfgScale", 4.0)),
+            d.get("seed"),
+            job_id,
         )
         return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}
 
@@ -881,15 +1217,36 @@ def fastapi_app():
             job_id,
             int(d.get("width", 1024)),
             int(d.get("height", 576)),
-            int(d.get("numFrames", 193)),
+            int(d["numFrames"]) if d.get("numFrames") is not None else (0 if vocal_stem and d.get("autoAudioDuration") else 193),
             first_frame,
             vocal_stem,
             d.get("characterLoraPath"),
             bool(d.get("useDistilledLora", True)),
             bool(d.get("firstEqualsLast", False)),
             mix_audio,
-            int(d.get("steps", 20)),
+            int(d.get("steps", 30 if vocal_stem else 20)),
             last_frame,
+            float(d["imageStrength"]) if d.get("imageStrength") is not None else None,
+            int(d["seed"]) if d.get("seed") is not None else None,
+            float(d["a2vGuidanceScale"]) if d.get("a2vGuidanceScale") is not None else None,
+            float(d["videoCfgScale"]) if d.get("videoCfgScale") is not None else None,
+            bool(d.get("pureDistilled", False)),
+            float(d.get("loraStrength", 0.9)),
+        )
+        return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}
+
+    @web.post("/train/lora")
+    async def train_lora_endpoint(request: Request, authorization: Optional[str] = Header(default=None)):
+        verify_secret(authorization)
+        d = await request.json()
+        job_id = d.get("jobId") or f"lora-{uuid.uuid4().hex[:8]}"
+        call = run_ltx_character_lora_trainer.spawn(
+            d["datasetItems"],
+            d.get("triggerWord", "dtk_char"),
+            int(d.get("steps", 600)),
+            int(d.get("rank", 32)),
+            float(d.get("learningRate", 1e-4)),
+            job_id,
         )
         return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}
 

@@ -95,6 +95,156 @@ function framesForSeconds(sec = 8, fps = 24) {
 }
 
 /**
+ * Generates a Multi-Reference Continuity-Locked FLUX.2-klein-4B keyframe + Gemini 3.8 Flash Continuity/Blocking Auto-QC.
+ * - Chains `[refModalPath, prevShotModalImagePath]` so Shot N literally sees Shot N-1's wardrobe fabric & wet/dry hair!
+ * - Auto-retries once with Gemini's `correctedFluxPrompt` if continuity, spatial blocking, or text fails QC.
+ */
+export async function generateCheckedKeyframe({
+  projectId,
+  sceneNum,
+  fluxPrompt,
+  ltxPrompt = '',
+  continuityLedger = '',
+  aspectRatio = '16:9',
+  refImageLocalPath = null,
+  refImageBase64 = null,
+  existingRefModalPath = null,
+  prevShotModalImagePath = null,
+  onProgress = null
+}) {
+  const isVertical = aspectRatio === '9:16';
+  const imgW = isVertical ? 704 : 1280;
+  const imgH = isVertical ? 1280 : 704;
+  const jobTag = `kf-${uuidv4().slice(0, 8)}`;
+
+  let refModalPath = existingRefModalPath || null;
+  if (!refModalPath && (refImageLocalPath || refImageBase64)) {
+    onProgress?.('uploading_ref', 'جاري رفع صورة الشخصية المرجعية إلى Modal...', 15);
+    const up = await uploadAssetToModal({
+      localFilePath: refImageLocalPath,
+      dataBase64: refImageBase64,
+      filename: `ref_${projectId}_${sceneNum}.png`
+    });
+    refModalPath = up.path;
+  }
+
+  // Fetch previous shot image bytes once for Visual Continuity QC comparison
+  let prevImageBase64 = '';
+  if (prevShotModalImagePath) {
+    try {
+      const prevRel = String(prevShotModalImagePath).replace(/^\/domtak_out\//, '');
+      const prevResp = await fetch(`${MODAL_ENGINE_URL}/files/${prevRel}`);
+      if (prevResp.ok) {
+        prevImageBase64 = Buffer.from(await prevResp.arrayBuffer()).toString('base64');
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  // Resolve ground-truth character reference base64 so Gemini QC compares face & eye-color side-by-side!
+  let resolvedRefBase64 = refImageBase64 || '';
+  if (!resolvedRefBase64 && refImageLocalPath && fs.existsSync(refImageLocalPath)) {
+    try {
+      resolvedRefBase64 = fs.readFileSync(refImageLocalPath).toString('base64');
+    } catch {
+      // non-fatal
+    }
+  } else if (!resolvedRefBase64 && refModalPath) {
+    try {
+      const refRel = String(refModalPath).replace(/^\/domtak_out\//, '');
+      const refResp = await fetch(`${MODAL_ENGINE_URL}/files/${refRel}`);
+      if (refResp.ok) resolvedRefBase64 = Buffer.from(await refResp.arrayBuffer()).toString('base64');
+    } catch {
+      // non-fatal
+    }
+  }
+
+  const imagePaths = [refModalPath, prevShotModalImagePath].filter(Boolean);
+  const expectedText = extractQuotedText(fluxPrompt || ltxPrompt);
+  let currentPrompt = fluxPrompt || ltxPrompt;
+  let attempts = 0;
+  let modalImagePath = null;
+  let imageUrl = null;
+  let finalQc = null;
+
+  while (attempts < 3) {
+    attempts += 1;
+    onProgress?.(
+      attempts === 1 ? 'generating_keyframe' : 'retrying_keyframe_qc',
+      attempts === 1
+        ? `جاري توليد صورة المشهد #${sceneNum} على FLUX.2-klein-4B (مع ربط الاستمرارية)...`
+        : `مراقب الهوية والاستمرارية Auto-QC رفض الصورة (محاولة ${attempts}/3) — جاري إعادة التوليد تلقائياً...`,
+      attempts === 1 ? 30 : 42
+    );
+
+    const seed = Math.floor(1000 + Math.random() * 89999);
+    const submit = imagePaths.length > 0
+      ? await modalFetchJson('/image/klein', 'POST', {
+          prompt: currentPrompt,
+          imagePath: imagePaths[0],
+          imagePaths,
+          width: imgW,
+          height: imgH,
+          steps: 4,
+          guidance: 1.0,
+          seed,
+          jobId: `${jobTag}-${attempts}`
+        })
+      : await modalFetchJson('/image', 'POST', {
+          prompt: currentPrompt,
+          width: imgW,
+          height: imgH,
+          steps: 4,
+          modelVariant: 'klein-4b',
+          seed,
+          jobId: `${jobTag}-${attempts}`
+        });
+
+    const { result, elapsedSeconds } = await pollModalCall(submit.modalCallId);
+    const relPath = String(result.outputPath || '').replace(/^\/domtak_out\//, '');
+    modalImagePath = result.outputPath;
+    imageUrl = `/api/modal/files/${relPath}`;
+
+    try {
+      onProgress?.('auto_qc', 'فحص الهوية ولون العيون والاستمرارية البصرية (Gemini 3.8 Flash Vision)...', 48);
+      const imgResp = await fetch(`${MODAL_ENGINE_URL}/files/${relPath}`);
+      if (imgResp.ok) {
+        const buf = Buffer.from(await imgResp.arrayBuffer());
+        finalQc = await verifyImageWithGeminiQC({
+          imageBase64: buf.toString('base64'),
+          refImageBase64: resolvedRefBase64,
+          prevImageBase64,
+          mimeType: 'image/png',
+          expectedText,
+          ltxPrompt,
+          fluxPrompt: currentPrompt,
+          continuityLedger
+        });
+        finalQc = { ...finalQc, attempts, elapsedSeconds };
+        if (finalQc?.passed !== false) break;
+        if (finalQc?.correctedFluxPrompt && String(finalQc.correctedFluxPrompt).trim().length > 25) {
+          currentPrompt = String(finalQc.correctedFluxPrompt).trim();
+        }
+      } else {
+        break;
+      }
+    } catch (qcErr) {
+      console.warn(`[Auto-QC] Scene #${sceneNum} QC check error:`, qcErr?.message);
+      break;
+    }
+  }
+
+  return {
+    modalImagePath,
+    imageUrl,
+    refModalPath,
+    usedPrompt: currentPrompt,
+    qc: finalQc
+  };
+}
+
+/**
  * Starts an async Modal GPU render job for a single Studio scene:
  * - mode === 'keyframe': FLUX.1-Kontext (or FLUX.1-dev) + Gemini 3.8 Flash Vision Auto-QC (1 auto-retry on text typo)
  * - mode === 'video': ensures keyframe exists, then renders LTX 2.5 H100 HD video (with optional audio lip-sync)
@@ -111,6 +261,8 @@ export function startSceneRenderJob({
   durationSeconds = 8,
   refImageLocalPath = null,
   refImageBase64 = null,
+  prevShotModalImagePath = null,
+  continuityLedger = '',
   existingModalImagePath = null,
   existingModalLastImagePath = null,
   audioLocalPath = null,
@@ -148,94 +300,30 @@ export function startSceneRenderJob({
 
   (async () => {
     try {
-      // 1) Upload reference portrait if present and we need to generate a keyframe
+      // 1 & 2) Generate Multi-Ref Continuity-Locked FLUX.2-klein-4B Keyframe + Visual Continuity Auto-QC
       let refModalPath = null;
-      if (!job.modalImagePath && (refImageLocalPath || refImageBase64)) {
-        job.stage = 'uploading_ref';
-        job.stageLabelAr = 'جاري رفع صورة الشخصية المرجعية إلى Modal...';
-        job.progress = 15;
-        const up = await uploadAssetToModal({
-          localFilePath: refImageLocalPath,
-          dataBase64: refImageBase64,
-          filename: `ref_${projectId}.png`
-        });
-        refModalPath = up.path;
-      }
-
-      // 2) Generate FLUX keyframe (if missing or mode === 'keyframe') + Auto-QC
       if (mode === 'keyframe' || !job.modalImagePath) {
-        const expectedText = extractQuotedText(fluxPrompt || ltxPrompt);
-        let attempts = 0;
-        let finalImgRes = null;
-        let finalQc = null;
-
-        while (attempts < 2) {
-          attempts += 1;
-          job.stage = attempts === 1 ? 'generating_keyframe' : 'retrying_keyframe_qc';
-          job.stageLabelAr =
-            attempts === 1
-              ? 'جاري توليد الصورة المرجعية على FLUX A100...'
-              : 'فحص Auto-QC اكتشف خطأ نصي — جاري إعادة توليد الصورة تلقائياً...';
-          job.progress = attempts === 1 ? 28 : 40;
-
-          const seed = Math.floor(1000 + Math.random() * 89999);
-          const submit = refModalPath
-            ? await modalFetchJson('/image/kontext', 'POST', {
-                prompt: fluxPrompt || ltxPrompt,
-                imagePath: refModalPath,
-                width: imgW,
-                height: imgH,
-                steps: 24,
-                guidance: 2.5,
-                seed,
-                jobId: `${jobId}-ktx-${attempts}`
-              })
-            : await modalFetchJson('/image', 'POST', {
-                prompt: fluxPrompt || ltxPrompt,
-                width: imgW,
-                height: imgH,
-                steps: 20,
-                modelVariant: 'dev',
-                seed,
-                jobId: `${jobId}-flx-${attempts}`
-              });
-
-          const { result, elapsedSeconds } = await pollModalCall(submit.modalCallId, (sec) => {
-            job.elapsedSeconds = sec;
-          });
-          finalImgRes = result;
-          const relPath = String(result.outputPath || '').replace(/^\/domtak_out\//, '');
-          job.modalImagePath = result.outputPath;
-          job.imageUrl = `/api/modal/files/${relPath}`;
-
-          // Run 0.001c Gemini 3.8 Flash Vision Auto-QC if text or portrait is involved
-          if (expectedText || attempts === 1) {
-            try {
-              job.stage = 'auto_qc';
-              job.stageLabelAr = 'فحص الجودة التلقائي (Gemini 3.8 Flash Vision)...';
-              job.progress = 48;
-              const imgResp = await fetch(`${MODAL_ENGINE_URL}/files/${relPath}`);
-              if (imgResp.ok) {
-                const buf = Buffer.from(await imgResp.arrayBuffer());
-                finalQc = await verifyImageWithGeminiQC({
-                  imageBase64: buf.toString('base64'),
-                  mimeType: 'image/png',
-                  expectedText
-                });
-                job.qc = { ...finalQc, attempts, elapsedSeconds };
-                if (finalQc?.passed !== false) break;
-              } else {
-                break;
-              }
-            } catch {
-              break;
-            }
-          } else {
-            break;
+        const kf = await generateCheckedKeyframe({
+          projectId,
+          sceneNum,
+          fluxPrompt: fluxPrompt || ltxPrompt,
+          ltxPrompt: ltxPrompt || fluxPrompt,
+          continuityLedger,
+          aspectRatio,
+          refImageLocalPath,
+          refImageBase64,
+          prevShotModalImagePath,
+          onProgress: (stage, labelAr, pct) => {
+            job.stage = stage;
+            job.stageLabelAr = labelAr;
+            job.progress = pct;
           }
-        }
-
-        if (!finalImgRes) throw new Error('FLUX keyframe generation failed');
+        });
+        refModalPath = kf.refModalPath;
+        job.modalImagePath = kf.modalImagePath;
+        job.imageUrl = kf.imageUrl;
+        job.qc = kf.qc;
+        if (!job.modalImagePath) throw new Error('FLUX.2-klein-4B keyframe generation failed');
       }
 
       // 2b) Optional End Frame (Last Keyframe) — ONLY for silent non-lip-sync shots so audio-driven singing never freezes or jump-cuts!

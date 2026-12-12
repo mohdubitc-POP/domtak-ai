@@ -28,8 +28,14 @@ export interface Artist {
   name: string;
   handle: string;
   accountType: 'ai_persona' | 'human_artist' | 'digital_twin' | 'ai_label';
+  creatorCategory?: 'singer' | 'dj' | 'comedian' | 'influencer' | 'studio';
   labelId: string | null;
   bio: string;
+  avatarUrl?: string | null;
+  bannerUrl?: string | null;
+  socialLinks?: { website?: string; instagram?: string; x?: string; facebook?: string };
+  loraPath?: string | null;
+  trailerUrl?: string | null;
   avatarGradient: string;
   genre: string;
   followers: number;
@@ -67,6 +73,14 @@ export interface Track {
   coverGradient: string;
   plays: number;
   likes: number;
+  description?: string;
+  hashtags?: string;
+  lyrics?: string;
+  visibility?: 'public' | 'unlisted' | 'private' | 'scheduled';
+  scheduledAt?: string | null;
+  commentsEnabled?: boolean;
+  isMadeForKids?: boolean;
+  identifaiAssetId?: string | null;
   aiDisclosure: {
     isAiGenerated: boolean;
     toolUsed: string;
@@ -92,9 +106,16 @@ export interface Playlist {
 export interface TrackComment {
   id: string;
   trackId: string;
+  trackTitle?: string;
+  trackHasVideo?: boolean;
+  artistId?: string;
+  parentId?: string | null;
   authorName: string;
   body: string;
   timestampSec: number;
+  isPinned?: boolean;
+  isCreatorReply?: boolean;
+  isHidden?: boolean;
   createdAt: string;
 }
 
@@ -204,4 +225,25 @@ export interface DashboardData {
   artists: Artist[];
   recentTransactions: Transaction[];
   recentPayouts: PayoutRecord[];
+}
+
+export type CharacterLoraMode = 'pro_multi_angle' | 'single_photo_expand' | 'generate_new';
+export type CharacterLoraStatus = 'draft' | 'angles_ready' | 'motion_ready' | 'training' | 'completed' | 'failed';
+
+export interface CharacterLoraJob {
+  id: string;
+  artistId: string;
+  triggerToken: string;
+  mode: CharacterLoraMode;
+  status: CharacterLoraStatus;
+  prompt: string;
+  sourcePhotos: { url: string; filename?: string }[];
+  angleSheet: { id: string; label: string; url: string; approved?: boolean }[];
+  motionClips: { id?: string; label: string; url: string; source?: string }[];
+  loraPath: string | null;
+  identifaiAssetId?: string | null;
+  rulesAccepted: boolean;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
 }

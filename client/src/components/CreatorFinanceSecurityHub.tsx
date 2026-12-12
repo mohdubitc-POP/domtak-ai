@@ -188,7 +188,7 @@ export const CreatorFinanceSecurityHub: React.FC<{ lang: 'ar' | 'en' }> = ({ lan
     setCurrentPassword('');
     setNewPassword('');
     setConfirmNewPassword('');
-    flash(isAr ? 'تم تغيير كلمة المرور بنجاح 🔒' : 'Password updated successfully 🔒');
+    flash(isAr ? 'تم تغيير كلمة المرور بنجاح ' : 'Password updated successfully ');
   };
 
   const handleSend2fa = async () => {
@@ -315,7 +315,7 @@ export const CreatorFinanceSecurityHub: React.FC<{ lang: 'ar' | 'en' }> = ({ lan
           <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5 space-y-3">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <h3 className="text-sm font-extrabold text-white">
-                {isAr ? '📊 كشف الحساب الشهري (الضرائب الأمريكية + رسوم التحويل)' : '📊 Monthly Payout Statement (US Tax & Transfer Fees)'}
+                {isAr ? ' كشف الحساب الشهري (الضرائب الأمريكية + رسوم التحويل)' : ' Monthly Payout Statement (US Tax & Transfer Fees)'}
               </h3>
               <span className="text-[11px] px-2.5 py-1 rounded-full bg-zinc-800 text-zinc-300 font-semibold">
                 {isAr ? `الحد الأدنى للسحب: $${st.minPayoutUsd} • فترة الأمان: ${st.payoutHoldDays} يوم` : `Min Payout: $${st.minPayoutUsd} • Hold: ${st.payoutHoldDays}d`}

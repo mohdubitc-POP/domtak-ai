@@ -62,6 +62,42 @@ try {
   db.exec("ALTER TABLE tracks ADD COLUMN category TEXT NOT NULL DEFAULT 'Music Video'");
 } catch {}
 
+// Global DDEX / IFPI Music Standard: Albums & EPs table (UPC/Catalog at Release level, unique ISRC per track/video)
+db.exec(`
+  CREATE TABLE IF NOT EXISTS albums (
+    id TEXT PRIMARY KEY,
+    artist_id TEXT NOT NULL,
+    artist_name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    release_type TEXT NOT NULL DEFAULT 'Album',
+    upc_code TEXT NOT NULL,
+    catalog_number TEXT NOT NULL,
+    cover_url TEXT,
+    genre TEXT NOT NULL DEFAULT 'Pop',
+    release_year INTEGER NOT NULL DEFAULT 2026,
+    description TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+`);
+try {
+  db.exec('ALTER TABLE tracks ADD COLUMN album_id TEXT');
+} catch {}
+try {
+  db.exec('ALTER TABLE tracks ADD COLUMN track_number INTEGER NOT NULL DEFAULT 1');
+} catch {}
+
+// Global Music Credits Table (Lyricist, Composer, Producer/Arranger, AI Creative Director, Mixing/Mastering)
+db.exec(`
+  CREATE TABLE IF NOT EXISTS track_credits (
+    id TEXT PRIMARY KEY,
+    track_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    person_name TEXT NOT NULL,
+    contribution_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+`);
+
 function seedIfEmpty() {
   const row = db.prepare('SELECT COUNT(*) AS cnt FROM artists').get();
   if (row && row.cnt > 0) return;
@@ -509,16 +545,158 @@ seedAdsIfEmpty();
 seedPlayEventsIfEmpty();
 seedContentEcosystemIfEmpty();
 
+// Safe schema migration for Studio/Artist branding, creator category, social links & Character LoRA
+for (const colSql of [
+  "ALTER TABLE artists ADD COLUMN avatar_url TEXT",
+  "ALTER TABLE artists ADD COLUMN banner_url TEXT",
+  "ALTER TABLE artists ADD COLUMN creator_category TEXT NOT NULL DEFAULT 'singer'",
+  "ALTER TABLE artists ADD COLUMN social_links_json TEXT NOT NULL DEFAULT '{}'",
+  "ALTER TABLE artists ADD COLUMN lora_path TEXT",
+  "ALTER TABLE artists ADD COLUMN trailer_url TEXT",
+  "ALTER TABLE ad_campaigns ADD COLUMN advertiser_id TEXT",
+  "ALTER TABLE tracks ADD COLUMN identifai_asset_id TEXT",
+  "ALTER TABLE tracks ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE tracks ADD COLUMN hashtags TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE tracks ADD COLUMN lyrics TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE tracks ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'",
+  "ALTER TABLE tracks ADD COLUMN scheduled_at TEXT",
+  "ALTER TABLE tracks ADD COLUMN comments_enabled INTEGER NOT NULL DEFAULT 1",
+  "ALTER TABLE tracks ADD COLUMN is_made_for_kids INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE comments ADD COLUMN parent_id TEXT",
+  "ALTER TABLE comments ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE comments ADD COLUMN is_creator_reply INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE comments ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE character_lora_jobs ADD COLUMN identifai_asset_id TEXT"
+]) {
+  try { db.exec(colSql); } catch { /* already exists */ }
+}
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS advertiser_accounts (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    company_name TEXT NOT NULL DEFAULT '',
+    country TEXT NOT NULL DEFAULT 'Global',
+    verified INTEGER NOT NULL DEFAULT 0,
+    otp_code TEXT,
+    otp_expires_at TEXT,
+    card_brand TEXT,
+    card_last4 TEXT,
+    card_holder TEXT,
+    card_exp TEXT,
+    total_spent_usd REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS advertiser_charges (
+    id TEXT PRIMARY KEY,
+    advertiser_id TEXT NOT NULL,
+    campaign_id TEXT,
+    amount_usd REAL NOT NULL,
+    card_last4 TEXT NOT NULL,
+    description TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS character_lora_jobs (
+    id TEXT PRIMARY KEY,
+    artist_id TEXT NOT NULL,
+    trigger_token TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft',
+    prompt TEXT NOT NULL DEFAULT '',
+    source_photos_json TEXT NOT NULL DEFAULT '[]',
+    angle_sheet_json TEXT NOT NULL DEFAULT '[]',
+    motion_clips_json TEXT NOT NULL DEFAULT '[]',
+    lora_path TEXT,
+    identifai_asset_id TEXT,
+    rules_accepted INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS creator_api_keys (
+    id TEXT PRIMARY KEY,
+    artist_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    api_key TEXT NOT NULL UNIQUE,
+    scopes TEXT NOT NULL DEFAULT 'content:read,content:write,comments:read,comments:reply',
+    webhook_url TEXT,
+    last_used_at TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS studio_team_members (
+    id TEXT PRIMARY KEY,
+    studio_id TEXT NOT NULL,
+    member_name TEXT NOT NULL,
+    member_email TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'editor',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS platform_emails (
+    id TEXT PRIMARY KEY,
+    direction TEXT NOT NULL,
+    from_email TEXT NOT NULL,
+    to_email TEXT NOT NULL,
+    subject TEXT NOT NULL DEFAULT '',
+    body_text TEXT NOT NULL DEFAULT '',
+    body_html TEXT NOT NULL DEFAULT '',
+    resend_email_id TEXT,
+    in_reply_to TEXT,
+    status TEXT NOT NULL DEFAULT 'received',
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS custom_requests (
+    id TEXT PRIMARY KEY,
+    artist_id TEXT NOT NULL,
+    artist_name TEXT NOT NULL,
+    buyer_name TEXT NOT NULL,
+    buyer_email TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    amount_usd REAL NOT NULL,
+    recipient_name TEXT NOT NULL,
+    dedication_notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'held',
+    delivery_url TEXT,
+    revisions_used INTEGER NOT NULL DEFAULT 0,
+    due_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS isrc_sequences (
+    year_two TEXT PRIMARY KEY,
+    last_seq INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS share_events (
+    id TEXT PRIMARY KEY,
+    content_type TEXT NOT NULL,
+    content_id TEXT NOT NULL,
+    sharer_user_id TEXT,
+    channel TEXT NOT NULL DEFAULT 'link',
+    dedication_from TEXT NOT NULL DEFAULT '',
+    dedication_msg TEXT NOT NULL DEFAULT '',
+    clicks INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+`);
+
 // Row mappers to clean camelCase JSON for frontend
 export function mapArtistRow(r) {
+  let socialLinks = {};
+  try { socialLinks = r.social_links_json ? JSON.parse(r.social_links_json) : {}; } catch { socialLinks = {}; }
   return {
     id: r.id,
     ownerUserId: r.owner_user_id,
     name: r.name,
     handle: r.handle,
     accountType: r.account_type,
+    creatorCategory: r.creator_category || (r.account_type === 'ai_label' ? 'studio' : 'singer'),
     labelId: r.label_id,
     bio: r.bio,
+    avatarUrl: r.avatar_url || null,
+    bannerUrl: r.banner_url || null,
+    socialLinks,
+    loraPath: r.lora_path || null,
+    trailerUrl: r.trailer_url || null,
     avatarGradient: r.avatar_gradient,
     genre: r.genre,
     followers: r.followers_count,
@@ -559,6 +737,14 @@ export function mapTrackRow(r, splits = []) {
     coverGradient: r.cover_gradient,
     plays: r.plays_count,
     likes: r.likes_count,
+    description: r.description || '',
+    hashtags: r.hashtags || '',
+    lyrics: r.lyrics || '',
+    visibility: r.visibility || 'public',
+    scheduledAt: r.scheduled_at || null,
+    commentsEnabled: r.comments_enabled === undefined ? true : Boolean(r.comments_enabled),
+    isMadeForKids: Boolean(r.is_made_for_kids),
+    identifaiAssetId: r.identifai_asset_id || null,
     aiDisclosure: {
       isAiGenerated: Boolean(r.is_ai_generated),
       toolUsed: r.tool_used,

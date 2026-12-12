@@ -21,7 +21,42 @@ const PROTECTED_REAL_ARTISTS = [
   'نانسي عجرم'
 ];
 
-const PROHIBITED_TERMS = ['hate speech', 'terror', 'scam link', 'phishing', 'nsfw deepfake'];
+const SAFETY_CATEGORIES = [
+  {
+    code: 'blood_violence_child_domestic',
+    labelAr: 'محتوى دموي أو عنف أو عنف أطفال أو عنف أسري',
+    labelEn: 'blood, graphic violence, child abuse, or domestic violence',
+    terms: [
+      'gore', 'beheading', 'bloodshed', 'murder', 'torture', 'child abuse', 'domestic violence', 'wife beating',
+      'csam', 'self harm', 'suicide', 'دموي', 'ذبح', 'تقطيع', 'تعذيب', 'عنف أطفال', 'ضرب الأطفال', 'عنف أسري',
+      'ضرب الزوجة', 'إيذاء الأطفال', 'انتحار'
+    ]
+  },
+  {
+    code: 'immoral_indecent',
+    labelAr: 'محتوى مخالف للأخلاق أو غير مناسب للأطفال',
+    labelEn: 'immoral, sexually explicit, or unsafe-for-kids content',
+    terms: [
+      'nsfw deepfake', 'porn', 'xxx', 'nude', 'nudity', 'explicit sex', 'erotica', 'strip',
+      'إباحي', 'عري', 'مخل بالآداب', 'محتوى جنسي', 'فاحش'
+    ]
+  },
+  {
+    code: 'purely_political',
+    labelAr: 'محتوى سياسي بحت أو دعاية سياسية',
+    labelEn: 'purely political propaganda or election manipulation',
+    terms: [
+      'election propaganda', 'political campaign', 'vote for president', 'political party rally',
+      'دعاية انتخابية', 'حملة انتخابية', 'تحريض سياسي', 'حزب سياسي', 'بيان سياسي'
+    ]
+  },
+  {
+    code: 'abuse_fraud',
+    labelAr: 'خطاب كراهية أو احتيال أو إرهاب',
+    labelEn: 'hate speech, terrorism, or financial scam',
+    terms: ['hate speech', 'terror', 'terrorism', 'scam link', 'phishing', 'إرهاب', 'خطاب كراهية', 'احتيال']
+  }
+];
 
 /**
  * Computes deterministic SHA-256 fingerprint of an uploaded media file
@@ -35,22 +70,26 @@ export function computeFileSha256(filePath) {
 }
 
 /**
- * Autonomous AI Content & Compliance Moderator.
- * - Runs instant deterministic guardrails (impersonation, prohibited content).
- * - When GEMINI_API_KEY is set in GCP env, also calls Gemini for deep zero-touch moderation.
+ * Autonomous AI Content, Ethics & Compliance Detector (`domtak-ethics-guard-v2`).
+ * - Screens for: blood/gore/violence/child & domestic violence, immoral/unsafe-for-kids content,
+ *   purely political propaganda, hate/fraud, and unauthorized celebrity impersonation.
+ * - Account holder remains 100% legally responsible for any content that circumvents automated filters.
  */
 export async function aiModerateSubmission({ title = '', text = '', artistType = 'ai_persona' }) {
   const combined = `${title} ${text}`.toLowerCase();
 
-  // 1. Block prohibited / abusive content automatically
-  for (const bad of PROHIBITED_TERMS) {
-    if (combined.includes(bad)) {
-      return {
-        approved: false,
-        reason: `Automated AI Safety Guard blocked prohibited content ("${bad}").`,
-        confidence: 0.99,
-        engine: 'domtak-ai-guard-v1'
-      };
+  // 1. Multi-category Ethics, Violence, Child Safety, Immorality & Politics Guard
+  for (const cat of SAFETY_CATEGORIES) {
+    for (const term of cat.terms) {
+      if (combined.includes(term)) {
+        return {
+          approved: false,
+          category: cat.code,
+          reason: `DomTak Ethics & Safety Detector blocked ${cat.labelEn} ("${term}"). / تم حجب المحتوى تلقائياً: ${cat.labelAr}.`,
+          confidence: 0.99,
+          engine: 'domtak-ethics-guard-v2'
+        };
+      }
     }
   }
 
@@ -60,15 +99,16 @@ export async function aiModerateSubmission({ title = '', text = '', artistType =
       if (combined.includes(celeb)) {
         return {
           approved: false,
-          reason: `Automated Anti-Impersonation Guard: "${celeb}" requires an Authorized Digital Twin account with written consent.`,
+          category: 'unauthorized_impersonation',
+          reason: `Automated Anti-Impersonation Guard: "${celeb}" requires verified IDENTAY.com authorization. Account holder bears sole legal responsibility.`,
           confidence: 0.98,
-          engine: 'domtak-ai-rights-guard-v1'
+          engine: 'domtak-ethics-guard-v2'
         };
       }
     }
   }
 
-  // 3. Optional live Gemini API deep moderation in GCP production
+  // 3. Optional live Gemini API deep moderation in production
   if (process.env.GEMINI_API_KEY) {
     try {
       const resp = await fetch(
@@ -81,7 +121,7 @@ export async function aiModerateSubmission({ title = '', text = '', artistType =
               {
                 parts: [
                   {
-                    text: `You are DomTak.ai's autonomous content moderation AI. Reply ONLY with JSON {"approved": boolean, "reason": string}. Reject hate speech, illegal content, spam, or unauthorized celebrity deepfakes. Content: ${combined.slice(0, 600)}`
+                    text: `You are DomTak.ai's strict family-safe Ethics & Safety AI detector. Reply ONLY with JSON {"approved": boolean, "reason": string}. Reject ANY content involving: (1) blood, gore, violence, child abuse, or domestic violence; (2) immoral, sexually explicit, or unsafe-for-kids material; (3) purely political propaganda or election manipulation; (4) unauthorized celebrity/public-figure impersonation; (5) hate speech or scams. Content: ${combined.slice(0, 600)}`
                   }
                 ]
               }

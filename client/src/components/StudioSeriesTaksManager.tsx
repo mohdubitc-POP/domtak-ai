@@ -3,14 +3,23 @@ import { Clapperboard, Flame, PlusCircle, CheckCircle2, Film } from 'lucide-reac
 import type { AiSeries, Artist } from '../types';
 import type { Lang } from '../i18n';
 import { addSeriesEpisode, createSeries, fetchSeries, publishTak } from '../api';
+import { DomTakSelect } from './DomTakSelect';
 
 interface StudioSeriesTaksManagerProps {
   lang: Lang;
   artists: Artist[];
+  activeArtistId?: string;
+  hideSeries?: boolean;
 }
 
-export const StudioSeriesTaksManager: React.FC<StudioSeriesTaksManagerProps> = ({ lang, artists }) => {
+export const StudioSeriesTaksManager: React.FC<StudioSeriesTaksManagerProps> = ({
+  lang,
+  artists,
+  activeArtistId = '',
+  hideSeries = false
+}) => {
   const ar = lang === 'ar';
+  const [selectedCreatorId, setSelectedCreatorId] = useState<string>(activeArtistId || artists[0]?.id || '');
   const [seriesList, setSeriesList] = useState<AiSeries[]>([]);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -46,7 +55,16 @@ export const StudioSeriesTaksManager: React.FC<StudioSeriesTaksManagerProps> = (
     loadShows();
   }, []);
 
-  const primaryCreator = artists[0] || { id: 'artist-nova', name: 'DomTak Studio' };
+  useEffect(() => {
+    if (activeArtistId && artists.some((a) => a.id === activeArtistId)) {
+      setSelectedCreatorId(activeArtistId);
+    } else if (!selectedCreatorId && artists[0]?.id) {
+      setSelectedCreatorId(artists[0].id);
+    }
+  }, [activeArtistId, artists.length]);
+
+  const primaryCreator =
+    artists.find((a) => a.id === selectedCreatorId) || artists[0] || { id: 'artist-nova', name: 'DomTak Studio' };
 
   const handleCreateSeries = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -129,6 +147,27 @@ export const StudioSeriesTaksManager: React.FC<StudioSeriesTaksManagerProps> = (
 
   return (
     <div className="space-y-6">
+      {/* Creator / Artist Dropdown Selector (DomTak Custom Theme) */}
+      <div className="rounded-2xl bg-zinc-900/85 border border-zinc-800 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="text-xs font-bold text-zinc-200">
+          {ar ? 'النشر باسم الفنان / الاستوديو:' : 'Publishing As Artist / Studio:'}
+        </div>
+        <div className="sm:w-72">
+          <DomTakSelect
+            dir={ar ? 'rtl' : 'ltr'}
+            value={selectedCreatorId || primaryCreator.id}
+            onChange={setSelectedCreatorId}
+            searchable
+            options={artists.map((a) => ({
+              value: a.id,
+              label: a.name,
+              sublabel: a.handle,
+              keywords: `${a.name} ${a.handle}`
+            }))}
+          />
+        </div>
+      </div>
+
       {statusMsg && (
         <div className="p-3.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -136,6 +175,7 @@ export const StudioSeriesTaksManager: React.FC<StudioSeriesTaksManagerProps> = (
         </div>
       )}
 
+      {!hideSeries && (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Form 1: Create Series */}
         <form onSubmit={handleCreateSeries} className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-4">
@@ -159,16 +199,17 @@ export const StudioSeriesTaksManager: React.FC<StudioSeriesTaksManagerProps> = (
             className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500 resize-none"
           />
           <div className="grid grid-cols-2 gap-3">
-            <select
+            <DomTakSelect
+              dir={ar ? 'rtl' : 'ltr'}
               value={sGenre}
-              onChange={(e) => setSGenre(e.target.value)}
-              className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
-            >
-              <option value="AI Sci-Fi Drama">{ar ? 'خيال علمي ودراما AI' : 'AI Sci-Fi Drama'}</option>
-              <option value="AI Comedy-Drama">{ar ? 'كوميديا ودراما AI' : 'AI Comedy-Drama'}</option>
-              <option value="AI Documentary Series">{ar ? 'سلسلة وثائقية AI' : 'AI Documentary Series'}</option>
-              <option value="AI Animation">{ar ? 'أنيميشن وقصص AI' : 'AI Animation'}</option>
-            </select>
+              onChange={setSGenre}
+              options={[
+                { value: 'AI Sci-Fi Drama', label: ar ? 'خيال علمي ودراما AI' : 'AI Sci-Fi Drama' },
+                { value: 'AI Comedy-Drama', label: ar ? 'كوميديا ودراما AI' : 'AI Comedy-Drama' },
+                { value: 'AI Documentary Series', label: ar ? 'سلسلة وثائقية AI' : 'AI Documentary Series' },
+                { value: 'AI Animation', label: ar ? 'أنيميشن وقصص AI' : 'AI Animation' }
+              ]}
+            />
             <input
               type="number"
               value={sYear}
@@ -192,17 +233,16 @@ export const StudioSeriesTaksManager: React.FC<StudioSeriesTaksManagerProps> = (
             <Film className="w-4 h-4 text-cyan-400" />
             {ar ? '2) إضافة حلقة لأي موسم (Season 1 / 2 / 3...)' : '2) Add Episode to Any Season'}
           </h3>
-          <select
+          <DomTakSelect
+            dir={ar ? 'rtl' : 'ltr'}
             value={epSeriesId}
-            onChange={(e) => setEpSeriesId(e.target.value)}
-            className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white"
-          >
-            {seriesList.map((s) => (
-              <option key={s.id} value={s.id}>
-                {ar ? s.titleAr : s.title} ({s.episodes.length} {ar ? 'حلقات' : 'eps'})
-              </option>
-            ))}
-          </select>
+            onChange={setEpSeriesId}
+            placeholder={ar ? 'اختر المسلسل...' : 'Select Series...'}
+            options={seriesList.map((s) => ({
+              value: s.id,
+              label: `${ar ? s.titleAr : s.title} (${s.episodes.length} ${ar ? 'حلقات' : 'eps'})`
+            }))}
+          />
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] text-zinc-400 mb-1">{ar ? 'رقم الموسم (Season)' : 'Season #'}</label>
@@ -255,12 +295,19 @@ export const StudioSeriesTaksManager: React.FC<StudioSeriesTaksManagerProps> = (
           </button>
         </form>
       </div>
+      )}
 
       {/* Form 3: Publish New Tak (9:16) to Smart Behavior Engine */}
       <form onSubmit={handlePublishTak} className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-4">
         <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
           <Flame className="w-4 h-4 text-fuchsia-400" />
-          {ar ? '3) نشر تَكّة جديدة (9:16) — مرتبطة بالعقل الذكي' : '3) Publish New Tak (9:16 Short)'}
+          {hideSeries
+            ? ar
+              ? `نشر تَكّة جديدة (9:16) للفنان ${primaryCreator.name}`
+              : `Publish New Tak (9:16 Short) for ${primaryCreator.name}`
+            : ar
+            ? '3) نشر تَكّة جديدة (9:16) — مرتبطة بالعقل الذكي'
+            : '3) Publish New Tak (9:16 Short)'}
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <input
@@ -271,17 +318,18 @@ export const StudioSeriesTaksManager: React.FC<StudioSeriesTaksManagerProps> = (
             placeholder={ar ? 'عنوان التَكّة...' : 'Tak Title...'}
             className="rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white"
           />
-          <select
+          <DomTakSelect
+            dir={ar ? 'rtl' : 'ltr'}
             value={takCategory}
-            onChange={(e) => setTakCategory(e.target.value)}
-            className="rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white"
-          >
-            <option value="AI Comedy Sketches">{ar ? 'سكيتشات كوميدية (Comedy Sketches)' : 'AI Comedy Sketches'}</option>
-            <option value="AI Documentary">{ar ? 'وثائقيات AI (AI Documentary)' : 'AI Documentary'}</option>
-            <option value="Music Video">{ar ? 'موسيقى وفيديو' : 'Music Video'}</option>
-            <option value="AI Series">{ar ? 'إعلان مسلسل AI' : 'AI Series'}</option>
-            <option value="AI Short Film">{ar ? 'فيلم AI قصير' : 'AI Short Film'}</option>
-          </select>
+            onChange={setTakCategory}
+            options={[
+              { value: 'AI Comedy Sketches', label: ar ? 'سكيتشات كوميدية (Comedy Sketches)' : 'AI Comedy Sketches' },
+              { value: 'AI Documentary', label: ar ? 'وثائقيات AI (AI Documentary)' : 'AI Documentary' },
+              { value: 'Music Video', label: ar ? 'موسيقى وفيديو' : 'Music Video' },
+              { value: 'AI Series', label: ar ? 'إعلان مسلسل AI' : 'AI Series' },
+              { value: 'AI Short Film', label: ar ? 'فيلم AI قصير' : 'AI Short Film' }
+            ]}
+          />
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <input

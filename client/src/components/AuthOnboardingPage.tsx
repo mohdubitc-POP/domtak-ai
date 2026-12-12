@@ -7,7 +7,10 @@ import {
   Car,
   DollarSign,
   ArrowLeft,
-  AlertCircle
+  AlertCircle,
+  Sparkles,
+  TrendingUp,
+  Fingerprint
 } from 'lucide-react';
 import type { AuthUser } from '../types';
 import { loginAccount, registerAccount } from '../api';
@@ -63,6 +66,10 @@ export const AuthOnboardingPage: React.FC<AuthOnboardingPageProps> = ({
   const [handle, setHandle] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [otpStep, setOtpStep] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [demoOtpCode, setDemoOtpCode] = useState<string | null>(null);
   const [country, setCountry] = useState(ar ? 'السعودية' : 'United States');
   const [genre, setGenre] = useState('Pop');
   const [payoutCurrency, setPayoutCurrency] = useState('USD');
@@ -77,6 +84,17 @@ export const AuthOnboardingPage: React.FC<AuthOnboardingPageProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Interactive Creator Earnings Calculator (40% -> 50% -> 60% Ladder)
+  const [calcViews, setCalcViews] = useState(50000);
+  const [calcSubs, setCalcSubs] = useState(150);
+  const [calcLicenses, setCalcLicenses] = useState(2);
+  const [calcTier, setCalcTier] = useState<40 | 50 | 60>(50);
+
+  const grossAdRev = (calcViews / 1000) * 6; // $6 CPM
+  const grossSubRev = calcSubs * 4; // $4 net per supporter
+  const grossLicenseRev = calcLicenses * 100; // $100 avg commercial license
+  const estimatedMonthlyUsd = Math.round(((grossAdRev + grossSubRev + grossLicenseRev) * calcTier) / 100);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -85,13 +103,27 @@ export const AuthOnboardingPage: React.FC<AuthOnboardingPageProps> = ({
       if (authMode === 'login') {
         const res = await loginAccount(email, password);
         onAuthenticated(res.user, res.token);
+      } else if (otpStep) {
+        const vRes = await fetch('/api/auth/verify-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, code: otpCode.trim() })
+        });
+        const vData = await vRes.json().catch(() => ({}));
+        if (!vRes.ok) throw new Error(vData.error || (ar ? 'رمز التحقق غير صحيح' : 'Invalid verification PIN'));
+        onAuthenticated(vData.user, vData.token);
       } else {
-        const res = await registerAccount({
+        if (password !== confirmPassword) {
+          throw new Error(ar ? 'كلمتا المرور غير متطابقتين' : 'Passwords do not match');
+        }
+        const res: any = await registerAccount({
           role,
           displayName,
           handle,
           email,
           password,
+          confirmPassword,
+          requireEmailCode: true,
           country,
           genre,
           payoutCurrency,
@@ -100,8 +132,13 @@ export const AuthOnboardingPage: React.FC<AuthOnboardingPageProps> = ({
           personaCategory,
           acceptedTerms,
           acceptedRightsPolicy
-        });
-        onAuthenticated(res.user, res.token);
+        } as any);
+        if (res?.pendingVerification) {
+          setOtpStep(true);
+          setDemoOtpCode(res.demoCode || null);
+        } else {
+          onAuthenticated(res.user, res.token);
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : ar ? 'حدث خطأ أثناء التسجيل' : 'Something went wrong');
@@ -131,62 +168,143 @@ export const AuthOnboardingPage: React.FC<AuthOnboardingPageProps> = ({
             )}
           </div>
 
-          <h1 className="text-3xl md:text-4xl font-extrabold text-white mt-10 tracking-tight leading-tight">
+          <h1 className="text-2xl md:text-3xl font-extrabold text-white mt-7 tracking-tight leading-tight">
             {ar
-              ? 'بوابة الفنانين وشركات الإنتاج العالمية'
-              : 'Global Portal for Pro Artists & Record Labels.'}
+              ? 'اربح من أول يوم — بوابة المبدعين واستوديوهات الإنتاج'
+              : 'Earn From Day One — Pro Creators & AI Studios Portal'}
           </h1>
-          <p className="text-sm text-zinc-300 mt-4 leading-relaxed">
-            {ar
-              ? 'مبنية وفق المعايير العالمية لصناعة الموسيقى: صور كفر مربعة 1:1، توزيع حصص الأرباح، إفصاح الذكاء الاصطناعي، وسحب أرباح مباشر.'
-              : 'Built to global music industry standards: 1:1 cover specs, multi-party royalty splits, AI transparency, and direct web payouts.'}
-          </p>
 
-          <div className="mt-8 space-y-4">
-            <div className="flex items-start gap-3.5">
-              <div className="p-2 rounded-xl bg-emerald-500/15 text-emerald-400 shrink-0">
-                <Car className="w-5 h-5" />
+          {/* Founding 500 Offer Banner */}
+          <div className="mt-5 rounded-2xl bg-gradient-to-r from-amber-500/20 via-violet-600/20 to-cyan-500/20 border border-amber-400/35 p-4 space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-amber-300 uppercase tracking-wider">
+              <Sparkles className="w-3.5 h-3.5" />
+              {ar ? 'عرض أول 500 مبدع مؤسس (Founding 500)' : 'Founding 500 Creators Launch Offer'}
+            </div>
+            <p className="text-xs text-white font-semibold leading-relaxed">
+              {ar
+                ? 'ترقية فورية إلى نسبة 50% للمبدع لمدة 6 شهور + أول تثبيت شخصية على سينا ستوديو مجاناً فور توثيق حسابك على IDENTAY.com.'
+                : 'Instant upgrade to 50% Creator Share for 6 months + your first CINA Studio Character setup free upon IDENTAY.com verification.'}
+            </p>
+          </div>
+
+          {/* Interactive Creator Earnings Calculator (40% -> 50% -> 60%) */}
+          <div className="mt-5 rounded-2xl bg-zinc-900/90 border border-zinc-800 p-4 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                <TrendingUp className="w-4 h-4 text-emerald-400" />
+                {ar ? 'احسب أرباحك الشهرية على دُم تَك' : 'Interactive Creator Earnings Calculator'}
               </div>
-              <div>
-                <div className="font-semibold text-sm text-white">
-                  {ar ? 'صوت للسيارة + فيديو كليب كامل' : 'Car Mode Audio + Full HD Video'}
-                </div>
-                <p className="text-xs text-zinc-400 mt-0.5">
-                  {ar
-                    ? 'ارفع الفيديو الكامل ونظامنا يستخرج نسخة صوتية خفيفة تلقائياً للقيادة.'
-                    : 'Upload full music videos; our pipeline extracts lightweight audio streams for driving.'}
-                </p>
-              </div>
+              <span className="text-lg font-extrabold text-emerald-400">
+                ${estimatedMonthlyUsd.toLocaleString()}
+                <span className="text-[10px] font-normal text-zinc-400">{ar ? '/شهر' : '/mo'}</span>
+              </span>
             </div>
 
-            <div className="flex items-start gap-3.5">
+            {/* 3-Tier Revenue Share Selector (40% / 50% / 60%) */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {([
+                { pct: 40 as const, arLabel: 'موثّق 40%', enLabel: 'Verified 40%' },
+                { pct: 50 as const, arLabel: 'صاعد 50%', enLabel: 'Rising 50%' },
+                { pct: 60 as const, arLabel: 'شريك 60%', enLabel: 'Partner 60%' }
+              ]).map((tier) => (
+                <button
+                  key={tier.pct}
+                  type="button"
+                  onClick={() => setCalcTier(tier.pct)}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                    calcTier === tier.pct
+                      ? 'bg-violet-600 text-white border-violet-500'
+                      : 'bg-zinc-950 text-zinc-400 border-zinc-800 hover:text-white'
+                  }`}
+                >
+                  {ar ? tier.arLabel : tier.enLabel}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-2.5 text-[11px]">
+              <div>
+                <div className="flex justify-between text-zinc-300 mb-1">
+                  <span>{ar ? 'المشاهدات / الاستماعات الشهرية' : 'Monthly Views / Streams'}</span>
+                  <span className="font-bold text-white">{calcViews.toLocaleString()}</span>
+                </div>
+                <input
+                  type="range"
+                  min={5000}
+                  max={500000}
+                  step={5000}
+                  value={calcViews}
+                  onChange={(e) => setCalcViews(Number(e.target.value))}
+                  className="w-full accent-violet-500 cursor-pointer"
+                />
+              </div>
+              <div>
+                <div className="flex justify-between text-zinc-300 mb-1">
+                  <span>{ar ? 'المشتركون الداعمون (Fan-Powered)' : 'Supporting Subscribers'}</span>
+                  <span className="font-bold text-white">{calcSubs.toLocaleString()}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={2000}
+                  step={25}
+                  value={calcSubs}
+                  onChange={(e) => setCalcSubs(Number(e.target.value))}
+                  className="w-full accent-cyan-500 cursor-pointer"
+                />
+              </div>
+              <div>
+                <div className="flex justify-between text-zinc-300 mb-1">
+                  <span>{ar ? 'التراخيص التجارية (أغاني / شخصيات)' : 'Commercial Sync & Character Licenses'}</span>
+                  <span className="font-bold text-white">{calcLicenses}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={20}
+                  step={1}
+                  value={calcLicenses}
+                  onChange={(e) => setCalcLicenses(Number(e.target.value))}
+                  className="w-full accent-emerald-500 cursor-pointer"
+                />
+              </div>
+            </div>
+            <div className="text-[10px] text-zinc-400 leading-relaxed pt-1 border-t border-zinc-800">
+              {ar
+                ? 'سلّم أرباح عادل: 40% من أول مشاهدة • 50% مع شخصية مثبّتة و25 ألف مشاهدة • 60% للشركاء والاستوديوهات والحصرية (0% عمولة متاجر).'
+                : 'Fair tiered share: 40% from Day 1 • 50% with a locked Character Identity & 25k monthly views • 60% for Partners, Studios & Exclusives (0% App Store tax).'}
+            </div>
+          </div>
+
+          <div className="mt-5 space-y-3">
+            <div className="flex items-start gap-3">
               <div className="p-2 rounded-xl bg-amber-500/15 text-amber-400 shrink-0">
-                <DollarSign className="w-5 h-5" />
+                <Fingerprint className="w-4 h-4" />
               </div>
               <div>
-                <div className="font-semibold text-sm text-white">
-                  {ar ? 'أرباح مباشرة على الويب (0% عمولة متاجر)' : 'Direct Web Monetization (0% App Store Tax)'}
+                <div className="font-semibold text-xs text-white">
+                  {ar ? 'حماية استباقية عبر IDENTAY.com (صفر فوضى Claim)' : 'Pre-Upload IP Protection via IDENTAY.com'}
                 </div>
-                <p className="text-xs text-zinc-400 mt-0.5">
+                <p className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
                   {ar
-                    ? 'عوائد استماع عادلة، دعم مباشر من المعجبين (90%)، وتراخيص تجارية (85%).'
-                    : 'Earn via Fan-Powered Royalties, Direct Fan Tips (90%), and Commercial Sync Licenses (85%).'}
+                    ? 'توثيق منفصل للمبدع والاستوديو، وفحص اللحن والكلمات والصوت وملامح الشخصية قبل الرفع لمنع أي سرقة أو تقليد.'
+                    : 'Dedicated Creator vs Studio verification plus pre-upload melody, lyrics, voice & character likeness fingerprinting.'}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-start gap-3.5">
-              <div className="p-2 rounded-xl bg-violet-500/15 text-violet-400 shrink-0">
-                <ShieldCheck className="w-5 h-5" />
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-emerald-500/15 text-emerald-400 shrink-0">
+                <Car className="w-4 h-4" />
               </div>
               <div>
-                <div className="font-semibold text-sm text-white">
-                  {ar ? 'جاهز للربط مع منصة التوثيق والهوية' : 'Identity Verification & Copyright-Clean Catalog'}
+                <div className="font-semibold text-xs text-white">
+                  {ar ? 'فيديو كامل + تَكات 9:16 + وضع السيارة تلقائياً' : 'Full Video + 9:16 Taks + Auto Car Mode Audio'}
                 </div>
-                <p className="text-xs text-zinc-400 mt-0.5">
+                <p className="text-[11px] text-zinc-400 mt-0.5">
                   {ar
-                    ? 'يدعم الفنان الفردي، الشخصيات الافتراضية، وشركات الإنتاج التي تدير عدة فنانين.'
-                    : 'Supports independent AI Personas, Human Artists, and multi-artist Record Labels.'}
+                    ? 'ارفع أعمالك مرة واحدة وحقق أرباحك من الإعلانات والاشتراكات والتراخيص والدعم المباشر.'
+                    : 'Publish once and monetize across Ads, Direct Fan Subscriptions, Tips & Commercial Sync Licenses.'}
                 </p>
               </div>
             </div>
@@ -483,7 +601,46 @@ export const AuthOnboardingPage: React.FC<AuthOnboardingPageProps> = ({
                   className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
                 />
               </div>
+              {authMode === 'register' && (
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                    {ar ? 'تأكيد كلمة المرور *' : 'Confirm Password *'}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder={ar ? 'أعد كتابة كلمة المرور للتأكيد' : 'Re-enter your password'}
+                    className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
+                  />
+                </div>
+              )}
             </div>
+
+            {otpStep && (
+              <div className="p-4 rounded-2xl bg-violet-500/10 border border-violet-500/40 space-y-3">
+                <div className="text-sm font-bold text-white">
+                  {ar ? 'أدخل رمز التحقق المكوّن من 6 أرقام المرسل إلى بريدك الإلكتروني:' : 'Enter the 6-digit PIN code sent to your email:'}
+                </div>
+                {demoOtpCode && (
+                  <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+                    {ar ? `رمز التحقق المؤقت (وضع الاختبار): ${demoOtpCode}` : `Temporary verification PIN (sandbox): ${demoOtpCode}`}
+                  </div>
+                )}
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="000000"
+                  className="w-full text-center tracking-[0.5em] font-mono text-lg rounded-xl bg-zinc-950 border border-violet-500/50 px-4 py-3 text-white focus:outline-none"
+                />
+              </div>
+            )}
 
             {authMode === 'register' && (
               <div className="space-y-2.5 pt-1">
@@ -531,6 +688,10 @@ export const AuthOnboardingPage: React.FC<AuthOnboardingPageProps> = ({
                 ? ar
                   ? 'جاري تجهيز حسابك...'
                   : 'Setting up your account...'
+                : otpStep
+                ? ar
+                  ? 'تأكيد رمز التحقق والدخول للاستوديو'
+                  : 'Verify PIN & Enter Studio'
                 : authMode === 'register'
                 ? role === 'label'
                   ? ar
