@@ -112,6 +112,7 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
   const [abuHuroofAmbiguous, setAbuHuroofAmbiguous] = useState<Array<{ raw: string; suggested: string }>>([]);
   // 2 Clean Modes: 'compose' (Create Song) | 'new_style' (Build & Save a Brand-New Style from Scratch)
   const [studioMode, setStudioMode] = useState<'compose' | 'new_style'>('compose');
+  const [freePromptMode, setFreePromptMode] = useState(false);
   const [styles, setStyles] = useState<LyriaStylePreset[]>([]);
   const [generations, setGenerations] = useState<LyriaGenerationRow[]>([]);
   const [selectedStyleId, setSelectedStyleId] = useState<string>('');
@@ -176,6 +177,18 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
   useEffect(() => {
     loadData();
   }, [artist?.id]);
+
+  // Auto-refresh cover art silently if a recently generated song is still finishing its background Modal FLUX cover
+  useEffect(() => {
+    const missingRecentCover = generations.some(
+      (g) => g.status === 'completed' && !g.coverUrl && Date.now() - new Date(g.createdAt).getTime() < 90_000
+    );
+    if (!missingRecentCover) return;
+    const t = window.setTimeout(() => {
+      loadData();
+    }, 5000);
+    return () => window.clearTimeout(t);
+  }, [generations]);
 
   const applyStylePreset = (presetId: string) => {
     setSelectedStyleId(presetId);
@@ -337,7 +350,8 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
           instrumentalOnly,
           stylePrompt,
           lyrics,
-          negativePrompt
+          negativePrompt,
+          freePromptMode
         })
       });
       const data = await res.json();
@@ -684,7 +698,44 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
             </div>
           )}
 
+          {/* Clean Toggle: Guided Template vs Pure Free Prompt (Zero Contradictions!) */}
+          {studioMode === 'compose' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-zinc-950 border border-zinc-800 p-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setFreePromptMode(false)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    !freePromptMode
+                      ? 'bg-violet-600 text-white'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {ar ? 'وضع القالب الذكي' : 'Guided Template'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFreePromptMode(true)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    freePromptMode
+                      ? 'bg-violet-600 text-white'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {ar ? 'برومبت حر صافي (بدون تدخل القالب)' : 'Pure Free Prompt'}
+                </button>
+              </div>
+              <span className="text-[11px] text-zinc-500 px-1.5">
+                {freePromptMode
+                  ? ar ? 'يُرسل برومبتك وكلماتك كما هي 100% بدون أي إضافة.' : 'Sends your exact prompt & lyrics with zero injected tags.'
+                  : ar ? 'يبني البرومبت من الستايل والآلات والسرعة.' : 'Builds prompt from style, instruments & BPM.'}
+              </span>
+            </div>
+          )}
+
           {/* Song Mode Switch (Default: Vocals & Lyrics — No confusing model picker!) */}
+          {(!freePromptMode || studioMode === 'new_style') && (
+          <>
           <div className="space-y-1.5">
             <label className="block text-xs font-bold text-zinc-300">
               {ar ? 'ماذا تريد أن تؤلّف؟' : 'What are you creating?'}
@@ -880,6 +931,8 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
               className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2 text-xs text-white focus:outline-none focus:border-violet-500"
             />
           </div>
+          </>
+          )}
 
           {/* Expanded Style & Prompt Direction (Arabic & English) */}
           <div>

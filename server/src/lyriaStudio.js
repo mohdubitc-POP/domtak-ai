@@ -4,22 +4,83 @@ import { execSync } from 'child_process';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from './db.js';
 import { MODAL_ENGINE_URL } from './modalBridge.js';
+import { getDecryptedSecret } from './secretsSettings.js';
 
 const GCP_PROJECT = process.env.GCP_PROJECT_ID || 'ubitcbro-domtak';
 const GCP_LOCATION = 'us-central1';
 
 const SEED_LYRIA_STYLES = [
   {
+    id: 'lyria-style-egyptian-tarab-classic',
+    name: 'طرب مصري كلاسيكي — Classic Egyptian Tarab',
+    genre: 'Egyptian Classic Tarab',
+    mood: 'Deeply Soulful & Nostalgic',
+    bpm: 82,
+    vocal_profile: 'soulful_male',
+    instruments: ['Oud', 'Qanun', 'Ney', 'Oriental Violin', 'Strings'],
+    instrumental_only: 0,
+    negative_prompt: 'EDM, trap, heavy bass, rock guitar, autotune, fast tempo',
+    style_prompt: 'Authentic golden-era Egyptian Tarab orchestra with expressive Takht ensemble (Qanun, Oud, warm Ney, weeping Oriental violin section), classic Wahda and Maqsum percussion, lush dramatic orchestral swells, and deeply ornamented soulful Egyptian vocal phrasing.'
+  },
+  {
     id: 'lyria-style-egyptian-modern',
-    name: 'طرب مصري عصري — Modern Egyptian Pop',
+    name: 'بوب مصري عصري — Modern Egyptian Pop',
     genre: 'Egyptian Pop',
     mood: 'Emotional & Romantic',
-    bpm: 94,
+    bpm: 96,
     vocal_profile: 'warm_female',
     instruments: ['Oud', 'Oriental Violin', 'Darbuka', 'Strings'],
     instrumental_only: 0,
     negative_prompt: 'heavy metal, harsh distortion, off-key vocals',
-    style_prompt: 'Rich modern Egyptian pop and neo-tarab production with soulful Maqsum rhythm, expressive Oriental violin lines, warm Oud, and lush studio vocal mastering.'
+    style_prompt: 'Rich modern Cairo pop production with crisp Maqsum groove, warm acoustic Oud hooks, expressive Oriental violin counter-melodies, clean modern bassline, and glossy studio vocal mastering.'
+  },
+  {
+    id: 'lyria-style-egyptian-shaabi',
+    name: 'شعبي مصري راقي — Egyptian Shaabi & Urban',
+    genre: 'Egyptian Shaabi',
+    mood: 'Energetic & Street-Soul',
+    bpm: 112,
+    vocal_profile: 'soulful_male',
+    instruments: ['Darbuka', 'Daf', 'Modern Synth', 'Deep Sub Bass'],
+    instrumental_only: 0,
+    negative_prompt: 'classical opera, slow ballad, ambient drone',
+    style_prompt: 'Authentic modern Egyptian Shaabi groove driven by punchy tabla and darbuka rhythms, charismatic Cairo street accordion/oriental keyboard riffs, energetic call-and-response feel, and bold emotive Egyptian Shaabi vocal delivery.'
+  },
+  {
+    id: 'lyria-style-egyptian-ballad',
+    name: 'درامي مصري حزين — Egyptian Emotional Ballad',
+    genre: 'Egyptian Drama Ballad',
+    mood: 'Melancholic & Heartfelt',
+    bpm: 74,
+    vocal_profile: 'warm_female',
+    instruments: ['Piano', 'Cello', 'Strings', 'Oud'],
+    instrumental_only: 0,
+    negative_prompt: 'upbeat dance, party drums, harsh synth, happy pop',
+    style_prompt: 'Intimate cinematic Egyptian dramatic ballad opening with delicate solo piano and mournful cello, building into sweeping emotional Arabic strings and soft subtle percussion, spotlighting raw heartfelt vocal emotion.'
+  },
+  {
+    id: 'lyria-style-khaliji-tarab',
+    name: 'خليجي طربي أصيل — Classic Khaliji Tarab',
+    genre: 'Khaliji Tarab',
+    mood: 'Noble, Warm & Poetic',
+    bpm: 88,
+    vocal_profile: 'soulful_male',
+    instruments: ['Oud', 'Qanun', 'Daf', 'Strings'],
+    instrumental_only: 0,
+    negative_prompt: 'EDM, trap, metal, Western rock',
+    style_prompt: 'Authentic Gulf Khaliji Tarab arrangement with resonant Khaleeji Oud solo phrasing, traditional Samri and Adani Daf/Mirwas hand percussion, lush warm strings, and expressive poetic Khaliji vocal melismas.'
+  },
+  {
+    id: 'lyria-style-levantine-dabke',
+    name: 'دبكة شامية / أردنية — Levantine & Jordanian Dabke',
+    genre: 'Levantine Dabke',
+    mood: 'Festive & High Energy',
+    bpm: 122,
+    vocal_profile: 'soulful_male',
+    instruments: ['Buzuq', 'Darbuka', 'Daf', 'Modern Synth'],
+    instrumental_only: 0,
+    negative_prompt: 'slow sad ballad, lo-fi, ambient',
+    style_prompt: 'Electrifying Levantine and Jordanian Dabke celebration rhythm with driving Tabl and Darbuka stomp, crisp fast Buzuq and Mijwiz-inspired melodic leads, clapping percussion, and powerful charismatic vocals.'
   },
   {
     id: 'lyria-style-levantine-pop',
@@ -381,6 +442,73 @@ async function getVertexToken() {
   return execSync('gcloud auth print-access-token', { encoding: 'utf8' }).trim();
 }
 
+async function buildSmartCoverPrompt({
+  title,
+  genre,
+  mood,
+  instruments = [],
+  lyrics = '',
+  stylePrompt = ''
+}) {
+  // Smart Creative Art Director (text-only ~0.8s, ~$0.0002) -> designs a unique visual concept
+  // matching the exact lyrics, humor/emotion, genre, instruments & chosen art medium (illustration, pop-art, oil painting, 3D, or photography)
+  // while strictly forbidding text/letters and real human faces!
+  try {
+    const token = await getVertexToken();
+    const geminiModel = process.env.VERTEX_GEMINI_FLASH_MODEL || 'gemini-3.8-flash';
+    const artDirectorInstruction = [
+      'You are an award-winning Music Album Cover Art Director for an Arabic & Global music platform.',
+      'Given the song title, genre, mood, instruments, style direction, and lyrics (Arabic or English), design ONE vivid, original, gallery-worthy 1:1 square album cover visual prompt in English for FLUX.',
+      'Smart Art Direction Rules:',
+      '1. Pick the BEST artistic medium for the song genre & vibe (e.g., bold stylized pop-art / graphic illustration for playful Egyptian Shaabi or comedy; rich painterly oil/fine-art for Classic Tarab; sleek minimalist 3D sculpture/neon art for Trap/Deep House; atmospheric fine-art photography for emotional ballads or Khaliji).',
+      '2. Draw directly from concrete visual metaphors in the song lyrics and title (e.g. chili pepper, playful stylized cat, crescent moon, rain, vintage lantern, oud, desert dune, etc.) so every cover feels uniquely made for THAT exact song — never generic!',
+      '3. STRICTLY FORBIDDEN: NO text, NO letters, NO Arabic script, NO words, NO typography, NO logos, NO watermarks, and NO photorealistic human faces or real people.',
+      '4. Keep the composition clean, balanced, iconic, and uncluttered — looks stunning both as a small thumbnail and full-size.',
+      'Return ONLY the final English image generation prompt (60-95 words), plain text, no quotes or markdown.'
+    ].join('\n');
+
+    const songContext = [
+      `Title: ${title || 'Untitled'}`,
+      `Genre: ${genre || 'Arabic Pop'}`,
+      `Mood: ${mood || 'Emotional'}`,
+      instruments.length ? `Instruments: ${instruments.join(', ')}` : '',
+      stylePrompt ? `Musical Style: ${stylePrompt.slice(0, 240)}` : '',
+      lyrics ? `Lyrics:\n${String(lyrics).slice(0, 700)}` : ''
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const gRes = await fetch(
+      `https://aiplatform.googleapis.com/v1/projects/${GCP_PROJECT}/locations/global/publishers/google/models/${geminiModel}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: `${artDirectorInstruction}\n\n${songContext}` }] }],
+          generationConfig: { temperature: 0.75, maxOutputTokens: 220 }
+        }),
+        signal: AbortSignal.timeout(8000)
+      }
+    );
+    if (gRes.ok) {
+      const gData = await gRes.json().catch(() => ({}));
+      const crafted = String(gData?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim().replace(/^["']|["']$/g, '');
+      if (crafted.length > 30) {
+        return `${crafted} Strictly no text, no letters, no Arabic script, no typography, no watermarks, no photorealistic human faces.`;
+      }
+    }
+  } catch (err) {
+    console.warn('[LyriaStudio] Smart cover art director fallback:', err?.message);
+  }
+
+  // Clean minimalist symbolic fallback if text director is unavailable
+  const inst = instruments.length ? instruments[0] : 'handcrafted wooden Arabic oud';
+  return `Minimalist fine-art album cover artwork featuring a symbolic ${inst} with atmospheric lighting matching a ${mood || 'moody'} ${genre || 'Arabic'} musical atmosphere. Clean editorial composition, rich color palette, strictly no text, no letters, no Arabic script, no watermarks, no humans.`;
+}
+
 async function generateAutoCoverArt({
   id,
   title,
@@ -392,18 +520,51 @@ async function generateAutoCoverArt({
   uploadsRoot
 }) {
   try {
-    const lyricsSnippet = String(lyrics || '').trim().slice(0, 260);
-    const visualBrief = [
-      `Luxury 1:1 square music album cover artwork for "${title || 'Untitled'}", DomTak signature dark cinematic editorial aesthetic.`,
-      `Musical Genre: ${genre || 'Arabic Pop'}. Mood & Atmosphere: ${mood || 'Emotional & Cinematic'}.`,
-      instruments.length ? `Sonic Vibe & Elements: ${instruments.join(', ')}.` : '',
-      stylePrompt ? `Artistic Direction: ${stylePrompt.slice(0, 180)}.` : '',
-      lyricsSnippet ? `Visual theme inspired by: "${lyricsSnippet}".` : '',
-      'Dramatic volumetric rim lighting, fine-art composition, rich color grading, ultra-sharp 8k photography, NO text, NO typography, NO letters, NO watermarks.'
-    ]
-      .filter(Boolean)
-      .join(' ');
+    const visualBrief = await buildSmartCoverPrompt({
+      title,
+      genre,
+      mood,
+      instruments,
+      lyrics,
+      stylePrompt
+    });
 
+    // 1. Primary (while FAL_API_KEY has credits): fal.ai FLUX Schnell (~2.1s, $0.003, zero cold start)
+    const falKey = String(process.env.FAL_API_KEY || getDecryptedSecret('FAL_API_KEY') || '').trim();
+    if (falKey) {
+      try {
+        const falRes = await fetch('https://fal.run/fal-ai/flux/schnell', {
+          method: 'POST',
+          headers: {
+            Authorization: `Key ${falKey}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            prompt: visualBrief,
+            image_size: 'square_hd',
+            num_inference_steps: 4,
+            num_images: 1
+          }),
+          signal: AbortSignal.timeout(20000)
+        });
+        const falData = await falRes.json().catch(() => ({}));
+        const falImgUrl = falData?.images?.[0]?.url || '';
+        if (falRes.ok && falImgUrl) {
+          const dl = await fetch(falImgUrl);
+          if (dl.ok) {
+            const imagesDir = path.join(uploadsRoot, 'images');
+            fs.mkdirSync(imagesDir, { recursive: true });
+            const filename = `cover-${id}.jpg`;
+            fs.writeFileSync(path.join(imagesDir, filename), Buffer.from(await dl.arrayBuffer()));
+            return `/uploads/images/${filename}`;
+          }
+        }
+      } catch (falErr) {
+        console.warn('[LyriaStudio] fal.ai cover fallback to Modal FLUX:', falErr?.message);
+      }
+    }
+
+    // 2. Automatic Fallback: Our own Modal FLUX.1-dev engine (never fails if fal.ai credits run out!)
     const headers = { 'Content-Type': 'application/json' };
     if (process.env.MODAL_ENGINE_API_KEY) {
       headers['x-domtak-key'] = process.env.MODAL_ENGINE_API_KEY;
@@ -462,8 +623,15 @@ export function compileLyria3Prompt({
   instruments = [],
   instrumentalOnly = false,
   stylePrompt = '',
-  lyrics = ''
+  lyrics = '',
+  freePromptMode = false
 }) {
+  if (freePromptMode && String(stylePrompt || '').trim()) {
+    const pure = String(stylePrompt).trim();
+    return !instrumentalOnly && String(lyrics || '').trim()
+      ? `${pure}\n\nLyrics:\n${String(lyrics).trim()}`
+      : pure;
+  }
   const vocalMap = {
     warm_female: 'expressive warm female lead vocal',
     soulful_male: 'soulful emotive male lead vocal',
@@ -510,6 +678,7 @@ export async function generateLyria3Song({
   stylePrompt = '',
   lyrics = '',
   negativePrompt = '',
+  freePromptMode = false,
   uploadsRoot
 }) {
   const cleanModel = ['lyria-3-pro-preview', 'lyria-3-clip-preview', 'lyria-002'].includes(modelId)
@@ -530,7 +699,8 @@ export async function generateLyria3Song({
     instruments,
     instrumentalOnly,
     stylePrompt,
-    lyrics
+    lyrics,
+    freePromptMode
   });
 
   const id = `lyria-${uuidv4().slice(0, 8)}`;

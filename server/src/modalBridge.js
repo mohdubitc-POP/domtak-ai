@@ -4,7 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { verifyImageWithGeminiQC } from './vertexBrain.js';
 
 export const MODAL_ENGINE_URL =
-  (process.env.MODAL_ENGINE_URL || 'https://mohdubitc-pop--domtak-media-engine-fastapi-app.us-east.modal.run').replace(/\/+$/, '');
+  (process.env.MODAL_ENGINE_URL || 'https://mohdubitc-pop--domtak-media-engine-fastapi-app.modal.run').replace(/\/+$/, '');
 
 const MODAL_SECRET = process.env.DOMTAK_ENGINE_SECRET || '';
 

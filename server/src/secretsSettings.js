@@ -82,7 +82,9 @@ const DEFAULT_SECRET_SLOTS = [
   { key: 'R2_SECRET_ACCESS_KEY', category: 'cloudflare_edge', labelEn: 'Cloudflare R2 Secret Access Key', labelAr: 'المفتاح السري لـ Cloudflare R2', isSecret: 1 },
   { key: 'CDN_BASE_URL', category: 'cloudflare_edge', labelEn: 'Global Edge Media Domain (e.g. https://media.domtak.ai)', labelAr: 'دومين الميديا العالمي (مثل https://media.domtak.ai)', isSecret: 0 },
   { key: 'ISRC_COUNTRY_CODE', category: 'isrc', labelEn: 'Official ISRC Country Code (e.g. US)', labelAr: 'كود الدولة الرسمي للـ ISRC (مثل US)', isSecret: 0 },
-  { key: 'ISRC_REGISTRANT_CODE', category: 'isrc', labelEn: 'Official US ISRC 3-Char Registrant Code (from usisrc.org)', labelAr: 'كود الشركة الرسمي للـ ISRC ذو 3 خانات (من usisrc.org)', isSecret: 0 }
+  { key: 'ISRC_REGISTRANT_CODE', category: 'isrc', labelEn: 'Official US ISRC 3-Char Registrant Code (from usisrc.org)', labelAr: 'كود الشركة الرسمي للـ ISRC ذو 3 خانات (من usisrc.org)', isSecret: 0 },
+  { key: 'FAL_API_KEY', category: 'ai_music', labelEn: 'fal.ai API Secret Key (MiniMax Music Engine)', labelAr: 'مفتاح fal.ai السري (محرك MiniMax Music)', isSecret: 1 },
+  { key: 'ELEVENLABS_API_KEY', category: 'ai_music', labelEn: 'ElevenLabs API Secret Key (Optional Music Engine)', labelAr: 'مفتاح ElevenLabs السري (اختياري للموسيقى)', isSecret: 1 }
 ];
 
 const DEFAULT_SETTINGS = [
