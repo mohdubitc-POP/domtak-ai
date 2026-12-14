@@ -107,6 +107,9 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
   const [publishArtistId, setPublishArtistId] = useState<string>('');
   const [publishTitle, setPublishTitle] = useState<string>('');
   const [publishingDirect, setPublishingDirect] = useState(false);
+  const [abuHuroofBusy, setAbuHuroofBusy] = useState(false);
+  const [lyricsBeforeAbuHuroof, setLyricsBeforeAbuHuroof] = useState<string | null>(null);
+  const [abuHuroofAmbiguous, setAbuHuroofAmbiguous] = useState<Array<{ raw: string; suggested: string }>>([]);
   // 2 Clean Modes: 'compose' (Create Song) | 'new_style' (Build & Save a Brand-New Style from Scratch)
   const [studioMode, setStudioMode] = useState<'compose' | 'new_style'>('compose');
   const [styles, setStyles] = useState<LyriaStylePreset[]>([]);
@@ -121,7 +124,9 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
   const [bpm, setBpm] = useState('96');
   const [vocalProfile, setVocalProfile] = useState('warm_female');
   const [vocalSignaturePrompt, setVocalSignaturePrompt] = useState('');
+  const [savedVocalSignaturePrompt, setSavedVocalSignaturePrompt] = useState('');
   const [savingVocalSig, setSavingVocalSig] = useState(false);
+  const [updatingStyle, setUpdatingStyle] = useState(false);
   const [instruments, setInstruments] = useState<string[]>(['Oud', 'Strings', 'Modern Synth']);
   const [customInstruments, setCustomInstruments] = useState('');
   const [stylePrompt, setStylePrompt] = useState('');
@@ -153,7 +158,9 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
         fetch('/api/credits/ledger', { headers: authHeaders() }).then((r) => (r.ok ? r.json() : null))
       ]);
       setStyles(sRes.styles || []);
-      setVocalSignaturePrompt(sRes.vocalSignaturePrompt || '');
+      const loadedSig = String(sRes.vocalSignaturePrompt || '');
+      setVocalSignaturePrompt(loadedSig);
+      setSavedVocalSignaturePrompt(loadedSig);
       setGenerations(gRes.generations || []);
       if (wRes) {
         const bal = wRes.wallet?.balance_credits ?? wRes.wallet?.balanceCredits;
@@ -281,6 +288,8 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to save vocal signature');
+      const savedSig = String(data.vocalSignaturePrompt ?? vocalSignaturePrompt.trim());
+      setSavedVocalSignaturePrompt(savedSig);
       setStatusMsg(
         ar
           ? `تم تثبيت بصمة صوت "${artist.name}" في قاعدة البيانات — ستُدمج تلقائياً في كل أغانيها القادمة!`
@@ -354,6 +363,96 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
     } catch {
       // ignore
     }
+  };
+
+  const selectedStyle = styles.find((s) => s.id === selectedStyleId) || null;
+  const isVocalSigDirty = vocalSignaturePrompt.trim() !== savedVocalSignaturePrompt.trim();
+  const isSelectedStyleDirty = React.useMemo(() => {
+    if (!selectedStyle) return false;
+    const extraInsts = customInstruments.split(',').map((s) => s.trim()).filter(Boolean);
+    const mergedInsts = [...instruments, ...extraInsts].sort().join('|');
+    const origInsts = [...(selectedStyle.instruments || [])].sort().join('|');
+    return (
+      genre.trim() !== (selectedStyle.genre || '').trim() ||
+      mood.trim() !== (selectedStyle.mood || '').trim() ||
+      Number(bpm || 100) !== Number(selectedStyle.bpm || 100) ||
+      vocalProfile !== (selectedStyle.vocalProfile || 'warm_female') ||
+      instrumentalOnly !== Boolean(selectedStyle.instrumentalOnly) ||
+      negativePrompt.trim() !== (selectedStyle.negativePrompt || '').trim() ||
+      stylePrompt.trim() !== (selectedStyle.stylePrompt || '').trim() ||
+      mergedInsts !== origInsts
+    );
+  }, [selectedStyle, genre, mood, bpm, vocalProfile, instrumentalOnly, negativePrompt, stylePrompt, instruments, customInstruments]);
+
+  const handleUpdateSelectedStyle = async () => {
+    if (!selectedStyle || updatingStyle) return;
+    setUpdatingStyle(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const extraInsts = customInstruments.split(',').map((s) => s.trim()).filter(Boolean);
+      const res = await fetch(`/api/lyria/styles/${encodeURIComponent(selectedStyle.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          genre,
+          mood,
+          bpm: Number(bpm) || 100,
+          vocalProfile,
+          instruments: Array.from(new Set([...instruments, ...extraInsts])),
+          instrumentalOnly,
+          negativePrompt,
+          stylePrompt
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Failed to update style');
+      await loadData();
+      setStatusMsg(
+        ar ? `تم حفظ تعديلات ستايل «${selectedStyle.name}» في قاعدة البيانات!` : `Saved changes to "${selectedStyle.name}"!`
+      );
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Update failed');
+    } finally {
+      setUpdatingStyle(false);
+    }
+  };
+
+  const handleApplyAbuHuroof = async () => {
+    if (!lyrics.trim() || abuHuroofBusy) return;
+    setAbuHuroofBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await fetch('/api/lyria/abu-huroof', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ lyrics })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Abu Huroof failed');
+      if (lyricsBeforeAbuHuroof === null) {
+        setLyricsBeforeAbuHuroof(lyrics);
+      }
+      setLyrics(data.convertedLyrics || lyrics);
+      setAbuHuroofAmbiguous(Array.isArray(data.ambiguousWords) ? data.ambiguousWords : []);
+      setStatusMsg(
+        ar
+          ? 'تم ضبط حروف الكلمات بـ «أبو الحروف» بنسبة 100% بدون أي تدخل خارجي — راجع الكلمات المعلّمة بالأسفل لو حابب تعدّل تشكيلها.'
+          : 'Lyrics adapted with pure Abu Huroof rules! Review flagged words below if needed.'
+      );
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Abu Huroof error');
+    } finally {
+      setAbuHuroofBusy(false);
+    }
+  };
+
+  const handleUndoAbuHuroof = () => {
+    if (lyricsBeforeAbuHuroof === null) return;
+    setLyrics(lyricsBeforeAbuHuroof);
+    setLyricsBeforeAbuHuroof(null);
+    setAbuHuroofAmbiguous([]);
   };
 
   const executeDeleteGeneration = async (id: string) => {
@@ -539,9 +638,22 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
             /* COMPOSE SONG HEADER: Load Saved Style + Song Title */
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-4 border-b border-zinc-800">
               <div>
-                <label className="block text-xs font-bold text-zinc-300 mb-1.5">
-                  {ar ? 'تحميل ستايل موسيقي محفوظ' : 'Load Saved Musical Style'}
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="text-xs font-bold text-zinc-300">
+                    {ar ? 'تحميل ستايل موسيقي محفوظ' : 'Load Saved Musical Style'}
+                  </label>
+                  {selectedStyle && isSelectedStyleDirty && (
+                    <button
+                      type="button"
+                      disabled={updatingStyle}
+                      onClick={handleUpdateSelectedStyle}
+                      className="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-extrabold inline-flex items-center gap-1 shadow-md shadow-violet-600/25 cursor-pointer transition"
+                    >
+                      <BookmarkPlus className="w-3 h-3" />
+                      {updatingStyle ? (ar ? 'جاري الحفظ...' : 'Saving...') : ar ? 'حفظ تعديلات الستايل' : 'Save Style Changes'}
+                    </button>
+                  )}
+                </div>
                 <DomTakSelect
                   dir={ar ? 'rtl' : 'ltr'}
                   value={selectedStyleId}
@@ -639,7 +751,11 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
                   type="button"
                   disabled={savingVocalSig}
                   onClick={handleSaveVocalSignature}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-[11px] font-bold text-white cursor-pointer shrink-0"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer shrink-0 transition ${
+                    isVocalSigDirty
+                      ? 'bg-violet-600 hover:bg-violet-500 border-violet-500 text-white shadow-md shadow-violet-600/25'
+                      : 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-300'
+                  }`}
                 >
                   <BookmarkPlus className="w-3.5 h-3.5" />
                   {savingVocalSig ? '...' : ar ? `تثبيت بصمة صوت ${artist.name}` : 'Save Vocal Signature'}
@@ -787,12 +903,44 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
 
           {/* Structured Lyrics (Only in Compose Song mode when Vocals mode is ON) */}
           {studioMode === 'compose' && !instrumentalOnly && (
-            <div>
-              <label className="block text-xs font-bold text-zinc-300 mb-1.5">
-                {ar
-                  ? 'كلمات الأغنية (اختياري — يدعم مقاطع [Verse] و [Chorus]):'
-                  : 'Song Lyrics (Optional — supports [Verse] / [Chorus] sections):'}
-              </label>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-bold text-zinc-300">
+                  {ar
+                    ? 'كلمات الأغنية (اختياري — يدعم مقاطع [Verse] و [Chorus]):'
+                    : 'Song Lyrics (Optional — supports [Verse] / [Chorus] sections):'}
+                </label>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {lyricsBeforeAbuHuroof !== null && (
+                    <button
+                      type="button"
+                      onClick={handleUndoAbuHuroof}
+                      className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-[11px] font-bold text-zinc-200 cursor-pointer"
+                    >
+                      {ar ? 'تراجع للأصل' : 'Undo Original'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleApplyAbuHuroof}
+                    disabled={abuHuroofBusy || !lyrics.trim()}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 ${
+                      `${genre} ${stylePrompt}`.toLowerCase().includes('egypt') ||
+                      `${genre} ${stylePrompt}`.includes('مصري')
+                        ? 'bg-violet-600/20 border-violet-500/50 text-violet-200 hover:bg-violet-600/30'
+                        : 'bg-zinc-900 border-zinc-700 text-zinc-300 hover:text-white hover:border-zinc-500'
+                    }`}
+                    title={
+                      ar
+                        ? 'يضبط نطق الحروف والتشكيل للهجة المصرية تلقائياً (أبو الحروف — مجاني وفوري)'
+                        : 'Adapt letters & diacritics for authentic Egyptian singing pronunciation (Abu Huroof)'
+                    }
+                  >
+                    {abuHuroofBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3 text-violet-400" />}
+                    <span>{ar ? 'ضبط النطق المصري (أبو الحروف)' : 'Egyptian Phonetics (Abu Huroof)'}</span>
+                  </button>
+                </div>
+              </div>
               <textarea
                 rows={4}
                 value={lyrics}
@@ -804,6 +952,12 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
                 }
                 className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-violet-500 resize-y"
               />
+              {abuHuroofAmbiguous.length > 0 && (
+                <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2.5 text-[11px] text-amber-200 leading-relaxed">
+                  <strong>⚠ {ar ? 'كلمات لها أكثر من قراءة (مكتوبة بالقراءة الأشهر — عدّل تشكيلها براحتك لو حابب):' : 'Words with multiple readings (adjust diacritics if desired):'}</strong>{' '}
+                  {abuHuroofAmbiguous.map((w) => w.suggested).join(' • ')}
+                </div>
+              )}
             </div>
           )}
 
@@ -854,6 +1008,24 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
             </div>
           ) : (
             <div className="space-y-3 pt-3 border-t border-zinc-800">
+              {selectedStyle && isSelectedStyleDirty && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-violet-600/10 border border-violet-500/35 px-3.5 py-2.5">
+                  <span className="text-xs font-bold text-violet-200">
+                    {ar
+                      ? `عدّلت إعدادات ستايل «${selectedStyle.name}» — احفظ التعديلات على نفس الستايل:`
+                      : `You modified "${selectedStyle.name}" — save changes to this style:`}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={updatingStyle}
+                    onClick={handleUpdateSelectedStyle}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-extrabold cursor-pointer shadow-md shadow-violet-600/25"
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    {updatingStyle ? (ar ? 'جاري الحفظ...' : 'Saving...') : ar ? 'حفظ تعديلات الستايل' : 'Save Style Changes'}
+                  </button>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
                 <input
                   type="text"

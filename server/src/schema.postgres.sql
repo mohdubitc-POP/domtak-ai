@@ -661,3 +661,43 @@ CREATE TABLE IF NOT EXISTS cina_projects (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+-- 45. DomTak AI Music Studio Reusable Style Presets (Linked to Artist / Studio)
+CREATE TABLE IF NOT EXISTS lyria_style_presets (
+  id TEXT PRIMARY KEY,
+  artist_id TEXT,
+  name TEXT NOT NULL,
+  genre TEXT NOT NULL,
+  mood TEXT NOT NULL DEFAULT 'Emotional',
+  bpm INTEGER NOT NULL DEFAULT 100,
+  vocal_profile TEXT NOT NULL DEFAULT 'warm_female',
+  instruments_json TEXT NOT NULL DEFAULT '[]',
+  instrumental_only INTEGER NOT NULL DEFAULT 0,
+  negative_prompt TEXT NOT NULL DEFAULT '',
+  style_prompt TEXT NOT NULL DEFAULT '',
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+-- 46. DomTak AI Music Studio Generated Songs Vault (Linked to Artist & Style Preset)
+CREATE TABLE IF NOT EXISTS lyria_song_generations (
+  id TEXT PRIMARY KEY,
+  artist_id TEXT NOT NULL,
+  artist_name TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  model_id TEXT NOT NULL DEFAULT 'lyria-3-pro-preview',
+  style_preset_id TEXT,
+  prompt_compiled TEXT NOT NULL,
+  lyrics TEXT NOT NULL DEFAULT '',
+  negative_prompt TEXT NOT NULL DEFAULT '',
+  instrumental_only INTEGER NOT NULL DEFAULT 0,
+  duration_sec INTEGER NOT NULL DEFAULT 120,
+  audio_url TEXT,
+  cover_url TEXT,
+  status TEXT NOT NULL DEFAULT 'completed',
+  vault_state TEXT NOT NULL DEFAULT 'draft',
+  pinned INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT,
+  error_message TEXT,
+  created_at TEXT NOT NULL
+);

@@ -230,6 +230,43 @@ export function saveLyriaStylePreset({
   return mapStyleRow(row);
 }
 
+export function updateLyriaStylePreset(
+  id,
+  {
+    name,
+    genre,
+    mood,
+    bpm,
+    vocalProfile,
+    instruments,
+    instrumentalOnly,
+    negativePrompt,
+    stylePrompt
+  } = {}
+) {
+  const row = db.prepare('SELECT * FROM lyria_style_presets WHERE id = ?').get(String(id));
+  if (!row) return null;
+  db.prepare(`
+    UPDATE lyria_style_presets
+    SET name = ?, genre = ?, mood = ?, bpm = ?, vocal_profile = ?,
+        instruments_json = ?, instrumental_only = ?, negative_prompt = ?, style_prompt = ?
+    WHERE id = ?
+  `).run(
+    name !== undefined && String(name).trim() ? String(name).trim() : row.name,
+    genre !== undefined ? String(genre).trim() : row.genre,
+    mood !== undefined ? String(mood).trim() : row.mood,
+    bpm !== undefined ? Math.max(55, Math.min(180, Number(bpm) || 100)) : row.bpm,
+    vocalProfile !== undefined ? String(vocalProfile) : row.vocal_profile,
+    Array.isArray(instruments) ? JSON.stringify(instruments) : row.instruments_json,
+    instrumentalOnly !== undefined ? (instrumentalOnly ? 1 : 0) : row.instrumental_only,
+    negativePrompt !== undefined ? String(negativePrompt).trim() : row.negative_prompt,
+    stylePrompt !== undefined ? String(stylePrompt).trim() : row.style_prompt,
+    row.id
+  );
+  const updated = db.prepare('SELECT * FROM lyria_style_presets WHERE id = ?').get(row.id);
+  return mapStyleRow(updated);
+}
+
 export function deleteLyriaStylePreset(id) {
   db.prepare('DELETE FROM lyria_style_presets WHERE id = ? AND is_default = 0').run(String(id));
   return { ok: true };
@@ -387,7 +424,7 @@ async function generateAutoCoverArt({
     let outputPath = null;
     for (let i = 0; i < 45; i += 1) {
       await new Promise((r) => setTimeout(r, 2000));
-      const stRes = await fetch(`${MODAL_ENGINE_URL}/status/${encodeURIComponent(submit.modalCallId)}`, { headers });
+      const stRes = await fetch(`${MODAL_ENGINE_URL}/jobs/${encodeURIComponent(submit.modalCallId)}`, { headers });
       const st = await stRes.json().catch(() => ({}));
       if (st?.status === 'completed' && st?.result?.outputPath) {
         outputPath = st.result.outputPath;
@@ -596,7 +633,12 @@ export async function generateLyria3Song({
       uploadsRoot
     });
 
-    const [songResult, coverUrl] = await Promise.all([songPromise, coverPromise]);
+    // Wait for the song first (~15-25s), then give the parallel cover up to 4s grace; never block the song for 90s!
+    const songResult = await songPromise;
+    const coverUrl = await Promise.race([
+      coverPromise,
+      new Promise((resolve) => setTimeout(() => resolve(null), 4000))
+    ]);
 
     const audioDir = path.join(uploadsRoot, 'audio');
     fs.mkdirSync(audioDir, { recursive: true });
@@ -610,6 +652,17 @@ export async function generateLyria3Song({
       coverUrl,
       id
     );
+
+    // If cover is still finishing on Modal GPU cold-start, update DB silently as soon as it lands
+    if (!coverUrl) {
+      coverPromise
+        .then((lateCoverUrl) => {
+          if (lateCoverUrl) {
+            db.prepare(`UPDATE lyria_song_generations SET cover_url = ? WHERE id = ?`).run(lateCoverUrl, id);
+          }
+        })
+        .catch(() => {});
+    }
     return { ok: true, id, audioUrl, coverUrl, modelId: cleanModel, status: 'completed' };
   } catch (err) {
     const msg = err?.message || 'Lyria 3 generation failed';

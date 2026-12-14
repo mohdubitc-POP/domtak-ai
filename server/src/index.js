@@ -73,6 +73,7 @@ import {
   listLyriaGenerations,
   listLyriaStyles,
   saveLyriaStylePreset,
+  updateLyriaStylePreset,
   updateLyriaGeneration
 } from './lyriaStudio.js';
 import {
@@ -920,6 +921,12 @@ app.post('/api/lyria/styles', requireAuth, (req, res) => {
   }
 });
 
+app.patch('/api/lyria/styles/:id', requireAuth, (req, res) => {
+  const updated = updateLyriaStylePreset(req.params.id, req.body || {});
+  if (!updated) return res.status(404).json({ error: 'Style preset not found' });
+  res.json({ ok: true, style: updated });
+});
+
 app.delete('/api/lyria/styles/:id', requireAuth, (req, res) => {
   res.json(deleteLyriaStylePreset(req.params.id));
 });
@@ -940,6 +947,50 @@ app.patch('/api/lyria/generations/:id', requireAuth, (req, res) => {
 
 app.delete('/api/lyria/generations/:id', requireAuth, (req, res) => {
   res.json(deleteLyriaGeneration(req.params.id, UPLOADS_DIR));
+});
+
+// Abu Huroof (أبو الحروف) — 100% Pure Offline Arabic Phonetic Engine (ZERO Gemini, ZERO external deps)
+app.post('/api/lyria/abu-huroof', async (req, res) => {
+  const lyrics = String(req.body?.lyrics || '');
+  if (!lyrics.trim()) {
+    return res.status(400).json({ error: 'يرجى كتابة كلمات الأغنية أولاً.' });
+  }
+  const bridgeScript = path.resolve(__dirname, '../abu_huroof/tools/domtak_bridge.py');
+  if (!fs.existsSync(bridgeScript)) {
+    return res.status(500).json({ error: 'Abu Huroof engine not found on server.' });
+  }
+  try {
+    const { spawn } = await import('child_process');
+    const abuResult = await new Promise((resolve, reject) => {
+      const child = spawn('python3', [bridgeScript], {
+        cwd: path.resolve(__dirname, '../abu_huroof'),
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+      child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+      child.on('error', (err) => reject(err));
+      child.on('close', (code) => {
+        if (code !== 0) return reject(new Error(stderr.trim() || `Abu Huroof exited with code ${code}`));
+        try {
+          resolve(JSON.parse(stdout));
+        } catch {
+          reject(new Error('Invalid output from Abu Huroof engine.'));
+        }
+      });
+      child.stdin.write(lyrics, 'utf8');
+      child.stdin.end();
+    });
+
+    return res.json({
+      ok: true,
+      convertedLyrics: abuResult.convertedLyrics || lyrics,
+      ambiguousWords: Array.isArray(abuResult.ambiguousWords) ? abuResult.ambiguousWords : []
+    });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Abu Huroof conversion failed' });
+  }
 });
 
 app.post('/api/lyria/generations/:id/direct-publish', requireAuth, (req, res) => {
