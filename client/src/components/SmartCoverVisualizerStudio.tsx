@@ -10,6 +10,7 @@ import {
   Wand2
 } from 'lucide-react';
 import type { Lang } from '../i18n';
+import { CreditConfirmModal, DomTakPricePill, emitCreditsUpdated } from './CreditConfirmModal';
 
 interface VisualStylePreset {
   id: string;
@@ -65,6 +66,9 @@ export const SmartCoverVisualizerStudio: React.FC<SmartCoverVisualizerStudioProp
   const [userPrompt, setUserPrompt] = useState<string>('');
   const [aspectRatio, setAspectRatio] = useState<'16:9' | '1:1'>('16:9');
   const [generatingCover, setGeneratingCover] = useState(false);
+  const [confirmCoverOpen, setConfirmCoverOpen] = useState(false);
+  const [coverCreditCost, setCoverCreditCost] = useState<number>(15);
+  const [creditBalance, setCreditBalance] = useState<number | null>(null);
   const [generatedCoverUrl, setGeneratedCoverUrl] = useState<string | null>(null);
 
   const [enableEqualizerVideo, setEnableEqualizerVideo] = useState(true);
@@ -87,6 +91,20 @@ export const SmartCoverVisualizerStudio: React.FC<SmartCoverVisualizerStudioProp
         setColors(data.colors || []);
       })
       .catch(() => {});
+
+    const tok = localStorage.getItem('domtak_token');
+    if (tok) {
+      fetch('/api/credits/ledger', { headers: { Authorization: `Bearer ${tok}` } })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((w) => {
+          if (!w) return;
+          const bal = w.wallet?.balance_credits ?? w.wallet?.balanceCredits;
+          if (typeof bal === 'number') setCreditBalance(bal);
+          const covSvc = (w.pricing || []).find?.((p: { actionType?: string; action_type?: string }) => (p.actionType || p.action_type) === 'smart_cover');
+          if (covSvc && typeof covSvc.credits === 'number') setCoverCreditCost(covSvc.credits);
+        })
+        .catch(() => {});
+    }
   }, []);
 
   const activeStyle = styles.find((s) => s.id === selectedStyleId) || styles[0] || null;
@@ -94,7 +112,8 @@ export const SmartCoverVisualizerStudio: React.FC<SmartCoverVisualizerStudioProp
     Boolean(audioFile) &&
     (audioFile!.type.startsWith('audio/') || /\.(mp3|wav|flac|m4a|ogg)$/i.test(audioFile!.name));
 
-  const handleGenerateCover = async () => {
+  const executeGenerateCover = async () => {
+    setConfirmCoverOpen(false);
     setErrorMsg(null);
     setStatusMsg(null);
     setGeneratingCover(true);
@@ -117,6 +136,8 @@ export const SmartCoverVisualizerStudio: React.FC<SmartCoverVisualizerStudioProp
       if (!res.ok) throw new Error(data.error || 'Cover generation failed');
 
       setGeneratedCoverUrl(data.coverUrl);
+      if (typeof data.balanceCredits === 'number') setCreditBalance(data.balanceCredits);
+      emitCreditsUpdated();
       // Fetch image blob so CreatorStudio attaches it directly as cover File
       const imgResp = await fetch(data.coverUrl);
       const blob = await imgResp.blob();
@@ -202,11 +223,10 @@ export const SmartCoverVisualizerStudio: React.FC<SmartCoverVisualizerStudioProp
             <Wand2 className="w-4 h-4" />
           </div>
           <div>
-            <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+            <h3 className="text-sm font-extrabold text-white flex items-center gap-2 flex-wrap">
               {ar ? 'استوديو الكفر الذكي وفيديو الإيكولايزر المتحرك' : 'Smart Cover & Beat-Equalizer Video Studio'}
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
-                {ar ? 'كل شيء بمكان واحد' : 'All-in-One'}
-              </span>
+              <DomTakPricePill credits={coverCreditCost} lang={lang} />
+              <DomTakPricePill credits={0} lang={lang} />
             </h3>
             <p className="text-[11px] text-zinc-400">
               {ar
@@ -331,7 +351,7 @@ export const SmartCoverVisualizerStudio: React.FC<SmartCoverVisualizerStudioProp
               <button
                 type="button"
                 disabled={generatingCover}
-                onClick={handleGenerateCover}
+                onClick={() => setConfirmCoverOpen(true)}
                 className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white text-xs font-extrabold transition cursor-pointer shrink-0"
               >
                 {generatingCover ? (
@@ -342,7 +362,8 @@ export const SmartCoverVisualizerStudio: React.FC<SmartCoverVisualizerStudioProp
                 ) : (
                   <>
                     <Wand2 className="w-4 h-4" />
-                    {ar ? 'توليد الكفر الآن' : 'Generate AI Cover'}
+                    <span>{ar ? 'توليد الكفر الآن' : 'Generate Cover'}</span>
+                    <DomTakPricePill credits={coverCreditCost} lang={lang} />
                   </>
                 )}
               </button>
@@ -422,7 +443,7 @@ export const SmartCoverVisualizerStudio: React.FC<SmartCoverVisualizerStudioProp
                     type="button"
                     disabled={renderingVideo}
                     onClick={handleRenderVisualizerVideo}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-60 text-white text-xs font-extrabold transition cursor-pointer shrink-0"
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 disabled:opacity-60 text-white text-xs font-extrabold transition cursor-pointer shrink-0"
                   >
                     {renderingVideo ? (
                       <>
@@ -432,7 +453,8 @@ export const SmartCoverVisualizerStudio: React.FC<SmartCoverVisualizerStudioProp
                     ) : (
                       <>
                         <Video className="w-4 h-4" />
-                        {ar ? 'تحويل الأغنية لفيديو HD بإيكولايزر الآن' : 'Render Beat-Equalizer HD Video'}
+                        <span>{ar ? 'تحويل الأغنية لفيديو HD بإيكولايزر' : 'Render Beat-Equalizer HD Video'}</span>
+                        <DomTakPricePill credits={0} lang={lang} />
                       </>
                     )}
                   </button>
@@ -509,6 +531,16 @@ export const SmartCoverVisualizerStudio: React.FC<SmartCoverVisualizerStudioProp
           )}
         </div>
       )}
+      <CreditConfirmModal
+        lang={lang}
+        open={confirmCoverOpen}
+        serviceTitle={ar ? 'توليد كفر ذكي للأغنية' : 'Smart AI Cover Generation'}
+        costCredits={coverCreditCost}
+        currentBalance={creditBalance}
+        busy={generatingCover}
+        onConfirm={executeGenerateCover}
+        onCancel={() => setConfirmCoverOpen(false)}
+      />
     </div>
   );
 };

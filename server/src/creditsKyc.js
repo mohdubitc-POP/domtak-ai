@@ -38,13 +38,18 @@ const DEFAULT_PACKS = [
 ];
 
 const DEFAULT_SERVICES = [
-  { actionType: 'director_plan', credits: 10, apiCostUsd: 0.10, provider: 'vertex_gemini_4_neon', labelAr: 'خطة إخراج ذكية (Gemini 4 Neon)', labelEn: 'AI Director Storyboard (Gemini 4 Neon)' },
-  { actionType: 'ai_cover', credits: 15, apiCostUsd: 0.015, provider: 'vertex_gemini_3_8_flash', labelAr: 'توليد غلاف ألبوم / بوستر AI', labelEn: 'AI Cover / Poster Concept' },
-  { actionType: 'scene_regen', credits: 5, apiCostUsd: 0.005, provider: 'vertex_gemini_3_8_flash', labelAr: 'إعادة كتابة مشهد واحد', labelEn: 'Regenerate Single Scene' },
-  { actionType: 'flux_keyframe', credits: 10, apiCostUsd: 0.015, provider: 'modal_a100_flux_kontext', labelAr: 'صورة مشهد HD (FLUX.1-Kontext + Auto-QC)', labelEn: 'HD Keyframe (FLUX.1-Kontext + Auto-QC)' },
-  { actionType: 'ltx25_video', credits: 30, apiCostUsd: 0.095, provider: 'modal_h100_ltx25', labelAr: 'فيديو مشهد HD (8–10ث على H100 + Lip-Sync)', labelEn: 'HD Scene Video (8–10s H100 + Lip-Sync)' },
-  { actionType: 'lyria_song', credits: 50, apiCostUsd: 0.08, provider: 'vertex_lyria', labelAr: 'توليد أغنية AI كاملة (Vertex Lyria)', labelEn: 'AI Music Track (Vertex Lyria)' },
-  { actionType: 'auto_director_batch', credits: 150, apiCostUsd: 0.45, provider: 'modal_h100_ltx25', labelAr: 'سينا دايركتور — المخرج سينا (Batch + Master MP4)', labelEn: 'CINA Director (Parallel Batch + Master MP4)' }
+  { actionType: 'beat_equalizer_video', credits: 0, apiCostUsd: 0.0, provider: 'domtak_cpu', labelAr: 'فيديو إيكولايزر متحرك على الإيقاع (مجاني)', labelEn: 'Animated Beat-Equalizer Video (Free)' },
+  { actionType: 'smart_cover', credits: 15, apiCostUsd: 0.01, provider: 'domtak_image_engine', labelAr: 'توليد كفر ذكي للأغنية', labelEn: 'Smart AI Cover Art' },
+  { actionType: 'director_plan', credits: 10, apiCostUsd: 0.05, provider: 'domtak_director', labelAr: 'خطة إخراج ومشاهد ذكية', labelEn: 'Smart Director Storyboard' },
+  { actionType: 'ai_cover', credits: 15, apiCostUsd: 0.015, provider: 'domtak_image_engine', labelAr: 'تصميم غلاف ألبوم / بوستر', labelEn: 'Album Cover / Poster Art' },
+  { actionType: 'scene_regen', credits: 5, apiCostUsd: 0.005, provider: 'domtak_director', labelAr: 'تعديل أو إعادة مشهد واحد', labelEn: 'Edit / Regenerate Single Scene' },
+  { actionType: 'flux_keyframe', credits: 10, apiCostUsd: 0.015, provider: 'domtak_image_engine', labelAr: 'تصميم لقطة مشهد HD', labelEn: 'HD Scene Keyframe' },
+  { actionType: 'ltx25_video', credits: 35, apiCostUsd: 0.10, provider: 'domtak_video_engine', labelAr: 'إنتاج مشهد فيديو HD (8–10 ثواني)', labelEn: 'HD Video Scene (8–10s)' },
+  { actionType: 'lyria_song', credits: 50, apiCostUsd: 0.08, provider: 'domtak_music_engine', labelAr: 'تأليف وتوليد أغنية كاملة', labelEn: 'Full AI Song Creation' },
+  { actionType: 'cina_short_clip', credits: 300, apiCostUsd: 0.65, provider: 'domtak_cina_director', labelAr: 'سينا دايركتور — مقطع قصير / تَكّة (حتى 60ث)', labelEn: 'CINA Director — Short Clip / Tak (up to 60s)' },
+  { actionType: 'character_lora_train', credits: 500, apiCostUsd: 1.50, provider: 'domtak_cina_studio', labelAr: 'تثبيت شخصية الفنان (سينا ستوديو)', labelEn: 'Artist Character Identity (CINA Studio)' },
+  { actionType: 'auto_director_batch', credits: 1200, apiCostUsd: 4.00, provider: 'domtak_cina_director', labelAr: 'سينا دايركتور — فيديو كليب كامل (3–4 دقائق)', labelEn: 'CINA Director — Full Music Video (3–4 min)' },
+  { actionType: 'cina_series_minute', credits: 400, apiCostUsd: 1.20, provider: 'domtak_cina_series', labelAr: 'سينا دايركتور — حلقة مسلسل (سعر الدقيقة)', labelEn: 'CINA Series Episode (Per Minute)' }
 ];
 
 let seededAdminTables = false;
@@ -65,17 +70,28 @@ export function seedDynamicAdminDefaults() {
     }
   }
 
-  const svcCount = db.prepare('SELECT COUNT(*) AS c FROM admin_service_pricing').get()?.c || 0;
-  if (svcCount === 0) {
-    const ins = db.prepare(
-      `INSERT OR IGNORE INTO admin_service_pricing
-       (action_type, label_en, label_ar, credits, api_cost_usd, provider, is_active, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
-    );
-    for (const s of DEFAULT_SERVICES) {
-      ins.run(s.actionType, s.labelEn, s.labelAr, s.credits, s.apiCostUsd, s.provider, now);
-    }
+  // Always ensure newly introduced services exist in DB without overwriting custom Admin edits
+  const insSvc = db.prepare(
+    `INSERT OR IGNORE INTO admin_service_pricing
+     (action_type, label_en, label_ar, credits, api_cost_usd, provider, is_active, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
+  );
+  for (const s of DEFAULT_SERVICES) {
+    insSvc.run(s.actionType, s.labelEn, s.labelAr, s.credits, s.apiCostUsd, s.provider, now);
   }
+  // Keep all service labels 100% clean of technical jargon while preserving any custom Admin price edits
+  const updLabel = db.prepare(
+    `UPDATE admin_service_pricing SET label_en = ?, label_ar = ?, provider = ?, updated_at = ? WHERE action_type = ?`
+  );
+  for (const s of DEFAULT_SERVICES) {
+    updLabel.run(s.labelEn, s.labelAr, s.provider, now, s.actionType);
+  }
+  // Upgrade old placeholder 150-credit auto_director_batch to realistic 1200-credit full 3-4 min music video price
+  db.prepare(
+    `UPDATE admin_service_pricing
+     SET credits = 1200, api_cost_usd = 4.00, updated_at = ?
+     WHERE action_type = 'auto_director_batch' AND credits = 150`
+  ).run(now);
 
   const discCount = db.prepare('SELECT COUNT(*) AS c FROM admin_discounts').get()?.c || 0;
   if (discCount === 0) {
@@ -296,7 +312,7 @@ export function validatePromoCode(rawCode) {
 }
 
 // --- WALLET, CHARGING, REFUNDS & TOP-UP (100% DYNAMIC FROM DB) ---
-export function ensureWallet(userId = 'demo-creator', initialCredits = 500) {
+export function ensureWallet(userId = 'demo-creator', initialCredits = 250) {
   seedDynamicAdminDefaults();
   const uid = userId || 'demo-creator';
   let row = db.prepare('SELECT * FROM credit_wallets WHERE user_id = ?').get(uid);
@@ -480,5 +496,76 @@ export function getAdminMarginReport() {
     netProfitUsd,
     marginPercent,
     recentLedger
+  };
+}
+
+/**
+ * STRICTLY ONE-WAY Cash Earnings -> Production Credits Conversion (+15% Bonus Credits).
+ * Creators can NEVER convert Credits back to Cash.
+ */
+export function convertCashEarningsToCredits({ userId = 'demo-creator', artistId, amountUsd }) {
+  seedDynamicAdminDefaults();
+  const amt = Number(Number(amountUsd || 0).toFixed(2));
+  if (!Number.isFinite(amt) || amt < 1) {
+    throw new Error('Minimum conversion amount is $1.00 USD.');
+  }
+  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(String(artistId || ''));
+  if (!artist) {
+    throw new Error('Artist account not found.');
+  }
+  const totalEarned =
+    Number(artist.royalty_balance_usd || 0) +
+    Number(artist.tips_balance_usd || 0) +
+    Number(artist.licenses_balance_usd || 0);
+  const availableUsd = Number(Math.max(0, totalEarned - Number(artist.paid_out_usd || 0)).toFixed(2));
+  if (amt > availableUsd) {
+    throw new Error(`Insufficient cash earnings. Available to convert: $${availableUsd.toFixed(2)}`);
+  }
+
+  const baseCredits = Math.round(amt * 100);
+  const bonusCredits = Math.round(baseCredits * 0.15);
+  const totalCreditsAdded = baseCredits + bonusCredits;
+  const now = new Date().toISOString();
+
+  // 1) Deduct from artist's available cash pool & log in payouts ledger
+  db.prepare('UPDATE artists SET paid_out_usd = paid_out_usd + ? WHERE id = ?').run(amt, artist.id);
+  const payoutId = `pay-conv-${uuidv4().slice(0, 8)}`;
+  db.prepare(
+    `INSERT INTO payouts (id, artist_id, amount_usd, currency, method, status, created_at)
+     VALUES (?, ?, ?, 'USD', 'Converted to DomTak Credits (+15% Bonus)', 'completed', ?)`
+  ).run(payoutId, artist.id, amt, now);
+
+  // 2) Add credits (+15% bonus) to user's Production Credits wallet & log IN entry in credit_ledger
+  const wallet = ensureWallet(userId);
+  const nextBalance = wallet.balance_credits + totalCreditsAdded;
+  db.prepare(
+    `UPDATE credit_wallets
+     SET balance_credits = ?, lifetime_purchased_credits = lifetime_purchased_credits + ?, updated_at = ?
+     WHERE user_id = ?`
+  ).run(nextBalance, totalCreditsAdded, now, wallet.user_id);
+
+  const ledgerId = `led-${uuidv4().slice(0, 8)}`;
+  db.prepare(
+    `INSERT INTO credit_ledger (id, user_id, project_id, action_type, credits_delta, balance_after, estimated_api_cost_usd, provider, note, created_at)
+     VALUES (?, ?, NULL, 'earnings_convert', ?, ?, 0, 'domtak', ?, ?)`
+  ).run(
+    ledgerId,
+    wallet.user_id,
+    totalCreditsAdded,
+    nextBalance,
+    `Converted $${amt.toFixed(2)} from ${artist.name} cash earnings (+15% bonus = ${totalCreditsAdded} credits)`,
+    now
+  );
+
+  return {
+    ok: true,
+    payoutId,
+    ledgerId,
+    convertedUsd: amt,
+    baseCredits,
+    bonusCredits,
+    totalCreditsAdded,
+    balanceAfterCredits: nextBalance,
+    remainingCashUsd: Number((availableUsd - amt).toFixed(2))
   };
 }

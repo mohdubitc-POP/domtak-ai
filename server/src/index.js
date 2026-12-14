@@ -58,7 +58,8 @@ import {
   getModalHealth,
   getRenderJob,
   listProjectRenderJobs,
-  startSceneRenderJob
+  startSceneRenderJob,
+  uploadAssetToModal
 } from './modalBridge.js';
 import {
   generateStudioCover,
@@ -66,7 +67,17 @@ import {
   renderBeatEqualizerVideo
 } from './visualizerStudio.js';
 import {
+  deleteLyriaGeneration,
+  deleteLyriaStylePreset,
+  generateLyria3Song,
+  listLyriaGenerations,
+  listLyriaStyles,
+  saveLyriaStylePreset,
+  updateLyriaGeneration
+} from './lyriaStudio.js';
+import {
   chargeCredits,
+  convertCashEarningsToCredits,
   deleteDiscount,
   deletePack,
   deleteService,
@@ -880,12 +891,131 @@ app.delete('/api/albums/:id', requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
+// --- LYRIA 3 MUSIC GENERATION STUDIO & REUSABLE STYLE PRESETS ---
+app.get('/api/lyria/styles', (req, res) => {
+  const { artistId = '' } = req.query;
+  let vocalSignaturePrompt = '';
+  if (artistId) {
+    const row = db.prepare('SELECT vocal_signature_prompt FROM artists WHERE id = ?').get(String(artistId));
+    vocalSignaturePrompt = row?.vocal_signature_prompt || '';
+  }
+  res.json({ styles: listLyriaStyles(String(artistId || '')), vocalSignaturePrompt });
+});
+
+app.patch('/api/artists/:id/vocal-signature', requireAuth, (req, res) => {
+  const { id } = req.params;
+  const sig = String(req.body?.vocalSignaturePrompt || '').trim();
+  const exists = db.prepare('SELECT id FROM artists WHERE id = ?').get(id);
+  if (!exists) return res.status(404).json({ error: 'Artist not found' });
+  db.prepare('UPDATE artists SET vocal_signature_prompt = ? WHERE id = ?').run(sig, id);
+  res.json({ ok: true, artistId: id, vocalSignaturePrompt: sig });
+});
+
+app.post('/api/lyria/styles', requireAuth, (req, res) => {
+  try {
+    const preset = saveLyriaStylePreset(req.body || {});
+    res.status(201).json({ ok: true, style: preset });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Failed to save musical style' });
+  }
+});
+
+app.delete('/api/lyria/styles/:id', requireAuth, (req, res) => {
+  res.json(deleteLyriaStylePreset(req.params.id));
+});
+
+app.get('/api/lyria/generations', (req, res) => {
+  const { artistId = '' } = req.query;
+  res.json({ generations: listLyriaGenerations(String(artistId || '')) });
+});
+
+app.patch('/api/lyria/generations/:id', requireAuth, (req, res) => {
+  try {
+    const updated = updateLyriaGeneration(req.params.id, req.body || {});
+    res.json({ ok: true, generation: updated });
+  } catch (err) {
+    res.status(404).json({ error: err?.message || 'Generated song not found' });
+  }
+});
+
+app.delete('/api/lyria/generations/:id', requireAuth, (req, res) => {
+  res.json(deleteLyriaGeneration(req.params.id, UPLOADS_ROOT));
+});
+
+// --- CREDITS IN/OUT LEDGER & ONE-WAY CASH EARNINGS -> CREDITS (+15% BONUS) ---
+app.get('/api/credits/ledger', requireAuth, (req, res) => {
+  const userId = req.authUser?.id || 'demo-creator';
+  res.json(getWalletSummary(userId));
+});
+
+app.post('/api/credits/convert-from-earnings', requireAuth, (req, res) => {
+  try {
+    const userId = req.authUser?.id || 'demo-creator';
+    const { artistId, amountUsd } = req.body || {};
+    const result = convertCashEarningsToCredits({ userId, artistId, amountUsd });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Conversion failed' });
+  }
+});
+
+app.post('/api/lyria/generate', requireAuth, async (req, res) => {
+  const userId = req.authUser?.id || 'demo-creator';
+  let charged = null;
+  try {
+    charged = chargeCredits({
+      userId,
+      actionType: 'lyria_song',
+      note: `Song Generation: ${String(req.body?.title || 'Untitled').slice(0, 60)}`
+    });
+  } catch (err) {
+    return res.status(err.statusCode || 402).json({
+      error: err.message,
+      requiredCredits: err.requiredCredits,
+      balanceCredits: err.balanceCredits
+    });
+  }
+  try {
+    const body = req.body || {};
+    const artist = body.artistId
+      ? db.prepare('SELECT id, name FROM artists WHERE id = ?').get(String(body.artistId))
+      : null;
+    const result = await generateLyria3Song({
+      ...body,
+      artistId: artist?.id || body.artistId || 'artist-nova',
+      artistName: artist?.name || body.artistName || 'DomTak Artist',
+      uploadsRoot: UPLOADS_DIR
+    });
+    res.json({ ...result, creditsCharged: charged.chargedCredits, balanceAfter: charged.balanceAfter });
+  } catch (err) {
+    if (charged?.chargedCredits) {
+      refundCredits({ userId, credits: charged.chargedCredits, reason: 'Song generation failed — auto refund' });
+    }
+    res.status(502).json({ error: err?.message || 'Song generation failed (credits refunded)' });
+  }
+});
+
 // Smart Cover & Beat-Synced Equalizer Visualizer Studio (Creator All-in-One)
 app.get('/api/studio/cover-styles', (_req, res) => {
   res.json(getStudioCoverCatalogPayload());
 });
 
 app.post('/api/studio/generate-cover', requireAuth, async (req, res) => {
+  const userId = req.authUser?.id || 'demo-creator';
+  let charged = null;
+  try {
+    charged = chargeCredits({
+      userId,
+      actionType: 'smart_cover',
+      note: `Smart Cover (${String(req.body?.styleId || 'default')})`
+    });
+  } catch (err) {
+    return res.status(err.statusCode || 402).json({
+      error: err.message,
+      requiredCredits: err.requiredCredits,
+      balanceCredits: err.balanceCredits
+    });
+  }
   try {
     const { styleId, userPrompt, aspectRatio = '16:9', reserveEqualizerSpace = true } = req.body || {};
     const result = await generateStudioCover({
@@ -895,9 +1025,12 @@ app.post('/api/studio/generate-cover', requireAuth, async (req, res) => {
       reserveEqualizerSpace,
       uploadsRoot: UPLOADS_DIR
     });
-    res.json(result);
+    res.json({ ...result, creditsCharged: charged.chargedCredits, balanceAfter: charged.balanceAfter });
   } catch (err) {
-    res.status(500).json({ error: err?.message || 'Cover generation failed' });
+    if (charged?.chargedCredits) {
+      refundCredits({ userId, credits: charged.chargedCredits, reason: 'Smart Cover failed — auto refund' });
+    }
+    res.status(500).json({ error: err?.message || 'Cover generation failed (credits refunded)' });
   }
 });
 
@@ -2358,9 +2491,23 @@ app.post('/api/monetization/tip', (req, res) => {
 });
 
 app.post('/api/monetization/license', (req, res) => {
-  const { trackId, buyerName } = req.body;
+  const {
+    trackId,
+    buyerName,
+    whitelistTiktok = '',
+    whitelistInstagram = '',
+    whitelistFacebook = ''
+  } = req.body || {};
   const track = db.prepare('SELECT * FROM tracks WHERE id = ?').get(trackId);
   if (!track) return res.status(404).json({ error: 'Track not found' });
+
+  // Commercial Sync Licensing strictly requires an official ISRC code on the track
+  const cleanIsrc = String(track.isrc || '').trim();
+  if (!cleanIsrc || cleanIsrc.toUpperCase() === 'NONE' || cleanIsrc === '—') {
+    return res.status(400).json({
+      error: 'Commercial Sync Licensing requires an official ISRC code on this track.'
+    });
+  }
 
   const user = getAuthUser(req);
   const amount = track.license_price_usd || 29;
@@ -2368,32 +2515,87 @@ app.post('/api/monetization/license', (req, res) => {
   const platformFee = Number((amount * 0.15).toFixed(2));
   const now = new Date().toISOString();
   const txId = `tx-${uuidv4().slice(0, 8)}`;
-  const certId = `DT-LIC-${uuidv4().slice(0, 6).toUpperCase()}`;
+  const certId = `DTK-SYNC-${new Date().getFullYear()}-${uuidv4().slice(0, 6).toUpperCase()}`;
+  const cleanBuyer = String(buyerName || '').trim() || user?.display_name || 'Commercial Brand';
+  const cleanTikTok = String(whitelistTiktok || '').trim();
+  const cleanIG = String(whitelistInstagram || '').trim();
+  const cleanFB = String(whitelistFacebook || '').trim();
 
   db.prepare('UPDATE artists SET licenses_balance_usd = licenses_balance_usd + ? WHERE id = ?').run(
     creatorShare,
     track.artist_id
   );
   db.prepare(`
-    INSERT INTO transactions (id, type, track_id, track_title, artist_id, buyer_user_id, buyer_name, amount_usd, creator_share_usd, platform_fee_usd, license_certificate_id, created_at)
-    VALUES (?, 'sync_license', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO transactions (
+      id, type, track_id, track_title, artist_id, buyer_user_id, buyer_name,
+      amount_usd, creator_share_usd, platform_fee_usd, license_certificate_id,
+      track_isrc, whitelist_tiktok, whitelist_instagram, whitelist_facebook, created_at
+    )
+    VALUES (?, 'sync_license', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     txId,
     track.id,
     track.title,
     track.artist_id,
     user?.id || null,
-    buyerName?.trim() || user?.display_name || 'Commercial Studio',
+    cleanBuyer,
     amount,
     creatorShare,
     platformFee,
     certId,
+    cleanIsrc,
+    cleanTikTok,
+    cleanIG,
+    cleanFB,
     now
   );
 
   res.status(201).json({
     transaction: { id: txId, type: 'sync_license', licenseCertificateId: certId, amountUsd: amount, creatorShareUsd: creatorShare },
+    certificate: {
+      certificateId: certId,
+      trackTitle: track.title,
+      artistName: track.artist_name,
+      isrc: cleanIsrc,
+      buyerName: cleanBuyer,
+      amountUsd: amount,
+      issuedAt: now,
+      whitelist: {
+        tiktok: cleanTikTok,
+        instagram: cleanIG,
+        facebook: cleanFB
+      }
+    },
     message: 'Commercial Sync License issued!'
+  });
+});
+
+app.get('/api/licenses/verify/:certId', (req, res) => {
+  const row = db
+    .prepare(
+      `SELECT id, track_title, artist_id, buyer_name, amount_usd, license_certificate_id,
+              track_isrc, whitelist_tiktok, whitelist_instagram, whitelist_facebook, created_at
+       FROM transactions WHERE license_certificate_id = ?`
+    )
+    .get(String(req.params.certId || '').trim());
+  if (!row) return res.status(404).json({ ok: false, error: 'License certificate not found.' });
+  const artist = db.prepare('SELECT name FROM artists WHERE id = ?').get(row.artist_id);
+  res.json({
+    ok: true,
+    valid: true,
+    certificate: {
+      certificateId: row.license_certificate_id,
+      trackTitle: row.track_title,
+      artistName: artist?.name || 'DomTak Artist',
+      isrc: row.track_isrc,
+      buyerName: row.buyer_name,
+      issuedAt: row.created_at,
+      whitelist: {
+        tiktok: row.whitelist_tiktok || '',
+        instagram: row.whitelist_instagram || '',
+        facebook: row.whitelist_facebook || ''
+      }
+    }
   });
 });
 
@@ -4051,6 +4253,219 @@ app.get('/api/kyc/status', (req, res) => {
   });
 });
 
+// --- CREATOR EMAIL OTP + 2FA SECURITY (GOOGLE AUTHENTICATOR TOTP / PHONE SMS) ---
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+function generateBase32Secret(bytes = 20) {
+  const buf = crypto.randomBytes(bytes);
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (let i = 0; i < buf.length; i++) {
+    value = (value << 8) | buf[i];
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  return out;
+}
+
+function base32ToBuffer(b32) {
+  const clean = String(b32 || '').toUpperCase().replace(/[^A-Z2-7]/g, '');
+  let bits = 0;
+  let value = 0;
+  const out = [];
+  for (const ch of clean) {
+    const idx = BASE32_ALPHABET.indexOf(ch);
+    if (idx === -1) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
+function computeTotp(secretBase32, counter) {
+  const key = base32ToBuffer(secretBase32);
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(counter), 0);
+  const hmac = crypto.createHmac('sha1', key).update(msg).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const binCode =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff);
+  return String(binCode % 1000000).padStart(6, '0');
+}
+
+function verifyTotpCode(secretBase32, userCode) {
+  const cleanCode = String(userCode || '').replace(/\D/g, '');
+  if (cleanCode.length !== 6) return false;
+  const step = Math.floor(Date.now() / 1000 / 30);
+  for (const delta of [-1, 0, 1]) {
+    if (computeTotp(secretBase32, step + delta) === cleanCode) return true;
+  }
+  return false;
+}
+
+const pendingEmailOtps = new Map();
+const pending2faSessions = new Map();
+
+app.post('/api/verify/email/send', (req, res) => {
+  const uid = getAuthUser(req)?.id || 'demo-creator';
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  if (!email || !email.includes('@')) {
+    return res.status(400).json({ error: 'Valid email address is required.' });
+  }
+  const code = String(crypto.randomInt(100000, 999999));
+  pendingEmailOtps.set(uid, { email, code, expiresAt: Date.now() + 10 * 60 * 1000, verified: false });
+  res.json({
+    ok: true,
+    email,
+    devCode: process.env.NODE_ENV === 'production' ? undefined : code,
+    message: 'Verification code sent to your email.'
+  });
+});
+
+app.post('/api/verify/email/confirm', (req, res) => {
+  const uid = getAuthUser(req)?.id || 'demo-creator';
+  const code = String(req.body?.code || '').replace(/\D/g, '');
+  const entry = pendingEmailOtps.get(uid);
+  if (!entry || Date.now() > entry.expiresAt) {
+    return res.status(400).json({ error: 'Verification code expired. Please request a new code.' });
+  }
+  if (entry.code !== code) {
+    return res.status(400).json({ error: 'Invalid 6-digit email verification code.' });
+  }
+  entry.verified = true;
+  res.json({ ok: true, email: entry.email, verified: true });
+});
+
+async function sendWhatsAppOtp({ phone, code, lang = 'ar' }) {
+  const cleanPhone = String(phone || '').replace(/[^\d+]/g, '');
+  const customApiUrl = String(getDecryptedSecret('WHATSAPP_OTP_API_URL') || process.env.WHATSAPP_OTP_API_URL || '').trim();
+  const customApiKey = String(getDecryptedSecret('WHATSAPP_OTP_API_KEY') || process.env.WHATSAPP_OTP_API_KEY || '').trim();
+  const senderId = String(getDecryptedSecret('WHATSAPP_OTP_SENDER') || process.env.WHATSAPP_OTP_SENDER || '').trim();
+
+  // 1) Parent Company Custom WhatsApp OTP Gateway API (configured live in /admin Secrets Vault)
+  if (customApiUrl) {
+    const resp = await fetch(customApiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(customApiKey ? { Authorization: `Bearer ${customApiKey}`, 'X-API-Key': customApiKey } : {})
+      },
+      body: JSON.stringify({
+        phone: cleanPhone,
+        sender: senderId || undefined,
+        code,
+        lang,
+        app: 'DomTak',
+        message:
+          lang === 'ar'
+            ? `رمز التحقق الخاص بك في دُم تَك هو: ${code} (صالح لمدة 10 دقائق)`
+            : `Your DomTak verification code is: ${code} (valid for 10 minutes)`
+      })
+    });
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      throw new Error(`WhatsApp OTP API error (${resp.status}): ${txt.slice(0, 120)}`);
+    }
+    return { deliveredVia: 'company_whatsapp_api' };
+  }
+
+  // 2) Direct Meta WhatsApp Cloud API (if configured)
+  const waPhoneId = String(process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+  const waToken = String(process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
+  const waTemplate = String(process.env.WHATSAPP_OTP_TEMPLATE_NAME || 'domtak_otp').trim();
+  if (waPhoneId && waToken) {
+    const resp = await fetch(`https://graph.facebook.com/v21.0/${waPhoneId}/messages`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${waToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        to: cleanPhone.replace(/^\+/, ''),
+        type: 'template',
+        template: {
+          name: waTemplate,
+          language: { code: lang === 'ar' ? 'ar' : 'en_US' },
+          components: [
+            { type: 'body', parameters: [{ type: 'text', text: code }] },
+            { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: code }] }
+          ]
+        }
+      })
+    });
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      throw new Error(`Meta WhatsApp Cloud API error (${resp.status}): ${txt.slice(0, 120)}`);
+    }
+    return { deliveredVia: 'meta_whatsapp_cloud' };
+  }
+
+  // 3) Local dev preview mode until company WhatsApp API URL/key is attached
+  return { deliveredVia: 'local_preview' };
+}
+
+app.post('/api/verify/2fa/setup', async (req, res) => {
+  const uid = getAuthUser(req)?.id || 'demo-creator';
+  const method = req.body?.method === 'whatsapp' ? 'whatsapp' : 'authenticator';
+  if (method === 'authenticator') {
+    const emailLabel = String(req.body?.email || getAuthUser(req)?.email || 'creator@domtak.ai').trim();
+    const secret = generateBase32Secret(20);
+    const otpauthUrl = `otpauth://totp/DomTak:${encodeURIComponent(emailLabel)}?secret=${secret}&issuer=DomTak&algorithm=SHA1&digits=6&period=30`;
+    pending2faSessions.set(uid, { method: 'authenticator', secret, verified: false, expiresAt: Date.now() + 15 * 60 * 1000 });
+    return res.json({ ok: true, method: 'authenticator', secret, otpauthUrl });
+  }
+  const phone = String(req.body?.phone || '').trim();
+  const lang = req.body?.lang === 'en' ? 'en' : 'ar';
+  if (!phone || phone.replace(/\D/g, '').length < 7) {
+    return res.status(400).json({ error: 'Valid WhatsApp phone number with country code is required.' });
+  }
+  const code = String(crypto.randomInt(100000, 999999));
+  try {
+    const delivery = await sendWhatsAppOtp({ phone, code, lang });
+    pending2faSessions.set(uid, { method: 'whatsapp', phone, code, verified: false, expiresAt: Date.now() + 10 * 60 * 1000 });
+    return res.json({
+      ok: true,
+      method: 'whatsapp',
+      phone,
+      deliveredVia: delivery.deliveredVia,
+      devCode: delivery.deliveredVia === 'local_preview' ? code : undefined,
+      message:
+        delivery.deliveredVia === 'local_preview'
+          ? 'WhatsApp OTP ready (local preview mode until company WhatsApp API URL is configured).'
+          : 'WhatsApp OTP verification code sent.'
+    });
+  } catch (err) {
+    return res.status(502).json({ error: err?.message || 'Failed to send WhatsApp OTP.' });
+  }
+});
+
+app.post('/api/verify/2fa/confirm', (req, res) => {
+  const uid = getAuthUser(req)?.id || 'demo-creator';
+  const code = String(req.body?.code || '').replace(/\D/g, '');
+  const sess = pending2faSessions.get(uid);
+  if (!sess || Date.now() > sess.expiresAt) {
+    return res.status(400).json({ error: '2FA session expired. Please restart 2FA setup.' });
+  }
+  const ok = sess.method === 'authenticator' ? verifyTotpCode(sess.secret, code) : sess.code === code;
+  if (!ok) {
+    return res.status(400).json({ error: 'Invalid 6-digit 2FA code. Please try again.' });
+  }
+  sess.verified = true;
+  res.json({ ok: true, method: sess.method, phone: sess.phone || '', verified: true });
+});
+
 app.post(
   '/api/kyc/submit',
   brainUpload.fields([
@@ -4060,16 +4475,61 @@ app.post(
   (req, res) => {
     const uid = getAuthUser(req)?.id || 'demo-creator';
     const {
+      entityType = 'creator',
       fullLegalName,
       country = 'Jordan',
       idDocumentType = 'national_id',
       idDocumentLast4 = '',
+      companyLegalName = '',
+      companyDomain = '',
+      corporateEmail = '',
+      commercialRegNumber = '',
+      taxId = '',
+      isrcPrefix = '',
+      representativeRole = '',
+      verifiedEmail = '',
+      twoFaMethod = '',
+      twoFaPhone = '',
       voiceConsentSigned = 'true',
-      voiceConsentPhrase = 'I authorize DomTak.ai to verify my identity and protect my AI voice/likeness rights.'
+      voiceConsentPhrase = 'I authorize DomTak.ai to verify my identity and protect my rights.'
     } = req.body || {};
 
+    const cleanEntityType = entityType === 'studio' ? 'studio' : 'creator';
+
     if (!fullLegalName || !String(fullLegalName).trim()) {
-      return res.status(400).json({ error: 'Full legal name is required for KYC verification.' });
+      return res.status(400).json({
+        error:
+          cleanEntityType === 'studio'
+            ? 'Authorized Representative full legal name is required.'
+            : 'Full legal name is required for KYC verification.'
+      });
+    }
+
+    const cleanDomain = String(companyDomain || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/^www\./, '')
+      .split('/')[0];
+    const cleanCorpEmail = String(corporateEmail || '').trim().toLowerCase();
+
+    if (cleanEntityType === 'studio') {
+      if (!String(companyLegalName).trim() || !cleanDomain || !cleanCorpEmail || !String(commercialRegNumber).trim()) {
+        return res.status(400).json({
+          error: 'Studio Label verification requires Company Legal Name, Official Domain, Corporate Email, and Commercial Registration Number.'
+        });
+      }
+      const freeDomains = new Set(['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'icloud.com', 'live.com', 'aol.com']);
+      if (freeDomains.has(cleanDomain)) {
+        return res.status(400).json({
+          error: 'Studio Label verification requires an official company domain (free webmail domains like gmail.com are not accepted).'
+        });
+      }
+      if (!cleanCorpEmail.endsWith(`@${cleanDomain}`)) {
+        return res.status(400).json({
+          error: `Corporate email (${cleanCorpEmail}) must match the official Studio domain (@${cleanDomain}).`
+        });
+      }
     }
 
     const files = req.files || {};
@@ -4082,25 +4542,38 @@ app.post(
       return `/uploads/images/${fname}`;
     };
 
-    const idFrontUrl = saveKycFile(files.idFront?.[0], 'kyc-id');
-    const selfieUrl = saveKycFile(files.selfie?.[0], 'kyc-selfie');
+    const idFrontUrl = saveKycFile(files.idFront?.[0], cleanEntityType === 'studio' ? 'kyb-reg' : 'kyc-id');
+    const selfieUrl = saveKycFile(files.selfie?.[0], 'kyc-live-selfie');
     const kycId = `kyc-${uuidv4().slice(0, 8)}`;
     const now = new Date().toISOString();
     const consentInt = String(voiceConsentSigned) === 'true' || voiceConsentSigned === true ? 1 : 0;
 
     db.prepare(
       `INSERT INTO kyc_verifications (
-        id, user_id, full_legal_name, country, id_document_type, id_document_last4,
+        id, user_id, entity_type, full_legal_name, country, id_document_type, id_document_last4,
+        company_legal_name, company_domain, corporate_email, commercial_reg_number, tax_id, isrc_prefix, representative_role,
+        verified_email, two_fa_method, two_fa_phone,
         id_front_url, selfie_url, voice_consent_signed, voice_consent_phrase,
         status, reviewer_note, submitted_at, reviewed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', '', ?, NULL)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', '', ?, NULL)`
     ).run(
       kycId,
       uid,
+      cleanEntityType,
       String(fullLegalName).trim(),
       String(country).trim(),
-      String(idDocumentType).trim(),
+      cleanEntityType === 'studio' ? 'commercial_registry' : '2fa_liveness',
       String(idDocumentLast4).slice(-4),
+      String(companyLegalName).trim(),
+      cleanDomain,
+      cleanCorpEmail,
+      String(commercialRegNumber).trim(),
+      String(taxId).trim(),
+      String(isrcPrefix).trim().toUpperCase(),
+      String(representativeRole).trim(),
+      String(verifiedEmail).trim().toLowerCase(),
+      String(twoFaMethod).trim(),
+      String(twoFaPhone).trim(),
       idFrontUrl,
       selfieUrl,
       consentInt,
@@ -4124,12 +4597,23 @@ app.post('/api/kyc/:id/review', (req, res) => {
   const note = String(req.body?.reviewerNote || (decision === 'approved' ? 'Identity & Voice Consent verified.' : 'Please resubmit clearer ID photo.'));
   const now = new Date().toISOString();
 
-  db.prepare('UPDATE kyc_verifications SET status = ?, reviewer_note = ?, reviewed_at = ? WHERE id = ?').run(
-    decision,
-    note,
-    now,
-    existing.id
-  );
+  // Zero-Retention Privacy Policy: immediately purge raw ID document & live selfie images upon verification decision
+  for (const mediaUrl of [existing.id_front_url, existing.selfie_url]) {
+    if (mediaUrl && String(mediaUrl).startsWith('/uploads/images/')) {
+      const targetPath = path.join(IMAGES_DIR, path.basename(String(mediaUrl)));
+      try {
+        if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+      } catch {
+        // ignore fs cleanup error
+      }
+    }
+  }
+
+  db.prepare(
+    `UPDATE kyc_verifications
+     SET status = ?, reviewer_note = ?, reviewed_at = ?, id_front_url = '', selfie_url = ''
+     WHERE id = ?`
+  ).run(decision, note, now, existing.id);
   if (existing.user_id !== 'demo-creator') {
     db.prepare('UPDATE users SET verification_status = ? WHERE id = ?').run(
       decision === 'approved' ? 'verified' : 'rejected',
@@ -4823,11 +5307,218 @@ function mapLoraJobRow(r) {
     motionClips,
     loraPath: r.lora_path || null,
     identifaiAssetId: r.identifai_asset_id || null,
+    trainCallId: r.train_call_id || null,
     rulesAccepted: Boolean(r.rules_accepted),
     errorMessage: r.error_message || null,
     createdAt: r.created_at,
     updatedAt: r.updated_at
   };
+}
+
+// EXACT Zaid v3_master proven buckets: [768, 768, 1] for close-ups, [1024, 576, 1] for medium/full-body, [768, 448, 49] for motion clips!
+const LORA_ANGLE_SPECS = [
+  { id: 'front', label: 'Front Portrait', labelAr: 'واجهة أمامية (768×768)', width: 768, height: 768, prompt: 'Centered head-and-shoulders studio portrait facing directly forward, full head completely visible with generous headroom above the head, neutral confident expression, crisp soft natural studio lighting, clean neutral studio backdrop' },
+  { id: 'three_quarter_l', label: '3/4 Left', labelAr: 'زاوية 3/4 يسار (768×768)', width: 768, height: 768, prompt: 'Centered head-and-shoulders studio portrait turned 35 degrees to the left, full head completely visible with generous headroom above the head, warm subtle smile, soft studio rim light, clean neutral studio backdrop' },
+  { id: 'three_quarter_r', label: '3/4 Right', labelAr: 'زاوية 3/4 يمين (768×768)', width: 768, height: 768, prompt: 'Centered head-and-shoulders studio portrait turned 35 degrees to the right, full head completely visible with generous headroom above the head, natural candid look, warm studio key light, clean neutral studio backdrop' },
+  { id: 'profile', label: 'Side Angle (60°)', labelAr: 'زاوية جانبية 60° (768×768)', width: 768, height: 768, prompt: 'Centered head-and-shoulders studio portrait turned 60 degrees to the side, full head completely visible with generous headroom above the head, exact same headwear neatly seated and draped naturally over the shoulders, sharp natural jawline, even studio lighting, clean neutral studio backdrop' },
+  { id: 'speaking', label: 'Medium Speaking (16:9)', labelAr: 'لقطة متوسطة للحديث (1024×576)', width: 1024, height: 576, prompt: 'Cinematic 16:9 medium shot facing camera in a clean modern studio, full head and shoulders centered with generous headroom above the head, expressive warm smile and natural speaking posture, studio key light' },
+  { id: 'full_body', label: 'Standing Portrait (3:4)', labelAr: 'لقطة واقف (768×1024)', width: 768, height: 1024, prompt: 'Vertical 3:4 three-quarter standing studio portrait from head to knees with generous headroom above the head, clear detailed face matching the reference photos, tall natural upright standing posture, sharp focus, clean neutral studio backdrop' }
+];
+
+const LORA_MOTION_SPECS = [
+  { id: 'walk', anglePref: ['full_body', 'front'], label: 'Walking Forward (49f)', labelAr: 'مشي طبيعي للأمام', prompt: 'Medium tracking shot gliding smoothly backward. {TOKEN} walks calmly forward in a clean modern studio, full head visible with headroom, natural relaxed posture and calm confident expression. Sound: soft footsteps and quiet studio room tone.' },
+  { id: 'head_turn', anglePref: ['three_quarter_l', 'front'], label: 'Slow Head Turn (49f)', labelAr: 'التفاتة رأس يمين ويسار', prompt: 'Medium studio portrait. The camera holds completely steady. {TOKEN} blinks naturally and gently turns his head slightly to the left and back toward the camera with a calm confident smile. Sound: quiet studio room tone.' },
+  { id: 'gesture', anglePref: ['speaking', 'front'], label: 'Hand Gesture & Nod (49f)', labelAr: 'إيماءة وحركة يد طبيعية', prompt: 'Medium studio portrait. The camera holds completely steady. {TOKEN} gives a natural warm nod and subtle relaxed smile while looking into the lens with natural blinking. Sound: quiet studio room tone.' },
+  { id: 'profile_turn', anglePref: ['three_quarter_r', 'speaking'], label: '3/4 Turn Motion (49f)', labelAr: 'التفاف من زاوية جانبية', prompt: 'Waist-up medium studio shot. The camera holds completely steady. {TOKEN} shifts shoulders slightly and turns smoothly toward the camera with a natural blink and confident smile. Sound: quiet studio room tone.' }
+];
+
+function loraModalHeaders() {
+  const headers = { 'Content-Type': 'application/json' };
+  if (process.env.DOMTAK_ENGINE_SECRET) {
+    headers.Authorization = `Bearer ${process.env.DOMTAK_ENGINE_SECRET}`;
+  }
+  return headers;
+}
+
+async function pollModalJobDirect(callId, maxWaitMs = 420_000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < maxWaitMs) {
+    await new Promise((resolve) => setTimeout(resolve, 3500));
+    const r = await fetch(`${MODAL_ENGINE_URL}/jobs/${encodeURIComponent(callId)}`, {
+      method: 'GET',
+      headers: loraModalHeaders()
+    });
+    if (!r.ok) {
+      const txt = await r.text().catch(() => '');
+      throw new Error(`Modal job poll ${r.status}: ${txt.slice(0, 160)}`);
+    }
+    const data = await r.json();
+    if (data.status === 'completed') return data.result || {};
+    if (data.status === 'failed') throw new Error(data.error || 'Modal GPU job failed');
+  }
+  throw new Error('Modal GPU job timed out');
+}
+
+async function downloadModalAssetToLoraDir(modalOutputPath, localFilename) {
+  const relPath = String(modalOutputPath || '').replace(/^\/domtak_out\//, '').replace(/^\/+/, '');
+  if (!relPath) throw new Error('Modal returned empty outputPath');
+  const r = await fetch(`${MODAL_ENGINE_URL}/files/${relPath}`, {
+    method: 'GET',
+    headers: process.env.DOMTAK_ENGINE_SECRET
+      ? { Authorization: `Bearer ${process.env.DOMTAK_ENGINE_SECRET}` }
+      : {}
+  });
+  if (!r.ok) {
+    const txt = await r.text().catch(() => '');
+    throw new Error(`Modal file download ${r.status}: ${txt.slice(0, 160)}`);
+  }
+  const buf = Buffer.from(await r.arrayBuffer());
+  const destPath = path.join(LORA_DIR, localFilename);
+  fs.writeFileSync(destPath, buf);
+  return `/uploads/lora/${localFilename}`;
+}
+
+async function ensureModalPathForLoraUrl(localUrl) {
+  const cleanRel = String(localUrl || '').replace(/^\/uploads\//, '').replace(/^\/+/, '');
+  const localFilePath = path.join(UPLOADS_DIR, cleanRel);
+  if (!fs.existsSync(localFilePath)) {
+    throw new Error(`Local asset not found on disk: ${localUrl}`);
+  }
+  const up = await uploadAssetToModal({
+    localFilePath,
+    filename: path.basename(localFilePath)
+  });
+  return up.path;
+}
+
+function normalizeStyleNoteForImageModel(rawNote = '') {
+  const txt = String(rawNote || '').trim();
+  if (!txt) return '';
+  const hints = [];
+  if (/ثوب|دشداش|جلابي|كندور/i.test(txt)) hints.push('wearing a full-length traditional Gulf Arabic thobe from shoulders to ankles');
+  if (/بنطلون|جينز|سروال/i.test(txt)) hints.push('dressed in a full-length traditional floor-length thobe covering the legs');
+  if (/شماغ|غتر|عقال/i.test(txt)) hints.push('wearing the exact same neatly draped Arabic shemagh/ghutra with black agal seated properly on the head');
+  if (/نظار/i.test(txt)) hints.push('wearing the exact same eyeglasses clearly visible on the face');
+  if (/وجه|ملامح|أوضح|كامل/i.test(txt)) hints.push('full head and face completely visible with clear facial features and generous headroom');
+  if (/إضاءة|اضاءة|نور/i.test(txt)) hints.push('clean bright even studio lighting');
+  if (/بشت|عباء/i.test(txt)) hints.push('wearing a formal traditional bisht over the thobe');
+  // Preserve any English text directly as well
+  const englishPart = txt.replace(/[\u0600-\u06FF]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (englishPart.length >= 3) hints.push(englishPart);
+  return hints.length ? hints.join(', ') : txt;
+}
+
+async function generateSingleAngleOnModal(job, spec, refModalPaths, customNote = '') {
+  const seed = Math.floor(10000 + Math.random() * 890000);
+  const paths = Array.isArray(refModalPaths) ? refModalPaths.filter(Boolean) : refModalPaths ? [refModalPaths] : [];
+  const styleHint = normalizeStyleNoteForImageModel(job.prompt || '');
+  const redoHint = normalizeStyleNoteForImageModel(customNote || '');
+  const extra = [styleHint, redoHint].filter(Boolean).join('. ');
+  const extraClause = extra ? ` IMPORTANT USER DIRECTION: ${extra}.` : '';
+  const isNew = job.mode === 'generate_new';
+
+  let endpoint = `${MODAL_ENGINE_URL}/image/qwen`;
+  let payload;
+
+  const w = Number(spec.width) || 768;
+  const h = Number(spec.height) || 768;
+
+  // Whenever 2+ reference photos exist, ALWAYS use FLUX.2-klein Multi-Reference (sees 4 photos at once!) for BOTH initial & Redo!
+  // Only fall back to single-photo Qwen-Image-Edit when the user uploaded just 1 photo.
+  if (isNew) {
+    endpoint = `${MODAL_ENGINE_URL}/image/qwen`;
+    payload = {
+      prompt: `${styleHint}, ${spec.prompt}${customNote ? `, ${customNote}` : ''}, photorealistic photography, crisp skin texture, 8k`,
+      width: w,
+      height: h,
+      steps: 28,
+      cfgScale: 4.0,
+      seed,
+      jobId: `${job.id}_${spec.id}_${seed}`
+    };
+  } else if (paths.length >= 2) {
+    // True Multi-Reference FLUX.2-klein-4B (sees 4 photos simultaneously -> strongest identity lock!)
+    endpoint = `${MODAL_ENGINE_URL}/image/klein`;
+    payload = {
+      prompt: `The exact same person shown across image 1, image 2${paths.length >= 3 ? ', image 3' : ''}${paths.length >= 4 ? ', and image 4' : ''}. Preserve the exact identical face, eyes, facial hair, eyewear, and exact headwear neatly seated and draped naturally just like the reference images.${extraClause} ${spec.prompt}, photorealistic studio photography, sharp focus`,
+      imagePath: paths[0],
+      imagePaths: paths.slice(0, 4),
+      width: w,
+      height: h,
+      steps: 4,
+      guidance: 1.0,
+      seed,
+      jobId: `${job.id}_${spec.id}_${seed}`
+    };
+  } else {
+    // Single-photo expansion via Qwen-Image-Edit-2511
+    endpoint = `${MODAL_ENGINE_URL}/image/qwen-edit`;
+    payload = {
+      prompt: `Keep exact same person identity, exact face, eyes, facial hair, eyewear, and exact headwear neatly seated and draped naturally from the reference image.${extraClause} ${spec.prompt}, photorealistic studio photography`,
+      imagePath: paths[0],
+      width: w,
+      height: h,
+      steps: 28,
+      cfgScale: 4.0,
+      seed,
+      jobId: `${job.id}_${spec.id}_${seed}`
+    };
+  }
+
+  const r = await fetch(endpoint, {
+    method: 'POST',
+    headers: loraModalHeaders(),
+    body: JSON.stringify(payload)
+  });
+  if (!r.ok) {
+    const txt = await r.text().catch(() => '');
+    throw new Error(`Modal ${r.status}: ${txt.slice(0, 180)}`);
+  }
+  const submit = await r.json();
+  const result = submit.modalCallId ? await pollModalJobDirect(submit.modalCallId) : submit;
+  const modalPath = result.outputPath || result.path || '';
+  const localUrl = await downloadModalAssetToLoraDir(modalPath, `${job.id}_${spec.id}_${seed}.png`);
+  return {
+    id: spec.id,
+    label: spec.label,
+    labelAr: spec.labelAr,
+    url: localUrl,
+    modalPath,
+    seed,
+    prompt: spec.prompt,
+    approved: true
+  };
+}
+
+async function ensureReferenceModalPaths(job) {
+  if (job.mode === 'generate_new') return [];
+  if (!job.sourcePhotos.length) {
+    throw new Error('لا توجد صور مرجعية مرفوعة لتوليد الزوايا منها.');
+  }
+  const updatedSources = [...job.sourcePhotos];
+  const modalPaths = [];
+  let changed = false;
+  // Upload up to 4 reference photos to Modal for Multi-Reference consistency
+  const limit = Math.min(4, updatedSources.length);
+  for (let i = 0; i < limit; i += 1) {
+    const p = updatedSources[i];
+    if (!p?.url) continue;
+    let mPath = p.modalPath;
+    if (!mPath) {
+      mPath = await ensureModalPathForLoraUrl(p.url);
+      updatedSources[i] = { ...p, modalPath: mPath };
+      changed = true;
+    }
+    modalPaths.push(mPath);
+  }
+  if (changed) {
+    db.prepare('UPDATE character_lora_jobs SET source_photos_json = ?, updated_at = ? WHERE id = ?').run(
+      JSON.stringify(updatedSources),
+      new Date().toISOString(),
+      job.id
+    );
+  }
+  return modalPaths;
 }
 
 app.get('/api/lora/jobs', (req, res) => {
@@ -4855,17 +5546,15 @@ app.post(
       return res.status(400).json({ error: 'Invalid mode' });
     }
 
+    const requiresResponsibilityGate = mode === 'pro_multi_angle' || mode === 'single_photo_expand';
     const accepted = rulesAccepted === 'true' || rulesAccepted === true || rulesAccepted === '1';
-    if (!accepted) {
-      return res.status(400).json({ error: 'Please accept the Character Rules & IdentifAI IP ownership agreement first.' });
+    if (requiresResponsibilityGate && !accepted) {
+      return res.status(400).json({
+        error: 'يرجى تأكيد المسؤولية القانونية والموافقة على فحص الشخصية عبر IDENTAY.com قبل الرفع.'
+      });
     }
 
     const cleanIdentifaiId = String(identifaiAssetId || '').trim();
-    if ((mode === 'pro_multi_angle' || mode === 'single_photo_expand') && !cleanIdentifaiId) {
-      return res.status(400).json({
-        error: 'Client-owned characters must be registered on IDENTAY.com first. Please link or enter your IDENTAY Asset Certificate ID.'
-      });
-    }
 
     const files = req.files || {};
     const photoFiles = Array.isArray(files.photos) ? files.photos : [];
@@ -4873,14 +5562,14 @@ app.post(
 
     if (mode === 'pro_multi_angle' && photoFiles.length < 6) {
       return res.status(400).json({
-        error: 'Pro Multi-Angle mode requires at least 6 multi-angle photos (12-20 recommended).'
+        error: 'وضع الزوايا المتعددة يتطلب 6 صور على الأقل بزوايا مختلفة (يفضل 12–20 صورة).'
       });
     }
     if (mode === 'single_photo_expand' && photoFiles.length < 1) {
-      return res.status(400).json({ error: 'Please upload 1 clean front portrait photo.' });
+      return res.status(400).json({ error: 'يرجى رفع صورة وجه أمامية واضحة واحدة على الأقل.' });
     }
     if (mode === 'generate_new' && !String(prompt).trim()) {
-      return res.status(400).json({ error: 'Please enter a character description prompt.' });
+      return res.status(400).json({ error: 'يرجى كتابة وصف الشخصية المراد ابتكارها.' });
     }
 
     const cleanToken =
@@ -4899,17 +5588,17 @@ app.post(
       source: 'uploaded'
     }));
 
-    // Pro mode with uploaded angles + clips can jump directly to ready state
     let initialStatus = 'draft';
     let initialAngleSheet = [];
     if (mode === 'pro_multi_angle') {
       initialAngleSheet = sourcePhotos.map((p, idx) => ({
         id: `ang-${idx + 1}`,
         label: `Angle #${idx + 1}`,
+        labelAr: `زاوية #${idx + 1}`,
         url: p.url,
-        approved: true
+        approved: false
       }));
-      initialStatus = motionClips.length >= 2 ? 'motion_ready' : 'angles_ready';
+      initialStatus = 'angles_ready';
     }
 
     const id = `lorajob-${uuidv4().slice(0, 8)}`;
@@ -4918,8 +5607,8 @@ app.post(
       INSERT INTO character_lora_jobs (
         id, artist_id, trigger_token, mode, status, prompt,
         source_photos_json, angle_sheet_json, motion_clips_json,
-        lora_path, identifai_asset_id, rules_accepted, error_message, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 1, NULL, ?, ?)
+        lora_path, identifai_asset_id, train_call_id, rules_accepted, error_message, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, NULL, ?, ?)
     `).run(
       id,
       artistId,
@@ -4931,6 +5620,7 @@ app.post(
       JSON.stringify(initialAngleSheet),
       JSON.stringify(motionClips),
       cleanIdentifaiId || null,
+      requiresResponsibilityGate ? (accepted ? 1 : 0) : 1,
       now,
       now
     );
@@ -4942,185 +5632,969 @@ app.post(
 
 app.post('/api/lora/jobs/:id/generate-angles', async (req, res) => {
   const row = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(req.params.id);
-  if (!row) return res.status(404).json({ error: 'LoRA job not found' });
+  if (!row) return res.status(404).json({ error: 'Character job not found' });
   const job = mapLoraJobRow(row);
-  const now = new Date().toISOString();
-
-  const angleSpecs = [
-    { id: 'front', label: 'Front Portrait', prompt: 'Front-facing studio portrait, neutral friendly expression, crisp natural lighting, looking directly at camera' },
-    { id: 'three_quarter_l', label: '3/4 Left', prompt: 'Three-quarter left angle portrait, slight smile, soft studio rim light' },
-    { id: 'three_quarter_r', label: '3/4 Right', prompt: 'Three-quarter right angle portrait, natural candid look, warm studio lighting' },
-    { id: 'profile', label: 'Side Profile', prompt: 'Clean side profile portrait, sharp jawline and hair silhouette, neutral background' },
-    { id: 'speaking', label: 'Expressive Speaking', prompt: 'Medium close-up portrait with expressive warm smile, cinematic key light' },
-    { id: 'full_body', label: 'Full Body Standing', prompt: 'Full-body standing shot in modern studio, natural relaxed posture, sharp focus' }
-  ];
 
   try {
-    const generated = [];
-    for (const spec of angleSpecs) {
-      const endpoint = job.mode === 'generate_new' ? `${MODAL_ENGINE_URL}/image/qwen` : `${MODAL_ENGINE_URL}/image/qwen-edit`;
-      const payload =
-        job.mode === 'generate_new'
-          ? { prompt: `${job.prompt}, ${spec.prompt}, photorealistic, 8k`, width: 768, height: 768 }
-          : {
-              prompt: `Keep exact same person identity, face, hair, and outfit. ${spec.prompt}`,
-              referenceImageUrl: job.sourcePhotos[0]?.url || '',
-              width: 768,
-              height: 768
-            };
-      const r = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (!r.ok) {
-        const txt = await r.text().catch(() => '');
-        throw new Error(`Modal ${r.status}: ${txt.slice(0, 160)}`);
-      }
-      const data = await r.json();
-      generated.push({
-        id: spec.id,
-        label: spec.label,
-        url: data.url || data.imageUrl || data.output_url || '',
-        approved: false
-      });
-    }
+    const refModalPaths = await ensureReferenceModalPaths(job);
+
+    // Generate all 6 studio angles in parallel on Modal (Multi-Ref Klein for 2+ refs, Qwen-Edit for 1 ref, Qwen for new)
+    const generated = await Promise.all(
+      LORA_ANGLE_SPECS.map((spec) => generateSingleAngleOnModal(job, spec, refModalPaths))
+    );
 
     db.prepare(`
       UPDATE character_lora_jobs
-      SET angle_sheet_json = ?, status = 'angles_ready', error_message = NULL, updated_at = ?
+      SET angle_sheet_json = ?, status = 'angles_approved', error_message = NULL, updated_at = ?
       WHERE id = ?
-    `).run(JSON.stringify(generated), now, job.id);
+    `).run(JSON.stringify(generated), new Date().toISOString(), job.id);
 
     const updated = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
     res.json({ ok: true, job: mapLoraJobRow(updated) });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Angle generation failed';
-    db.prepare('UPDATE character_lora_jobs SET error_message = ?, updated_at = ? WHERE id = ?').run(msg, now, job.id);
+    db.prepare('UPDATE character_lora_jobs SET error_message = ?, updated_at = ? WHERE id = ?').run(msg, new Date().toISOString(), job.id);
     res.status(502).json({ error: msg });
   }
 });
 
-app.post('/api/lora/jobs/:id/generate-motion', async (req, res) => {
+app.post('/api/lora/jobs/:id/angles/:angleId/regenerate', async (req, res) => {
   const row = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(req.params.id);
-  if (!row) return res.status(404).json({ error: 'LoRA job not found' });
+  if (!row) return res.status(404).json({ error: 'Character job not found' });
   const job = mapLoraJobRow(row);
-  const now = new Date().toISOString();
+  const angleId = String(req.params.angleId || '').trim();
+  const customNote = String(req.body?.note || '').trim();
 
-  const approvedAngles = job.angleSheet.length ? job.angleSheet : job.sourcePhotos;
-  if (!approvedAngles.length) {
-    return res.status(400).json({ error: 'Generate or upload multi-angle photos before creating motion clips.' });
-  }
-
-  const motionSpecs = [
-    { id: 'walk', label: 'Walking Forward (49f)', prompt: `${job.triggerToken} walking naturally forward towards camera in a modern studio, smooth steady tracking shot, realistic facial consistency` },
-    { id: 'head_turn', label: 'Slow Head Turn (49f)', prompt: `${job.triggerToken} slowly turning head from left to right with a confident natural expression, medium close-up, studio lighting` },
-    { id: 'gesture', label: 'Hand Gesture & Nod (49f)', prompt: `${job.triggerToken} nodding naturally with subtle expressive hand gesture, medium shot, crisp focus` },
-    { id: 'profile_turn', label: '3/4 Turn Motion (49f)', prompt: `${job.triggerToken} turning smoothly from three-quarter view to face camera, natural blinking, cinematic lighting` }
-  ];
+  const existingIdx = job.angleSheet.findIndex((a) => a.id === angleId);
+  const spec = LORA_ANGLE_SPECS.find((s) => s.id === angleId) || {
+    id: angleId,
+    label: job.angleSheet[existingIdx]?.label || angleId,
+    labelAr: job.angleSheet[existingIdx]?.labelAr || angleId,
+    prompt: job.angleSheet[existingIdx]?.prompt || 'Studio portrait angle, crisp natural lighting, neutral backdrop'
+  };
 
   try {
-    const clips = [...job.motionClips];
-    for (let i = 0; i < motionSpecs.length; i++) {
-      const spec = motionSpecs[i];
-      const refImg = approvedAngles[i % approvedAngles.length]?.url || approvedAngles[0]?.url;
-      const r = await fetch(`${MODAL_ENGINE_URL}/video`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: spec.prompt,
-          imageUrl: refImg,
-          width: 768,
-          height: 448,
-          numFrames: 49,
-          pureDistilled: true
-        })
-      });
-      if (!r.ok) {
-        const txt = await r.text().catch(() => '');
-        throw new Error(`Modal video ${r.status}: ${txt.slice(0, 160)}`);
-      }
-      const data = await r.json();
-      clips.push({
-        id: spec.id,
-        label: spec.label,
-        url: data.url || data.videoUrl || data.output_url || '',
-        source: 'generated_49f'
-      });
+    const refModalPaths = await ensureReferenceModalPaths(job);
+
+    const regenerated = await generateSingleAngleOnModal(job, spec, refModalPaths, customNote);
+    // Re-read fresh row right before UPDATE so parallel single-angle redos never overwrite each other!
+    const freshRow = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
+    const freshJob = freshRow ? mapLoraJobRow(freshRow) : job;
+    const nextSheet = [...freshJob.angleSheet];
+    const freshIdx = nextSheet.findIndex((a) => a.id === angleId);
+    if (freshIdx >= 0) {
+      nextSheet[freshIdx] = regenerated;
+    } else {
+      nextSheet.push(regenerated);
     }
+
+    const remainingApproved = nextSheet.filter((a) => a.approved).length;
+    const nextStatus =
+      freshJob.status === 'motion_ready' || freshJob.status === 'training' || freshJob.status === 'completed'
+        ? freshJob.status
+        : remainingApproved >= 4
+        ? 'angles_approved'
+        : 'angles_ready';
 
     db.prepare(`
       UPDATE character_lora_jobs
-      SET motion_clips_json = ?, status = 'motion_ready', error_message = NULL, updated_at = ?
+      SET angle_sheet_json = ?, status = ?, error_message = NULL, updated_at = ?
       WHERE id = ?
-    `).run(JSON.stringify(clips), now, job.id);
+    `).run(JSON.stringify(nextSheet), nextStatus, new Date().toISOString(), job.id);
+
+    const updated = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
+    res.json({ ok: true, angle: regenerated, job: mapLoraJobRow(updated) });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Single angle regeneration failed';
+    db.prepare('UPDATE character_lora_jobs SET error_message = ?, updated_at = ? WHERE id = ?').run(msg, new Date().toISOString(), job.id);
+    res.status(502).json({ error: msg });
+  }
+});
+
+app.patch('/api/lora/jobs/:id/angles/:angleId/approve', (req, res) => {
+  const row = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Character job not found' });
+  const job = mapLoraJobRow(row);
+  const angleId = String(req.params.angleId || '').trim();
+  const approved = req.body?.approved === undefined ? true : Boolean(req.body.approved);
+
+  const nextSheet = job.angleSheet.map((a) => (a.id === angleId ? { ...a, approved } : a));
+  const allApproved = nextSheet.length > 0 && nextSheet.every((a) => a.approved);
+  const nextStatus =
+    job.status === 'motion_ready' || job.status === 'training' || job.status === 'completed'
+      ? job.status
+      : allApproved
+      ? 'angles_approved'
+      : 'angles_ready';
+
+  db.prepare(`
+    UPDATE character_lora_jobs
+    SET angle_sheet_json = ?, status = ?, updated_at = ?
+    WHERE id = ?
+  `).run(JSON.stringify(nextSheet), nextStatus, new Date().toISOString(), job.id);
+
+  const updated = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
+  res.json({ ok: true, job: mapLoraJobRow(updated) });
+});
+
+app.post('/api/lora/jobs/:id/approve-sheet', (req, res) => {
+  const row = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Character job not found' });
+  const job = mapLoraJobRow(row);
+  if (!job.angleSheet.length) {
+    return res.status(400).json({ error: 'لا توجد زوايا جاهزة للاعتماد بعد.' });
+  }
+  const nextSheet = job.angleSheet.map((a) => ({ ...a, approved: true }));
+  const nextStatus =
+    job.status === 'motion_ready' || job.status === 'training' || job.status === 'completed'
+      ? job.status
+      : 'angles_approved';
+
+  db.prepare(`
+    UPDATE character_lora_jobs
+    SET angle_sheet_json = ?, status = ?, updated_at = ?
+    WHERE id = ?
+  `).run(JSON.stringify(nextSheet), nextStatus, new Date().toISOString(), job.id);
+
+  const updated = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
+  res.json({ ok: true, job: mapLoraJobRow(updated) });
+});
+
+app.post('/api/lora/jobs/:id/generate-motion', async (req, res) => {
+  const row = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Character job not found' });
+  const job = mapLoraJobRow(row);
+
+  const approvedAngles = job.angleSheet.filter((a) => a.approved && a.url);
+  if (approvedAngles.length < 4) {
+    return res.status(400).json({
+      error: 'يرجى اعتماد 4 زوايا على الأقل أولاً (اضغط موافق على الصور التي تعجبك) قبل توليد مقاطع الحركة.'
+    });
+  }
+
+  const motionSpecs = LORA_MOTION_SPECS.map((m) => ({
+    ...m,
+    prompt: m.prompt.replace('{TOKEN}', job.triggerToken)
+  }));
+
+  try {
+    // Ensure each reference angle has a valid Modal volume path
+    const resolvedAngles = [];
+    for (const ang of approvedAngles) {
+      const mPath = ang.modalPath || (await ensureModalPathForLoraUrl(ang.url));
+      resolvedAngles.push({ ...ang, modalPath: mPath });
+    }
+
+    const safePortraits = resolvedAngles.filter((a) => a.id !== 'profile');
+    const pool = safePortraits.length ? safePortraits : resolvedAngles;
+
+    // Persist any newly uploaded modalPaths back onto angleSheet
+    const pathMap = new Map(resolvedAngles.map((a) => [a.id, a.modalPath]));
+    const updatedAngleSheet = job.angleSheet.map((a) => (pathMap.has(a.id) ? { ...a, modalPath: pathMap.get(a.id) } : a));
+
+    // Delete any ffmpeg boxblur/pillarbox hack! Instead, generate 4 clean NATIVE 1024x576 (16:9) frames via FLUX.2-klein/Qwen-Edit
+    // directly from the character's reference photos -> 16:9 to 768x448 has ZERO blur bars, ZERO seams, ZERO head crop!
+    const refModalPaths = await ensureReferenceModalPaths(job);
+
+    // Fire 4 distinct 49-frame motion clips with imageStrength 0.65 + pureDistilled so motion is REAL (not a frozen zoom!)
+    const generatedClips = await Promise.all(
+      motionSpecs.map(async (spec, i) => {
+        const seed = Math.floor(10000 + Math.random() * 890000);
+        // Reuse existing native 16:9 speaking angle for gesture if available, otherwise generate clean native 1024x576 frame
+        const native169 =
+          spec.id === 'gesture' ? resolvedAngles.find((a) => a.id === 'speaking' && a.modalPath) : null;
+        let videoAnchorModalPath = native169?.modalPath || null;
+
+        if (!videoAnchorModalPath) {
+          const anchorSpec = {
+            id: `mot_anchor_${spec.id}`,
+            label: spec.label,
+            labelAr: spec.labelAr,
+            width: 1024,
+            height: 576,
+            prompt:
+              spec.id === 'walk'
+                ? 'Cinematic 16:9 medium-wide studio shot of the person standing naturally in a clean modern studio, full head and upper body centered with generous headroom above the head, clean even neutral studio background edge to edge'
+                : spec.id === 'head_turn'
+                ? 'Cinematic 16:9 medium portrait turned slightly left in a clean modern studio, full head and shoulders centered with generous headroom above the head, clean even neutral studio background edge to edge'
+                : spec.id === 'profile_turn'
+                ? 'Cinematic 16:9 medium portrait turned 35 degrees to the right in a clean modern studio, full head and shoulders centered with generous headroom above the head, clean even neutral studio background edge to edge'
+                : 'Cinematic 16:9 medium portrait facing camera warmly in a clean modern studio, full head and shoulders centered with generous headroom above the head, clean even neutral studio background edge to edge'
+          };
+          const generatedAnchor = await generateSingleAngleOnModal(job, anchorSpec, refModalPaths);
+          videoAnchorModalPath = generatedAnchor.modalPath;
+        }
+
+        const artistRow = db.prepare('SELECT lora_path FROM artists WHERE id = ?').get(job.artistId);
+        const existingLora = job.loraPath || artistRow?.lora_path || undefined;
+
+        const r = await fetch(`${MODAL_ENGINE_URL}/video`, {
+          method: 'POST',
+          headers: loraModalHeaders(),
+          body: JSON.stringify({
+            prompt: spec.prompt,
+            firstFramePath: videoAnchorModalPath,
+            characterLoraPath: existingLora,
+            loraStrength: existingLora ? 0.95 : undefined,
+            imageStrength: 0.85,
+            width: 768,
+            height: 448,
+            numFrames: 49,
+            pureDistilled: true,
+            seed,
+            jobId: `${job.id}_mot_${spec.id}_${seed}`
+          })
+        });
+        if (!r.ok) {
+          const txt = await r.text().catch(() => '');
+          throw new Error(`Modal video ${r.status}: ${txt.slice(0, 180)}`);
+        }
+        const submit = await r.json();
+        const result = submit.modalCallId ? await pollModalJobDirect(submit.modalCallId, 480_000) : submit;
+        const modalPath = result.outputPath || result.path || '';
+        const localUrl = await downloadModalAssetToLoraDir(modalPath, `${job.id}_mot_${spec.id}_${seed}.mp4`);
+        return {
+          id: spec.id,
+          label: spec.label,
+          labelAr: spec.labelAr,
+          url: localUrl,
+          modalPath,
+          caption: spec.prompt,
+          source: 'generated_49f'
+        };
+      })
+    );
+
+    const uploadedClips = job.motionClips.filter((c) => c.source === 'uploaded');
+    const finalClips = [...uploadedClips, ...generatedClips];
+
+    db.prepare(`
+      UPDATE character_lora_jobs
+      SET angle_sheet_json = ?, motion_clips_json = ?, status = 'motion_ready', error_message = NULL, updated_at = ?
+      WHERE id = ?
+    `).run(JSON.stringify(updatedAngleSheet), JSON.stringify(finalClips), new Date().toISOString(), job.id);
 
     const updated = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
     res.json({ ok: true, job: mapLoraJobRow(updated) });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Motion clip generation failed';
-    db.prepare('UPDATE character_lora_jobs SET error_message = ?, updated_at = ? WHERE id = ?').run(msg, now, job.id);
+    db.prepare('UPDATE character_lora_jobs SET error_message = ?, updated_at = ? WHERE id = ?').run(msg, new Date().toISOString(), job.id);
+    res.status(502).json({ error: msg });
+  }
+});
+
+app.post('/api/lora/jobs/:id/motion/:clipId/regenerate', async (req, res) => {
+  const row = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Character job not found' });
+  const job = mapLoraJobRow(row);
+  const clipId = String(req.params.clipId || '').trim();
+  const customNote = normalizeStyleNoteForImageModel(req.body?.note || '');
+
+  const existingIdx = job.motionClips.findIndex((c) => c.id === clipId);
+  const existingClip = existingIdx >= 0 ? job.motionClips[existingIdx] : null;
+  const approvedAngles = job.angleSheet.filter((a) => a.approved && a.url);
+  const candidateAngles = approvedAngles.length ? approvedAngles : job.angleSheet.filter((a) => a.url);
+  if (!candidateAngles.length) {
+    return res.status(400).json({ error: 'لا توجد زوايا معتمدة لإعادة توليد المقطع.' });
+  }
+
+  try {
+    const resolvedAngles = [];
+    for (const ang of candidateAngles) {
+      const mPath = ang.modalPath || (await ensureModalPathForLoraUrl(ang.url));
+      resolvedAngles.push({ ...ang, modalPath: mPath });
+    }
+    const specMatch = LORA_MOTION_SPECS.find((m) => m.id === clipId) || LORA_MOTION_SPECS[Math.max(0, existingIdx) % LORA_MOTION_SPECS.length];
+    const seed = Math.floor(10000 + Math.random() * 890000);
+    const refModalPaths = await ensureReferenceModalPaths(job);
+
+    // Generate clean NATIVE 1024x576 (16:9) anchor frame (ZERO boxblur, ZERO seams, ZERO head crop!)
+    const anchorSpec = {
+      id: `mot_anchor_${clipId}`,
+      label: specMatch.label,
+      labelAr: specMatch.labelAr,
+      width: 1024,
+      height: 576,
+      prompt: 'Cinematic 16:9 medium studio portrait centered with full head and generous headroom above the head, clean even neutral studio background edge to edge, sharp focus'
+    };
+    const generatedAnchor = await generateSingleAngleOnModal(job, anchorSpec, refModalPaths, customNote);
+    const videoAnchorModalPath = generatedAnchor.modalPath;
+
+    const extra = customNote ? ` IMPORTANT: ${customNote}.` : '';
+    const prompt = `${specMatch.prompt.replace('{TOKEN}', job.triggerToken)}.${extra}`;
+
+    const r = await fetch(`${MODAL_ENGINE_URL}/video`, {
+      method: 'POST',
+      headers: loraModalHeaders(),
+      body: JSON.stringify({
+        prompt,
+        firstFramePath: videoAnchorModalPath,
+        imageStrength: 0.85,
+        width: 768,
+        height: 448,
+        numFrames: 49,
+        pureDistilled: true,
+        seed,
+        jobId: `${job.id}_mot_${clipId}_${seed}`
+      })
+    });
+    if (!r.ok) {
+      const txt = await r.text().catch(() => '');
+      throw new Error(`Modal video ${r.status}: ${txt.slice(0, 180)}`);
+    }
+    const submit = await r.json();
+    const result = submit.modalCallId ? await pollModalJobDirect(submit.modalCallId, 480_000) : submit;
+    const modalPath = result.outputPath || result.path || '';
+    const localUrl = await downloadModalAssetToLoraDir(modalPath, `${job.id}_mot_${clipId}_${seed}.mp4`);
+
+    const regeneratedClip = {
+      id: clipId,
+      label: existingClip?.label || clipId,
+      labelAr: existingClip?.labelAr || existingClip?.label || clipId,
+      url: localUrl,
+      modalPath,
+      caption: prompt,
+      source: 'generated_49f'
+    };
+
+    // Re-read fresh row right before UPDATE so parallel single-clip redos never overwrite each other!
+    const freshRow = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
+    const freshJob = freshRow ? mapLoraJobRow(freshRow) : job;
+    const nextClips = [...freshJob.motionClips];
+    const freshClipIdx = nextClips.findIndex((c) => c.id === clipId);
+    if (freshClipIdx >= 0) nextClips[freshClipIdx] = regeneratedClip;
+    else nextClips.push(regeneratedClip);
+
+    db.prepare(`
+      UPDATE character_lora_jobs
+      SET motion_clips_json = ?, status = 'motion_ready', error_message = NULL, updated_at = ?
+      WHERE id = ?
+    `).run(JSON.stringify(nextClips), new Date().toISOString(), job.id);
+
+    const updated = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
+    res.json({ ok: true, clip: regeneratedClip, job: mapLoraJobRow(updated) });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Single motion clip regeneration failed';
+    db.prepare('UPDATE character_lora_jobs SET error_message = ?, updated_at = ? WHERE id = ?').run(msg, new Date().toISOString(), job.id);
     res.status(502).json({ error: msg });
   }
 });
 
 app.post('/api/lora/jobs/:id/train', async (req, res) => {
   const row = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(req.params.id);
-  if (!row) return res.status(404).json({ error: 'LoRA job not found' });
+  if (!row) return res.status(404).json({ error: 'Character job not found' });
   const job = mapLoraJobRow(row);
   const now = new Date().toISOString();
 
-  const images = (job.angleSheet.length ? job.angleSheet : job.sourcePhotos).map((x) => x.url).filter(Boolean);
-  const videos = job.motionClips.map((x) => x.url).filter(Boolean);
-
-  if (images.length < 4) {
-    return res.status(400).json({ error: 'Need at least 4 approved angle images before LoRA training.' });
+  const approvedAngles = job.angleSheet.filter((a) => a.approved && a.url);
+  if (approvedAngles.length < 4) {
+    return res.status(400).json({ error: 'يرجى اعتماد 4 زوايا على الأقل قبل بدء تثبيت الشخصية.' });
   }
 
-  db.prepare("UPDATE character_lora_jobs SET status = 'training', error_message = NULL, updated_at = ? WHERE id = ?").run(now, job.id);
-
   try {
+    const datasetItems = [];
+    const seenPaths = new Set();
+    for (const ang of approvedAngles) {
+      const mPath = ang.modalPath || (await ensureModalPathForLoraUrl(ang.url));
+      if (seenPaths.has(mPath)) continue;
+      seenPaths.add(mPath);
+      datasetItems.push({
+        mediaPath: mPath,
+        imagePath: mPath,
+        caption: `${job.triggerToken}, ${ang.prompt || ang.label || 'studio portrait, sharp focus, natural lighting'}`
+      });
+    }
+    // Also include up to 10 uploaded reference photos in the dataset so real facial richness is preserved!
+    for (const src of job.sourcePhotos.slice(0, 10)) {
+      if (!src?.url) continue;
+      const mPath = src.modalPath || (await ensureModalPathForLoraUrl(src.url));
+      if (seenPaths.has(mPath)) continue;
+      seenPaths.add(mPath);
+      datasetItems.push({
+        mediaPath: mPath,
+        imagePath: mPath,
+        caption: `${job.triggerToken}, natural portrait reference, sharp focus, authentic lighting`
+      });
+    }
+    for (const clip of job.motionClips) {
+      if (!clip.url && !clip.modalPath) continue;
+      const mPath = clip.modalPath || (await ensureModalPathForLoraUrl(clip.url));
+      if (seenPaths.has(mPath)) continue;
+      seenPaths.add(mPath);
+      datasetItems.push({
+        mediaPath: mPath,
+        imagePath: mPath,
+        caption: clip.caption || `${job.triggerToken}, natural cinematic motion in studio lighting`
+      });
+    }
+
+    const modalJobId = `${job.triggerToken}_${job.id.replace(/[^a-z0-9]/gi, '').slice(-6)}`;
     const r = await fetch(`${MODAL_ENGINE_URL}/train/lora`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: loraModalHeaders(),
       body: JSON.stringify({
-        name: `${job.triggerToken}_master`,
-        triggerToken: job.triggerToken,
-        images,
-        videos,
-        rank: 64,
+        datasetItems,
+        triggerWord: job.triggerToken,
         steps: 2000,
+        rank: 64,
         learningRate: 1e-4,
-        targetModules: ['attn1', 'attn2', 'ff.net.0.proj', 'ff.net.2'],
-        buckets: [[768, 768, 1], [1024, 576, 1], [768, 448, 49]]
+        jobId: modalJobId
       })
     });
     if (!r.ok) {
       const txt = await r.text().catch(() => '');
-      throw new Error(`Modal train ${r.status}: ${txt.slice(0, 160)}`);
+      throw new Error(`Modal train ${r.status}: ${txt.slice(0, 180)}`);
     }
     const data = await r.json();
-    const loraPath = data.loraPath || data.lora_path || `/domtak_out/loras/${job.triggerToken}_master.safetensors`;
+    const trainCallId = data.modalCallId || null;
 
     db.prepare(`
       UPDATE character_lora_jobs
-      SET status = 'completed', lora_path = ?, error_message = NULL, updated_at = ?
+      SET status = 'training', train_call_id = ?, error_message = NULL, updated_at = ?
       WHERE id = ?
-    `).run(loraPath, now, job.id);
-    db.prepare('UPDATE artists SET lora_path = ? WHERE id = ?').run(loraPath, job.artistId);
+    `).run(trainCallId, now, job.id);
 
     const updated = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
-    res.json({ ok: true, job: mapLoraJobRow(updated), loraPath });
+    res.json({ ok: true, job: mapLoraJobRow(updated), modalCallId: trainCallId });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'LoRA training failed';
-    db.prepare("UPDATE character_lora_jobs SET status = 'failed', error_message = ?, updated_at = ? WHERE id = ?").run(msg, now, job.id);
+    const msg = err instanceof Error ? err.message : 'Character training dispatch failed';
+    db.prepare("UPDATE character_lora_jobs SET status = 'failed', error_message = ?, updated_at = ? WHERE id = ?").run(msg, new Date().toISOString(), job.id);
     res.status(502).json({ error: msg });
+  }
+});
+
+app.get('/api/lora/jobs/:id/poll-train', async (req, res) => {
+  const row = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Character job not found' });
+  const job = mapLoraJobRow(row);
+
+  if (job.status !== 'training' || !job.trainCallId) {
+    return res.json({ ok: true, modalStatus: job.status, job });
+  }
+
+  try {
+    const r = await fetch(`${MODAL_ENGINE_URL}/jobs/${encodeURIComponent(job.trainCallId)}`, {
+      method: 'GET',
+      headers: loraModalHeaders()
+    });
+    if (!r.ok) {
+      const txt = await r.text().catch(() => '');
+      throw new Error(`Modal poll ${r.status}: ${txt.slice(0, 160)}`);
+    }
+    const data = await r.json();
+    if (data.status === 'completed') {
+      const result = data.result || {};
+      const loraPath = result.loraPath || result.outputPath || `/domtak_out/loras/${job.triggerToken}.safetensors`;
+      const now = new Date().toISOString();
+      db.prepare(`
+        UPDATE character_lora_jobs
+        SET status = 'completed', lora_path = ?, error_message = NULL, updated_at = ?
+        WHERE id = ?
+      `).run(loraPath, now, job.id);
+      db.prepare('UPDATE artists SET lora_path = ? WHERE id = ?').run(loraPath, job.artistId);
+      const updated = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
+      return res.json({ ok: true, modalStatus: 'completed', job: mapLoraJobRow(updated) });
+    }
+    if (data.status === 'failed') {
+      const errMsg = data.error || 'Training job failed on GPU';
+      db.prepare(`
+        UPDATE character_lora_jobs
+        SET status = 'failed', error_message = ?, updated_at = ?
+        WHERE id = ?
+      `).run(errMsg, new Date().toISOString(), job.id);
+      const updated = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
+      return res.json({ ok: true, modalStatus: 'failed', job: mapLoraJobRow(updated) });
+    }
+    return res.json({ ok: true, modalStatus: data.status || 'running', job });
+  } catch (err) {
+    return res.status(502).json({ error: err instanceof Error ? err.message : 'Poll failed' });
   }
 });
 
 app.delete('/api/lora/jobs/:id', (req, res) => {
   db.prepare('DELETE FROM character_lora_jobs WHERE id = ?').run(req.params.id);
   res.json({ ok: true });
+});
+
+// --- CHARACTER VOICE LOCKING & DIALECT SPEECH PIPELINE (LOCALHOST -> MODAL) ---
+const execFileAsyncVoice = promisify(execFile);
+
+app.post('/api/artists/:id/voice', loraUpload.single('voice'), async (req, res) => {
+  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(req.params.id);
+  if (!artist) return res.status(404).json({ error: 'Artist not found' });
+
+  const { dialect = 'خليجي', rulesAccepted } = req.body || {};
+  const accepted = rulesAccepted === 'true' || rulesAccepted === true || rulesAccepted === '1';
+  if (!accepted) {
+    return res.status(400).json({
+      error: 'يرجى تأكيد المسؤولية القانونية والموافقة على فحص الصوت عبر IDENTAY.com قبل تثبيت الصوت.'
+    });
+  }
+  if (!req.file) {
+    return res.status(400).json({ error: 'يرجى رفع ملف صوتي واضح (WAV/MP3/M4A).' });
+  }
+
+  try {
+    const rawPath = req.file.path;
+    const cleanFilename = `voice_ref_${artist.id}_${Date.now()}.wav`;
+    const cleanLocalPath = path.join(LORA_DIR, cleanFilename);
+
+    // Normalize uploaded voice sample to clean mono 24kHz WAV (-14 LUFS) and extract up to 45s clean reference
+    try {
+      await execFileAsyncVoice('ffmpeg', [
+        '-y',
+        '-i',
+        rawPath,
+        '-t',
+        '45',
+        '-ac',
+        '1',
+        '-ar',
+        '24000',
+        '-af',
+        'highpass=f=80,loudnorm=I=-14:TP=-1.5:LRA=11',
+        cleanLocalPath
+      ]);
+    } catch {
+      fs.copyFileSync(rawPath, cleanLocalPath);
+    }
+
+    const up = await uploadAssetToModal({
+      localFilePath: cleanLocalPath,
+      filename: cleanFilename
+    });
+
+    const voiceRefUrl = `/uploads/lora/${cleanFilename}`;
+    db.prepare(`
+      UPDATE artists
+      SET voice_ref_url = ?, voice_ref_modal_path = ?, voice_dialect = ?, voice_engine = 'modal_chatterbox'
+      WHERE id = ?
+    `).run(voiceRefUrl, up.path, String(dialect || 'خليجي').trim(), artist.id);
+
+    const updated = db.prepare('SELECT * FROM artists WHERE id = ?').get(artist.id);
+    res.json({ ok: true, artist: mapArtistRow(updated), voiceRefUrl, voiceRefModalPath: up.path });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Voice upload failed' });
+  }
+});
+
+app.post('/api/artists/:id/voice/speak', async (req, res) => {
+  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(req.params.id);
+  if (!artist) return res.status(404).json({ error: 'Artist not found' });
+  if (!artist.voice_ref_modal_path && !artist.voice_ref_url) {
+    return res.status(400).json({ error: 'يرجى تثبيت صوت الشخصية أولاً قبل توليد الكلام.' });
+  }
+
+  const text = String(req.body?.text || '').trim();
+  if (!text) return res.status(400).json({ error: 'يرجى كتابة النص المراد نطقه.' });
+  const languageId = String(req.body?.languageId || (/[a-zA-Z]/.test(text) && !/[\u0600-\u06FF]/.test(text) ? 'en' : 'ar'));
+  const emotion = String(req.body?.emotion || 'neutral');
+  const emotionMap = {
+    neutral: { exaggeration: 0.55, cfgWeight: 0.5 },
+    calm: { exaggeration: 0.25, cfgWeight: 0.65 },
+    slow: { exaggeration: 0.30, cfgWeight: 0.78 },
+    sad: { exaggeration: 0.35, cfgWeight: 0.72 },
+    excited: { exaggeration: 0.85, cfgWeight: 0.38 },
+    angry: { exaggeration: 1.15, cfgWeight: 0.32 }
+  };
+  const { exaggeration, cfgWeight } = emotionMap[emotion] || emotionMap.neutral;
+
+  try {
+    let refModalPath = artist.voice_ref_modal_path;
+    if (!refModalPath && artist.voice_ref_url) {
+      refModalPath = await ensureModalPathForLoraUrl(artist.voice_ref_url);
+      db.prepare('UPDATE artists SET voice_ref_modal_path = ? WHERE id = ?').run(refModalPath, artist.id);
+    }
+
+    const jobId = `tts_${artist.id.slice(-6)}_${Date.now()}`;
+    const r = await fetch(`${MODAL_ENGINE_URL}/voice/clone`, {
+      method: 'POST',
+      headers: loraModalHeaders(),
+      body: JSON.stringify({
+        text,
+        refAudioPath: refModalPath,
+        languageId,
+        addConcertReverb: false,
+        exaggeration,
+        cfgWeight,
+        jobId
+      })
+    });
+    if (!r.ok) {
+      const txt = await r.text().catch(() => '');
+      throw new Error(`Modal voice ${r.status}: ${txt.slice(0, 180)}`);
+    }
+    const submit = await r.json();
+    const result = submit.modalCallId ? await pollModalJobDirect(submit.modalCallId, 240_000) : submit;
+    const rawModalPath = result.outputPath || result.path || '';
+    const rawLocalUrl = await downloadModalAssetToLoraDir(rawModalPath, `${jobId}_raw.wav`);
+
+    // Apply CINA Rule #41 (agate + loudnorm -14 LUFS) so lip-sync audio is crystal-clean & high-contrast
+    const rawLocalPath = path.join(LORA_DIR, `${jobId}_raw.wav`);
+    const gatedFilename = `${jobId}.wav`;
+    const gatedLocalPath = path.join(LORA_DIR, gatedFilename);
+    let finalAudioUrl = rawLocalUrl;
+    let finalAudioModalPath = rawModalPath;
+    try {
+      await execFileAsyncVoice('ffmpeg', [
+        '-y',
+        '-i',
+        rawLocalPath,
+        '-ac',
+        '2',
+        '-ar',
+        '48000',
+        '-af',
+        'highpass=f=80,agate=threshold=0.015:ratio=4:attack=5:release=100,loudnorm=I=-14:TP=-1.5:LRA=11',
+        gatedLocalPath
+      ]);
+      const upGated = await uploadAssetToModal({
+        localFilePath: gatedLocalPath,
+        filename: gatedFilename
+      });
+      finalAudioUrl = `/uploads/lora/${gatedFilename}`;
+      finalAudioModalPath = upGated.path;
+    } catch {
+      // Fallback to raw WAV if ffmpeg fails
+    }
+
+    saveCharacterVaultItem({
+      artistId: artist.id,
+      kind: 'audio',
+      url: finalAudioUrl,
+      modalPath: finalAudioModalPath,
+      source: 'tts'
+    });
+
+    res.json({
+      ok: true,
+      audioUrl: finalAudioUrl,
+      audioModalPath: finalAudioModalPath,
+      dialect: artist.voice_dialect || 'خليجي',
+      engine: 'modal_chatterbox'
+    });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Voice generation failed' });
+  }
+});
+
+app.post('/api/artists/:id/voice/record', loraUpload.single('audio'), async (req, res) => {
+  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(req.params.id);
+  if (!artist) return res.status(404).json({ error: 'Artist not found' });
+  if (!req.file) return res.status(400).json({ error: 'يرجى تسجيل الصوت أولاً.' });
+
+  try {
+    const jobId = `mic_${artist.id.slice(-6)}_${Date.now()}`;
+    const rawCleanFilename = `${jobId}_rawclean.wav`;
+    const rawCleanPath = path.join(LORA_DIR, rawCleanFilename);
+
+    // 1. Clean raw laptop mic input gently (no harsh afftdn muffled artifacts!) to 48kHz stereo WAV
+    await execFileAsyncVoice('ffmpeg', [
+      '-y',
+      '-i',
+      req.file.path,
+      '-ac',
+      '2',
+      '-ar',
+      '48000',
+      '-af',
+      'highpass=f=85,loudnorm=I=-16:TP=-1.5:LRA=11',
+      rawCleanPath
+    ]);
+
+    const upRaw = await uploadAssetToModal({
+      localFilePath: rawCleanPath,
+      filename: rawCleanFilename
+    });
+
+    // 2. If character has a linked RVC-v2 48kHz Voice Capsule, convert the live performance through the capsule!
+    let finalLocalUrl = `/uploads/lora/${rawCleanFilename}`;
+    let finalModalPath = upRaw.path;
+    let usedCapsule = false;
+
+    if (artist.voice_capsule_path) {
+      const rvcRes = await fetch(`${MODAL_ENGINE_URL}/voice/rvc-convert`, {
+        method: 'POST',
+        headers: loraModalHeaders(),
+        body: JSON.stringify({
+          inputAudioPath: upRaw.path,
+          capsulePath: artist.voice_capsule_path,
+          pitchShift: 0,
+          indexRate: 0.15,
+          autoPitchMatch: true,
+          jobId: `${jobId}_rvc`
+        })
+      });
+      if (!rvcRes.ok) {
+        const txt = await rvcRes.text().catch(() => '');
+        throw new Error(`Modal RVC ${rvcRes.status}: ${txt.slice(0, 180)}`);
+      }
+      const submit = await rvcRes.json();
+      const result = submit.modalCallId ? await pollModalJobDirect(submit.modalCallId, 240_000) : submit;
+      const rvcModalPath = result.outputPath || result.path || '';
+      const rvcRawFile = `${jobId}_rvc48k.wav`;
+      await downloadModalAssetToLoraDir(rvcModalPath, rvcRawFile);
+
+      // Apply gentle CINA Rule #41 + 48kHz STEREO studio clarity (zero muffled gate clipping!)
+      const gatedFilename = `${jobId}.wav`;
+      const gatedLocalPath = path.join(LORA_DIR, gatedFilename);
+      await execFileAsyncVoice('ffmpeg', [
+        '-y',
+        '-i',
+        path.join(LORA_DIR, rvcRawFile),
+        '-ac',
+        '2',
+        '-ar',
+        '48000',
+        '-af',
+        'highpass=f=75,agate=threshold=0.008:ratio=2.5:attack=5:release=160,equalizer=f=3200:t=q:w=1.4:g=2.2,loudnorm=I=-14:TP=-1.5:LRA=11',
+        gatedLocalPath
+      ]);
+      const upGated = await uploadAssetToModal({ localFilePath: gatedLocalPath, filename: gatedFilename });
+      finalLocalUrl = `/uploads/lora/${gatedFilename}`;
+      finalModalPath = upGated.path;
+      usedCapsule = true;
+    }
+
+    saveCharacterVaultItem({
+      artistId: artist.id,
+      kind: 'audio',
+      url: finalLocalUrl,
+      modalPath: finalModalPath,
+      source: usedCapsule ? 'rvc48k_capsule' : 'live_mic_direct'
+    });
+
+    res.json({
+      ok: true,
+      audioUrl: finalLocalUrl,
+      audioModalPath: finalModalPath,
+      usedCapsule,
+      source: usedCapsule ? 'rvc48k_capsule' : 'live_mic_direct'
+    });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Mic audio processing failed' });
+  }
+});
+
+function saveCharacterVaultItem({ artistId, kind, url, modalPath = null, source = 'capsule', title = '' }) {
+  const existing = db.prepare('SELECT id FROM character_media_vault WHERE artist_id = ? AND url = ?').get(artistId, url);
+  if (existing) return existing.id;
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM character_media_vault WHERE artist_id = ? AND kind = ?')
+    .get(artistId, kind);
+  const nextNum = Number(countRow?.cnt || 0) + 1;
+  const defaultTitle = kind === 'video' ? `فيديو #${nextNum}` : `صوت #${nextNum}`;
+  const id = `cmv-${uuidv4().slice(0, 8)}`;
+  db.prepare(`
+    INSERT INTO character_media_vault (id, artist_id, kind, title, url, modal_path, source, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, artistId, kind, String(title || '').trim() || defaultTitle, url, modalPath || null, source, new Date().toISOString());
+  return id;
+}
+
+app.get('/api/artists/:id/voice/history', (req, res) => {
+  const artist = db.prepare('SELECT id FROM artists WHERE id = ?').get(req.params.id);
+  if (!artist) return res.status(404).json({ error: 'Artist not found' });
+  const suffix = artist.id.slice(-6);
+  // One-time sync of any existing on-disk takes into SQLite character_media_vault
+  try {
+    const existingCount = db
+      .prepare('SELECT COUNT(*) AS cnt FROM character_media_vault WHERE artist_id = ?')
+      .get(artist.id);
+    if (Number(existingCount?.cnt || 0) === 0) {
+      const files = fs
+        .readdirSync(LORA_DIR)
+        .filter((f) => (f.startsWith(`mic_${suffix}_`) || f.startsWith(`tts_${suffix}_`) || f.startsWith(`talk_${suffix}_`)) && !f.includes('_raw') && !f.includes('_rvc48k'))
+        .sort();
+      for (const f of files) {
+        saveCharacterVaultItem({
+          artistId: artist.id,
+          kind: f.endsWith('.mp4') ? 'video' : 'audio',
+          url: `/uploads/lora/${f}`,
+          source: f.startsWith('talk_') ? 'talking_video' : f.startsWith('mic_') ? 'rvc48k_capsule' : 'tts'
+        });
+      }
+    }
+  } catch {
+    // ignore
+  }
+  const rows = db
+    .prepare('SELECT * FROM character_media_vault WHERE artist_id = ? ORDER BY created_at DESC LIMIT 40')
+    .all(artist.id);
+  res.json({
+    ok: true,
+    items: rows.map((r) => ({
+      id: r.id,
+      artistId: r.artist_id,
+      kind: r.kind,
+      title: r.title,
+      url: r.url,
+      modalPath: r.modal_path || null,
+      source: r.source,
+      createdAt: r.created_at
+    }))
+  });
+});
+
+app.patch('/api/artists/:id/voice/history/:itemId', (req, res) => {
+  const title = String(req.body?.title || '').trim();
+  if (!title) return res.status(400).json({ error: 'Title is required' });
+  const row = db
+    .prepare('SELECT * FROM character_media_vault WHERE id = ? AND artist_id = ?')
+    .get(req.params.itemId, req.params.id);
+  if (!row) return res.status(404).json({ error: 'Media item not found' });
+  db.prepare('UPDATE character_media_vault SET title = ? WHERE id = ?').run(title.slice(0, 80), row.id);
+  res.json({ ok: true, id: row.id, title: title.slice(0, 80) });
+});
+
+app.delete('/api/artists/:id/voice/history/:itemId', (req, res) => {
+  const row = db
+    .prepare('SELECT * FROM character_media_vault WHERE id = ? AND artist_id = ?')
+    .get(req.params.itemId, req.params.id);
+  if (!row) return res.status(404).json({ error: 'Media item not found' });
+  db.prepare('DELETE FROM character_media_vault WHERE id = ?').run(row.id);
+  try {
+    const cleanRel = String(row.url || '').replace(/^\/uploads\//, '').replace(/^\/+/, '');
+    const fp = path.join(UPLOADS_DIR, cleanRel);
+    if (cleanRel.startsWith('lora/') && fs.existsSync(fp)) fs.unlinkSync(fp);
+  } catch {
+    // non-fatal
+  }
+  res.json({ ok: true, deletedId: row.id });
+});
+
+app.post('/api/artists/:id/voice/talking-video', async (req, res) => {
+  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(req.params.id);
+  if (!artist) return res.status(404).json({ error: 'Artist not found' });
+
+  const audioModalPath = String(req.body?.audioModalPath || '').trim();
+  const scenePrompt = String(req.body?.scenePrompt || '').trim();
+  if (!audioModalPath) {
+    return res.status(400).json({ error: 'يرجى توليد الصوت أولاً قبل إنشاء الفيديو الناطق.' });
+  }
+
+  try {
+    // Pick character's locked LoRA (if any) and latest approved portrait for visual anchor
+    const latestJob = db
+      .prepare('SELECT * FROM character_lora_jobs WHERE artist_id = ? ORDER BY updated_at DESC LIMIT 1')
+      .get(artist.id);
+    const mappedJob = latestJob ? mapLoraJobRow(latestJob) : null;
+    const loraPath = artist.lora_path || mappedJob?.loraPath || null;
+    const triggerToken = mappedJob?.triggerToken || artist.name;
+    // Generate a TRUE NATIVE 1024x576 (16:9) waist-up Frame 0 with generous headroom (Zaid Rule #35/#36!)
+    // NEVER pass a 768x768 square close-up into a 1024x576 16:9 video or LTX-2.5 will slice off the top of the head/agal!
+    let firstFramePath = null;
+    if (mappedJob && (mappedJob.sourcePhotos.length > 0 || mappedJob.angleSheet.length > 0)) {
+      try {
+        const refModalPaths = await ensureReferenceModalPaths(mappedJob);
+        if (refModalPaths.length > 0) {
+          const sceneBg = scenePrompt
+            ? scenePrompt
+            : 'clean neutral light-grey modern broadcast studio background, balanced soft natural studio lighting';
+          const frame0Spec = {
+            id: `talk_ff_${Date.now()}`,
+            label: '16:9 Studio Frame 0',
+            labelAr: 'فريم استوديو 16:9',
+            width: 1024,
+            height: 576,
+            prompt:
+              `Cinematic 16:9 medium waist-up portrait, person seated comfortably facing the camera with relaxed closed lips, full head and headwear completely visible with generous open headroom above the head, ${sceneBg}`
+          };
+          const generatedFf = await generateSingleAngleOnModal(mappedJob, frame0Spec, refModalPaths);
+          firstFramePath = generatedFf.modalPath;
+        }
+      } catch {
+        const refAngle = mappedJob?.angleSheet?.find((a) => a.approved && a.modalPath) || mappedJob?.angleSheet?.[0] || null;
+        firstFramePath = refAngle?.modalPath || null;
+      }
+    }
+
+    // CINA Lip-Sync Rules (#35-#41): positive-only prompt, medium waist-up framing with full headroom, neutral clean lighting
+    const prompt =
+      scenePrompt
+        ? `${triggerToken}, medium waist-up shot with full head and generous headroom visible, ${scenePrompt}, camera holds steady at constant distance, speaking clearly with natural expressive mouth and jaw articulation, gentle blinking`
+        : `${triggerToken}, medium waist-up shot in a clean neutral light-grey modern studio with full head and generous headroom visible, camera holds steady at constant distance, speaking clearly with natural expressive mouth and jaw articulation, relaxed shoulders, subtle natural head nods and gentle blinking, crisp balanced daylight studio lighting`;
+
+    // Compute exact 8k+1 frame count AND pad WAV to exact (numFrames / 24.0) duration (Rule #36!)
+    // Prevents LTX-2.5 a2vid_two_stage orange/color flash on trailing frames after audio ends!
+    let numFrames = 121;
+    let driverAudioModalPath = audioModalPath;
+    try {
+      const baseName = path.basename(audioModalPath).replace(/^[a-f0-9]{8}_/, '');
+      const localMatch = path.join(LORA_DIR, baseName);
+      if (fs.existsSync(localMatch)) {
+        const { stdout } = await execFileAsyncVoice('ffprobe', [
+          '-v', 'error',
+          '-show_entries', 'format=duration',
+          '-of', 'default=noprint_wrappers=1:nokey=1',
+          localMatch
+        ]);
+        const dur = Math.max(2, Math.min(10, parseFloat(String(stdout || '').trim()) || 5));
+        const rawF = Math.ceil((dur + 0.35) * 24) + 1;
+        numFrames = Math.max(49, Math.min(241, Math.ceil((rawF - 1) / 8) * 8 + 1));
+        const exactSec = (numFrames / 24.0).toFixed(3);
+        const paddedName = `pad_${artist.id.slice(-6)}_${Date.now()}.wav`;
+        const paddedPath = path.join(LORA_DIR, paddedName);
+        await execFileAsyncVoice('ffmpeg', [
+          '-y',
+          '-i', localMatch,
+          '-ac', '2',
+          '-ar', '48000',
+          '-af', `apad=pad_dur=1.0,atrim=0:${exactSec},afade=t=out:st=${Math.max(0.2, Number(exactSec) - 0.15).toFixed(3)}:d=0.15`,
+          paddedPath
+        ]);
+        const upPad = await uploadAssetToModal({ localFilePath: paddedPath, filename: paddedName });
+        driverAudioModalPath = upPad.path;
+      }
+    } catch {
+      numFrames = 121;
+    }
+
+    const jobId = `talk_${artist.id.slice(-6)}_${Date.now()}`;
+    const r = await fetch(`${MODAL_ENGINE_URL}/video`, {
+      method: 'POST',
+      headers: loraModalHeaders(),
+      body: JSON.stringify({
+        prompt,
+        firstFramePath: firstFramePath || undefined,
+        characterLoraPath: loraPath || undefined,
+        vocalStemPath: driverAudioModalPath,
+        mixAudioPath: driverAudioModalPath,
+        autoAudioDuration: false,
+        numFrames,
+        width: 1024,
+        height: 576,
+        useDistilledLora: true,
+        pureDistilled: false,
+        steps: 30,
+        a2vGuidanceScale: 3.5,
+        videoCfgScale: 3.0,
+        loraStrength: 0.65,
+        imageStrength: firstFramePath ? 0.75 : undefined,
+        jobId
+      })
+    });
+    if (!r.ok) {
+      const txt = await r.text().catch(() => '');
+      throw new Error(`Modal video ${r.status}: ${txt.slice(0, 180)}`);
+    }
+    const submit = await r.json();
+    const result = submit.modalCallId ? await pollModalJobDirect(submit.modalCallId, 480_000) : submit;
+    const videoModalPath = result.outputPath || result.path || '';
+    const videoUrl = await downloadModalAssetToLoraDir(videoModalPath, `${jobId}.mp4`);
+
+    saveCharacterVaultItem({
+      artistId: artist.id,
+      kind: 'video',
+      url: videoUrl,
+      modalPath: videoModalPath,
+      source: 'talking_video'
+    });
+
+    res.json({ ok: true, videoUrl, videoModalPath });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Talking video generation failed' });
+  }
 });
 
 // --- GLOBAL AI & MCP DISCOVERY STANDARD (/llms.txt & /.well-known/mcp.json) ---

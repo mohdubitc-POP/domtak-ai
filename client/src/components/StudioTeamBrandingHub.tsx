@@ -23,7 +23,10 @@ interface StudioTeamBrandingHubProps {
   lang: Lang;
   artists: Artist[];
   activeArtistId?: string;
+  lockArtist?: boolean;
   totalMonthlyPlays?: number;
+  mode?: 'all' | 'tier_only' | 'profile_only';
+  hideTeamSection?: boolean;
   onUpdated: () => void;
 }
 
@@ -41,7 +44,10 @@ export const StudioTeamBrandingHub: React.FC<StudioTeamBrandingHubProps> = ({
   lang,
   artists,
   activeArtistId = '',
+  lockArtist = false,
   totalMonthlyPlays = 0,
+  mode = 'all',
+  hideTeamSection = false,
   onUpdated
 }) => {
   const ar = lang === 'ar';
@@ -180,6 +186,7 @@ export const StudioTeamBrandingHub: React.FC<StudioTeamBrandingHubProps> = ({
   return (
     <div className="space-y-6">
       {/* 40% -> 50% -> 60% LIVE REVENUE SHARE TIER TRACKER + CSV EXPORT */}
+      {mode !== 'profile_only' && (
       <div className="rounded-2xl bg-gradient-to-r from-violet-950/80 via-zinc-900 to-emerald-950/70 border border-zinc-800 p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -226,15 +233,17 @@ export const StudioTeamBrandingHub: React.FC<StudioTeamBrandingHubProps> = ({
           </div>
         </div>
       </div>
+      )}
 
-      {msg && (
+      {mode !== 'tier_only' && msg && (
         <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-4 py-2.5 text-xs text-emerald-300 flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4" /> {msg}
         </div>
       )}
 
       {/* CHANNEL CUSTOMIZATION + STUDIO TEAM GRID */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      {mode !== 'tier_only' && (
+      <div className={`grid grid-cols-1 ${hideTeamSection ? '' : 'lg:grid-cols-2'} gap-6`}>
         {/* Channel Customization */}
         <form onSubmit={handleSaveProfile} className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-4">
           <div className="flex items-center justify-between gap-3">
@@ -242,20 +251,22 @@ export const StudioTeamBrandingHub: React.FC<StudioTeamBrandingHubProps> = ({
               <Palette className="w-4 h-4 text-violet-400" />
               {ar ? 'تخصيص صفحة الفنان / الاستوديو' : 'Channel Customization'}
             </h3>
-            <div className="w-48">
-              <DomTakSelect
-                value={selectedArtistId}
-                onChange={setSelectedArtistId}
-                searchable
-                options={artists.map((a) => ({ value: a.id, label: a.name, keywords: `${a.name} ${a.handle}` }))}
-              />
-            </div>
+            {!lockArtist && (
+              <div className="w-48">
+                <DomTakSelect
+                  value={selectedArtistId}
+                  onChange={setSelectedArtistId}
+                  searchable
+                  options={artists.map((a) => ({ value: a.id, label: a.name, keywords: `${a.name} ${a.handle}` }))}
+                />
+              </div>
+            )}
           </div>
 
           {/* Live 16:9 Channel Cover Banner & Avatar Uploader for Selected Artist */}
           {selectedArtist && (
             <div className="rounded-xl overflow-hidden border border-zinc-800 bg-zinc-950">
-              <div className="relative h-28 sm:h-32 bg-gradient-to-r from-violet-950 via-zinc-900 to-cyan-950 overflow-hidden">
+              <div className="hero-dark-surface relative h-28 sm:h-32 bg-gradient-to-r from-violet-950 via-zinc-900 to-cyan-950 overflow-hidden">
                 {selectedArtist.bannerUrl ? (
                   <img
                     src={selectedArtist.bannerUrl}
@@ -404,7 +415,8 @@ export const StudioTeamBrandingHub: React.FC<StudioTeamBrandingHubProps> = ({
           </button>
         </form>
 
-        {/* Studio Team & Roles */}
+        {/* Studio Team & Roles (Only shown at Studio Level, hidden for standalone artist) */}
+        {!hideTeamSection && (
         <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-4">
           <div>
             <h3 className="text-base font-bold text-white flex items-center gap-2">
@@ -490,7 +502,9 @@ export const StudioTeamBrandingHub: React.FC<StudioTeamBrandingHubProps> = ({
             </span>
           </div>
         </div>
+        )}
       </div>
+      )}
     </div>
   );
 };

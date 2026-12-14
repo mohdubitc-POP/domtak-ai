@@ -18,6 +18,7 @@ import {
   MessageSquare
 } from 'lucide-react';
 import { DomTakSelect } from './DomTakSelect';
+import { CreditConfirmModal, DomTakPricePill, useDomTakPricing } from './CreditConfirmModal';
 
 interface RefAsset {
   tag: string;
@@ -46,6 +47,8 @@ interface BlueprintShot {
 interface CinaDirectorProps {
   lang: 'ar' | 'en';
   apiBase?: string;
+  preloadedAudio?: { id: string; title: string; audioUrl: string } | null;
+  onConsumePreloadedAudio?: () => void;
 }
 
 /**
@@ -54,7 +57,9 @@ interface CinaDirectorProps {
  */
 export const CinaDirector: React.FC<CinaDirectorProps> = ({
   lang,
-  apiBase = '/api/cina-director'
+  apiBase = '/api/cina-director',
+  preloadedAudio = null,
+  onConsumePreloadedAudio
 }) => {
   const isAr = lang === 'ar';
   const [access, setAccess] = useState<{ allowed: boolean; voiceChatAllowed?: boolean; currentTier: string; batchCostCredits: number; balanceCredits: number } | null>(null);
@@ -97,6 +102,24 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
   const [historyBatches, setHistoryBatches] = useState<any[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const { prices, balance, refreshPricing } = useDomTakPricing();
+  const [pendingAction, setPendingAction] = useState<{
+    title: string;
+    cost: number;
+    run: () => void;
+  } | null>(null);
+
+  const effectiveBalance = balance ?? access?.balanceCredits ?? null;
+  const activeBatchCost =
+    format === 'taks_9_16'
+      ? (prices.cina_short_clip ?? 300)
+      : format === 'ai_series'
+      ? (prices.cina_series_minute ?? 400)
+      : (prices.auto_director_batch ?? access?.batchCostCredits ?? 1200);
+  const blueprintCost = prices.director_plan ?? 10;
+  const perFrameCost = prices.flux_keyframe ?? 10;
+  const regenFrameCost = prices.scene_regen ?? 5;
+  const previewFramesTotalCost = (blueprint?.shots?.length || 1) * perFrameCost;
 
   const authHeaders = (): Record<string, string> => {
     const token = localStorage.getItem('domtak_token');
@@ -150,14 +173,14 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
       .catch(() => {});
   }, [apiBase]);
 
-  const handleUploadPack = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
+  const handleUploadFilesArray = async (filesArr: File[], customBanner?: string) => {
+    if (!filesArr.length) return;
     setUploading(true);
     setErr(null);
     setMsg(null);
     try {
       const fd = new FormData();
-      Array.from(fileList).forEach((f) => fd.append('files', f));
+      filesArr.forEach((f) => fd.append('files', f));
       const res = await fetch(`${apiBase}/ingest`, {
         method: 'POST',
         headers: authHeaders(),
@@ -170,9 +193,10 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
       setAudioAsset(data.audioAsset || null);
       if (data.promptsText) setPromptsText(data.promptsText);
       setMsg(
-        isAr
-          ? `تم استيراد الحزمة بنجاح: ${data.assets?.length || 0} صور مرجعية (@ref_1..${data.assets?.length || 0})${data.audioAsset ? ' + ملف صوت' : ''}!`
-          : `Pack imported: ${data.assets?.length || 0} reference images${data.audioAsset ? ' + audio' : ''}!`
+        customBanner ||
+          (isAr
+            ? `تم استيراد الحزمة بنجاح: ${data.assets?.length || 0} صور مرجعية (@ref_1..${data.assets?.length || 0})${data.audioAsset ? ' + ملف صوت' : ''}!`
+            : `Pack imported: ${data.assets?.length || 0} reference images${data.audioAsset ? ' + audio' : ''}!`)
       );
     } catch (e: any) {
       setErr(e?.message || 'Upload error');
@@ -180,6 +204,42 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
       setUploading(false);
     }
   };
+
+  const handleUploadPack = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    await handleUploadFilesArray(Array.from(fileList));
+  };
+
+  useEffect(() => {
+    if (!preloadedAudio?.audioUrl) return;
+    (async () => {
+      try {
+        const resp = await fetch(preloadedAudio.audioUrl);
+        if (!resp.ok) return;
+        const blob = await resp.blob();
+        const ext = preloadedAudio.audioUrl.endsWith('.mp3') ? 'mp3' : 'wav';
+        const f = new File([blob], `${preloadedAudio.title.replace(/\s+/g, '_')}.${ext}`, {
+          type: ext === 'mp3' ? 'audio/mpeg' : 'audio/wav'
+        });
+        setFormat('music_video');
+        if (!brief.trim()) {
+          setBrief(
+            isAr
+              ? `فيديو كليب سينمائي لأغنية "${preloadedAudio.title}"`
+              : `Cinematic music video for "${preloadedAudio.title}"`
+          );
+        }
+        await handleUploadFilesArray(
+          [f],
+          isAr
+            ? `تم تحميل أغنية "${preloadedAudio.title}" من مكتبة الفنان مباشرة في سينا دايركتور! أضف صور المراجع أو ابدأ التخطيط الآن.`
+            : `Loaded "${preloadedAudio.title}" from your Artist Library straight into CINA Director!`
+        );
+      } finally {
+        onConsumePreloadedAudio?.();
+      }
+    })();
+  }, [preloadedAudio?.id]);
 
   const handleBuildBlueprint = async () => {
     setPlanning(true);
@@ -408,12 +468,27 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
             </p>
           </div>
         </div>
-        {access && (
-          <div className="px-4 py-2 rounded-2xl bg-zinc-950/80 border border-zinc-800 text-xs text-zinc-300">
-            {isAr ? 'تكلفة الباتش الكامل:' : 'Full Batch Cost:'}{' '}
-            <span className="font-black text-amber-400">{access.batchCostCredits} {isAr ? 'كريديت' : 'Credits'}</span>
-          </div>
-        )}
+        <div className="px-4 py-2 rounded-2xl bg-zinc-950/80 border border-zinc-800 text-xs text-zinc-300 flex items-center gap-2">
+          <span>
+            {format === 'taks_9_16'
+              ? isAr
+                ? 'تكلفة الكليب القصير / التَكّة:'
+                : 'Short Clip / Tak Cost:'
+              : format === 'ai_series'
+              ? isAr
+                ? 'تكلفة حلقة المسلسل:'
+                : 'Series Episode Cost:'
+              : isAr
+              ? 'تكلفة الفيديو الكامل:'
+              : 'Full Production Cost:'}
+          </span>
+          <DomTakPricePill
+            credits={activeBatchCost}
+            lang={lang}
+            suffixAr={format === 'ai_series' ? '/ دقيقة' : undefined}
+            suffixEn={format === 'ai_series' ? '/ min' : undefined}
+          />
+        </div>
       </div>
 
       {access && !access.allowed && (
@@ -497,12 +572,23 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                         {m.role === 'cina' && m.action === 'preview_frames' && blueprint && (
                           <button
                             type="button"
-                            onClick={handlePreviewFrames}
+                            onClick={() =>
+                              setPendingAction({
+                                title: isAr
+                                  ? `توليد صور المعاينة (${blueprint.shots.length} مشاهد)`
+                                  : `Generate Storyboard Frames (${blueprint.shots.length} shots)`,
+                                cost: previewFramesTotalCost,
+                                run: () => {
+                                  handlePreviewFrames().then(() => refreshPricing());
+                                }
+                              })
+                            }
                             disabled={generatingFrames}
-                            className="mt-2.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-fuchsia-600 to-cyan-600 text-white text-[11px] font-extrabold flex items-center gap-1.5"
+                            className="mt-2.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                           >
                             <ImageIcon className="w-3.5 h-3.5" />
-                            {isAr ? 'توليد صور المشاهد للمعاينة الآن' : 'Generate Storyboard Keyframes Now'}
+                            <span>{isAr ? 'توليد صور المشاهد للمعاينة الآن' : 'Generate Storyboard Keyframes Now'}</span>
+                            <DomTakPricePill credits={previewFramesTotalCost} lang={lang} />
                           </button>
                         )}
                       </div>
@@ -651,12 +737,21 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
 
         <button
           type="button"
-          onClick={handleBuildBlueprint}
+          onClick={() =>
+            setPendingAction({
+              title: isAr ? 'بناء خطة المشاهد مع المخرج سينا' : 'Generate CINA Director Blueprint',
+              cost: blueprintCost,
+              run: () => {
+                handleBuildBlueprint().then(() => refreshPricing());
+              }
+            })
+          }
           disabled={planning}
-          className="px-5 py-3 rounded-2xl bg-white hover:bg-zinc-200 text-black font-extrabold text-xs flex items-center gap-2 cursor-pointer disabled:opacity-50"
+          className="px-5 py-3 rounded-2xl bg-violet-600 hover:bg-violet-500 text-white font-extrabold text-xs inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
         >
-          {planning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4 text-violet-600" />}
-          {isAr ? 'بناء خطة المشاهد مع المخرج سينا' : 'Generate CINA Director Blueprint'}
+          {planning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+          <span>{isAr ? 'بناء خطة المشاهد مع المخرج سينا' : 'Generate CINA Director Blueprint'}</span>
+          <DomTakPricePill credits={blueprintCost} lang={lang} />
         </button>
       </div>
 
@@ -678,25 +773,51 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                onClick={handlePreviewFrames}
+                onClick={() =>
+                  setPendingAction({
+                    title: isAr
+                      ? `توليد صور المعاينة (${blueprint.shots.length} مشاهد)`
+                      : `Generate Storyboard Frames (${blueprint.shots.length} shots)`,
+                    cost: previewFramesTotalCost,
+                    run: () => {
+                      handlePreviewFrames().then(() => refreshPricing());
+                    }
+                  })
+                }
                 disabled={generatingFrames || batch?.status === 'running'}
-                className="px-4 py-3 rounded-2xl bg-violet-600 hover:bg-violet-500 text-white font-extrabold text-xs flex items-center gap-2 shadow-lg cursor-pointer disabled:opacity-50"
+                className="px-4 py-3 rounded-2xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-white font-extrabold text-xs flex items-center gap-2 cursor-pointer disabled:opacity-50"
               >
-                {generatingFrames ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4" />}
-                {isAr
-                  ? '3) توليد ومعاينة صور المشاهد أولاً (فحص الاستمرارية)'
-                  : '3) Preview & Approve Storyboard Frames First'}
+                {generatingFrames ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4 text-violet-400" />}
+                <span>
+                  {isAr
+                    ? '3) توليد ومعاينة صور المشاهد أولاً'
+                    : '3) Preview & Approve Storyboard Frames'}
+                </span>
+                <DomTakPricePill credits={previewFramesTotalCost} lang={lang} />
               </button>
               <button
                 type="button"
-                onClick={handleRenderBatch}
+                onClick={() =>
+                  setPendingAction({
+                    title: isAr
+                      ? `اعتماد الصور وإنتاج الفيديو النهائي (${blueprint.shots.length} مشاهد)`
+                      : `Approve & Produce Final Video (${blueprint.shots.length} shots)`,
+                    cost: activeBatchCost,
+                    run: () => {
+                      handleRenderBatch().then(() => refreshPricing());
+                    }
+                  })
+                }
                 disabled={batch?.status === 'running' || generatingFrames || (access !== null && !access.allowed)}
-                className="px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 via-cyan-500 to-violet-600 hover:opacity-95 text-white font-black text-xs flex items-center gap-2 shadow-xl cursor-pointer disabled:opacity-50"
+                className="px-5 py-3 rounded-2xl bg-violet-600 hover:bg-violet-500 text-white font-black text-xs flex items-center gap-2 shadow-lg cursor-pointer disabled:opacity-50"
               >
                 {batch?.status === 'running' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
-                {isAr
-                  ? `4)  اعتماد الصور وإنتاج الـ ${blueprint.shots.length} مشاهد + الفيديو النهائي`
-                  : `4)  Approve & Produce ${blueprint.shots.length} Shots + Final Video`}
+                <span>
+                  {isAr
+                    ? `4) اعتماد الصور وإنتاج الـ ${blueprint.shots.length} مشاهد + الفيديو النهائي`
+                    : `4) Approve & Produce ${blueprint.shots.length} Shots + Final Video`}
+                </span>
+                <DomTakPricePill credits={activeBatchCost} lang={lang} />
               </button>
             </div>
           </div>
@@ -721,8 +842,8 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                           : (isAr ? ' قطع زاوية' : ' New Angle')}
                       </span>
                       {sh.isLipSync && (
-                        <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold text-[10px]">
-                           Lip-Sync
+                        <span className="px-2 py-0.5 rounded-md bg-zinc-800 border border-zinc-700 text-zinc-200 font-bold text-[10px]">
+                          {isAr ? 'تزامن الشفاه' : 'Vocal Sync'}
                         </span>
                       )}
                     </div>
@@ -783,13 +904,26 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                         </span>
                         <button
                           type="button"
-                          onClick={() => handleRegenerateSingleFrame(idx)}
+                          onClick={() =>
+                            setPendingAction({
+                              title: isAr
+                                ? `إعادة توليد صورة المشهد #${sh.shotNumber}`
+                                : `Regenerate Frame — Shot #${sh.shotNumber}`,
+                              cost: regenFrameCost,
+                              run: () => {
+                                handleRegenerateSingleFrame(idx).then(() => refreshPricing());
+                              }
+                            })
+                          }
                           disabled={rerollingShotNum === sh.shotNumber || generatingFrames}
-                          className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-bold cursor-pointer disabled:opacity-50"
                         >
-                          {rerollingShotNum === sh.shotNumber
-                            ? (isAr ? 'جاري التوليد...' : 'Re-rolling...')
-                            : (isAr ? ' إعادة توليد الصورة' : ' Re-roll Frame')}
+                          <span>
+                            {rerollingShotNum === sh.shotNumber
+                              ? (isAr ? 'جاري التوليد...' : 'Re-rolling...')
+                              : (isAr ? 'إعادة توليد الصورة' : 'Re-roll Frame')}
+                          </span>
+                          <DomTakPricePill credits={regenFrameCost} lang={lang} />
                         </button>
                       </div>
                     </div>
@@ -872,6 +1006,21 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           </div>
         </div>
       )}
+      <CreditConfirmModal
+        lang={lang}
+        open={Boolean(pendingAction)}
+        serviceTitle={pendingAction?.title || ''}
+        costCredits={pendingAction?.cost || 0}
+        currentBalance={effectiveBalance}
+        busy={planning || generatingFrames || batch?.status === 'running' || rerollingShotNum !== null}
+        onCancel={() => setPendingAction(null)}
+        onConfirm={() => {
+          if (!pendingAction) return;
+          const fn = pendingAction.run;
+          setPendingAction(null);
+          fn();
+        }}
+      />
     </div>
   );
 };

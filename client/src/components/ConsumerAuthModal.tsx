@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, AlertCircle, MailCheck, RefreshCw } from 'lucide-react';
+import { X, AlertCircle, MailCheck, RefreshCw, Eye, EyeOff } from 'lucide-react';
 import type { AuthUser } from '../types';
 import type { Lang } from '../i18n';
 import { loginAccount } from '../api';
@@ -33,6 +33,8 @@ export const ConsumerAuthModal: React.FC<ConsumerAuthModalProps> = ({
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [confirmPassword, setConfirmPassword] = useState('');
   const [country, setCountry] = useState(isAr ? 'Jordan' : 'United States');
   const [otpCode, setOtpCode] = useState('');
@@ -227,15 +229,25 @@ export const ConsumerAuthModal: React.FC<ConsumerAuthModalProps> = ({
                 <label className="block text-xs text-zinc-400 mb-1">
                   {isAr ? 'كلمة المرور *' : 'Password *'}
                 </label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••"
-                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
-                />
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••"
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 pe-10 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute inset-y-0 end-0 px-3 flex items-center text-zinc-400 hover:text-white cursor-pointer"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
 
               {mode === 'register' && (
@@ -244,15 +256,25 @@ export const ConsumerAuthModal: React.FC<ConsumerAuthModalProps> = ({
                     <label className="block text-xs text-zinc-400 mb-1">
                       {isAr ? 'تأكيد كلمة المرور *' : 'Confirm Password *'}
                     </label>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="••••••"
-                      className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
-                    />
+                    <div className="relative">
+                      <input
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="••••••"
+                        className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 pe-10 py-2.5 text-sm text-white focus:outline-none focus:border-violet-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((v) => !v)}
+                        className="absolute inset-y-0 end-0 px-3 flex items-center text-zinc-400 hover:text-white cursor-pointer"
+                        aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
+                      >
+                        {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
                   </div>
                   <div>
                     <label className="block text-xs text-zinc-400 mb-1">

@@ -1,6 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  Building2,
+  Camera,
   Coins,
+  Globe,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Upload,
@@ -13,7 +17,9 @@ import {
   Receipt,
   Tag
 } from 'lucide-react';
+import { FaceDetector, FilesetResolver } from '@mediapipe/tasks-vision';
 import { DomTakSelect } from './DomTakSelect';
+import { getCountryOptions } from '../countries';
 import { StripePaymentModal } from './StripePaymentModal';
 
 interface CreditPack {
@@ -62,6 +68,10 @@ interface CreditsKycPanelProps {
   lang: 'ar' | 'en';
   authToken?: string | null;
   initialTab?: 'credits' | 'kyc';
+  mode?: 'credits_only' | 'kyc_only';
+  entityType?: 'creator' | 'studio';
+  accountLabelAr?: string;
+  accountLabelEn?: string;
   onClose: () => void;
   onWalletUpdated?: (wallet: WalletSummary) => void;
 }
@@ -70,11 +80,16 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
   lang,
   authToken,
   initialTab = 'credits',
+  mode = 'credits_only',
+  entityType = 'creator',
+  accountLabelAr,
+  accountLabelEn,
   onClose,
   onWalletUpdated
 }) => {
   const isAr = lang === 'ar';
-  const [tab, setTab] = useState<'credits' | 'kyc'>(initialTab);
+  const isStudioKyb = entityType === 'studio';
+  const [tab] = useState<'credits' | 'kyc'>(mode === 'kyc_only' ? 'kyc' : mode === 'credits_only' ? 'credits' : initialTab);
   const [wallet, setWallet] = useState<WalletSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
@@ -87,14 +102,237 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
   const [stripeConfigured, setStripeConfigured] = useState(false);
   const [checkoutPack, setCheckoutPack] = useState<CreditPack | null>(null);
 
-  // KYC form fields
+  // Creator Verification + 2FA fields (NO ID upload for Creator — Bank/Payouts handled separately!)
   const [fullLegalName, setFullLegalName] = useState('');
   const [country, setCountry] = useState('Jordan');
-  const [idDocumentType, setIdDocumentType] = useState<'national_id' | 'passport' | 'drivers_license'>('national_id');
-  const [idLast4, setIdLast4] = useState('');
+  const [creatorEmail, setCreatorEmail] = useState('');
+  const [emailOtpSent, setEmailOtpSent] = useState(false);
+  const [emailOtpCode, setEmailOtpCode] = useState('');
+  const [emailOtpDevHint, setEmailOtpDevHint] = useState<string | null>(null);
+  const [emailVerified, setEmailVerified] = useState(false);
+
+  // 2FA Security (User chooses: Authenticator App TOTP OR WhatsApp OTP — NO SMS)
+  const [twoFaMethod, setTwoFaMethod] = useState<'authenticator' | 'whatsapp'>('whatsapp');
+  const [twoFaPhone, setTwoFaPhone] = useState('');
+  const [twoFaSecret, setTwoFaSecret] = useState('');
+  const [twoFaOtpAuthUrl, setTwoFaOtpAuthUrl] = useState('');
+  const [twoFaDevHint, setTwoFaDevHint] = useState<string | null>(null);
+  const [twoFaCode, setTwoFaCode] = useState('');
+  const [twoFaReady, setTwoFaReady] = useState(false);
+  const [twoFaVerified, setTwoFaVerified] = useState(false);
+  const [twoFaBusy, setTwoFaBusy] = useState(false);
+
   const [idFrontFile, setIdFrontFile] = useState<File | null>(null);
+
+  // Studio / Record Label KYB fields
+  const [companyLegalName, setCompanyLegalName] = useState('');
+  const [companyDomain, setCompanyDomain] = useState('');
+  const [corporateEmail, setCorporateEmail] = useState('');
+  const [commercialRegNumber, setCommercialRegNumber] = useState('');
+  const [taxId, setTaxId] = useState('');
+  const [isrcPrefix, setIsrcPrefix] = useState('');
+  const [representativeRole, setRepresentativeRole] = useState('Owner / Managing Director');
+
+  // Live Camera Selfie Capture with REAL Google MediaPipe ML FaceDetector (ZERO fake heuristics!)
   const [selfieFile, setSelfieFile] = useState<File | null>(null);
+  const [selfiePreviewUrl, setSelfiePreviewUrl] = useState<string | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraErr, setCameraErr] = useState<string | null>(null);
+  const [faceDetectedOk, setFaceDetectedOk] = useState(false);
+  const [faceHint, setFaceHint] = useState<string>('');
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const detectTimerRef = useRef<number | null>(null);
+  const detectorRef = useRef<FaceDetector | null>(null);
+  const lastVideoTimeRef = useRef<number>(-1);
   const [voiceConsent, setVoiceConsent] = useState(true);
+
+  const stopCamera = () => {
+    if (detectTimerRef.current !== null) {
+      window.clearInterval(detectTimerRef.current);
+      detectTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setFaceDetectedOk(false);
+    setFaceHint('');
+    setCameraOpen(false);
+  };
+
+  const ensureFaceDetector = async (): Promise<FaceDetector> => {
+    if (detectorRef.current) return detectorRef.current;
+    const vision = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
+    const detector = await FaceDetector.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath: '/models/blaze_face_short_range.tflite'
+      },
+      runningMode: 'VIDEO',
+      minDetectionConfidence: 0.72
+    });
+    detectorRef.current = detector;
+    return detector;
+  };
+
+  const runLiveFaceCheck = () => {
+    const video = videoRef.current;
+    const detector = detectorRef.current;
+    if (!video || !detector || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+    if (video.currentTime === lastVideoTimeRef.current) return;
+    lastVideoTimeRef.current = video.currentTime;
+
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    let detections: any[] = [];
+    try {
+      const result = detector.detectForVideo(video, performance.now());
+      detections = result?.detections || [];
+    } catch {
+      return;
+    }
+
+    if (detections.length === 0) {
+      setFaceDetectedOk(false);
+      setFaceHint(isAr ? 'لم يتم رصد وجه في الإطار — وجّه وجهك مباشرة نحو الكاميرا' : 'No face detected — look directly at the camera');
+      return;
+    }
+    if (detections.length > 1) {
+      setFaceDetectedOk(false);
+      setFaceHint(isAr ? 'يوجد أكثر من وجه — يرجى التصوير بمفردك فقط' : 'Multiple faces detected — only one person allowed');
+      return;
+    }
+
+    const det = detections[0];
+    const box = det.boundingBox;
+    const score = det.categories?.[0]?.score ?? 0;
+    if (!box || score < 0.72) {
+      setFaceDetectedOk(false);
+      setFaceHint(isAr ? 'الوجه غير واضح — حسّن الإضاءة ووجّه وجهك للأمام' : 'Face not clear — improve lighting and face forward');
+      return;
+    }
+
+    // Account for object-cover crop inside our 240x288 (5:6) camera container!
+    const containerAspect = 240 / 288;
+    const videoAspect = vw / vh;
+    let visX = 0;
+    let visY = 0;
+    let visW = vw;
+    let visH = vh;
+    if (videoAspect > containerAspect) {
+      visW = vh * containerAspect;
+      visX = (vw - visW) / 2;
+    } else {
+      visH = vw / containerAspect;
+      visY = (vh - visH) / 2;
+    }
+
+    const cx = (box.originX + box.width / 2 - visX) / visW;
+    const cy = (box.originY + box.height / 2 - visY) / visH;
+    const widthRatio = box.width / visW;
+
+    if (widthRatio < 0.28) {
+      setFaceDetectedOk(false);
+      setFaceHint(isAr ? 'قرّب وجهك أكثر ليمتلئ الإطار البيضاوي' : 'Move closer so your face fills the oval');
+      return;
+    }
+    if (widthRatio > 0.82) {
+      setFaceDetectedOk(false);
+      setFaceHint(isAr ? 'ابعد قليلاً عن الكاميرا ليبقى وجهك داخل الإطار' : 'Move slightly back so your full face stays inside');
+      return;
+    }
+    if (Math.abs(cx - 0.5) > 0.16 || Math.abs(cy - 0.48) > 0.18) {
+      setFaceDetectedOk(false);
+      setFaceHint(isAr ? 'حرّك وجهك ليكون في منتصف الإطار البيضاوي تماماً' : 'Center your face strictly inside the oval');
+      return;
+    }
+
+    setFaceDetectedOk(true);
+    setFaceHint(isAr ? '✓ تم رصد وجهك بوضوح داخل الإطار — جاهز للالتقاط' : '✓ Face verified inside oval — ready to capture');
+  };
+
+  const startLiveCamera = async () => {
+    setCameraErr(null);
+    setFaceDetectedOk(false);
+    setFaceHint(isAr ? 'جاري تشغيل محرك رصد الوجه الذكي...' : 'Loading AI face detection engine...');
+    try {
+      const [stream] = await Promise.all([
+        navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 720 } },
+          audio: false
+        }),
+        ensureFaceDetector()
+      ]);
+      streamRef.current = stream;
+      lastVideoTimeRef.current = -1;
+      setCameraOpen(true);
+      setFaceHint(isAr ? 'ضع وجهك داخل الإطار البيضاوي...' : 'Place your face inside the oval...');
+      window.setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.play().catch(() => {});
+        }
+        detectTimerRef.current = window.setInterval(runLiveFaceCheck, 250);
+      }, 80);
+    } catch {
+      setCameraErr(
+        isAr
+          ? 'تعذّر فتح الكاميرا أو محرك رصد الوجه — يرجى السماح بالوصول إلى الكاميرا.'
+          : 'Could not start camera or face detector — please allow camera permission.'
+      );
+    }
+  };
+
+  const captureLiveSelfie = () => {
+    if (!faceDetectedOk) return;
+    const video = videoRef.current;
+    if (!video) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth || 640;
+    canvas.height = video.videoHeight || 640;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) return;
+        const f = new File([blob], `domtak-live-selfie-${Date.now()}.jpg`, { type: 'image/jpeg' });
+        setSelfieFile(f);
+        setSelfiePreviewUrl(URL.createObjectURL(blob));
+        stopCamera();
+      },
+      'image/jpeg',
+      0.9
+    );
+  };
+
+  useEffect(() => {
+    return () => {
+      if (detectTimerRef.current !== null) window.clearInterval(detectTimerRef.current);
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      if (detectorRef.current) {
+        try {
+          detectorRef.current.close();
+        } catch {}
+        detectorRef.current = null;
+      }
+    };
+  }, []);
+
+  // Live Studio Domain Match Validator
+  const cleanDomain = companyDomain
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .split('/')[0];
+  const freeDomains = new Set(['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'icloud.com', 'live.com', 'aol.com']);
+  const isFreeWebmail = Boolean(cleanDomain && freeDomains.has(cleanDomain));
+  const domainMatchesEmail = Boolean(
+    cleanDomain && !isFreeWebmail && corporateEmail.trim().toLowerCase().endsWith(`@${cleanDomain}`)
+  );
 
   const authHeaders = (): Record<string, string> => {
     const h: Record<string, string> = {};
@@ -179,10 +417,147 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
     }
   };
 
+  const handleSendEmailOtp = async () => {
+    setErr(null);
+    if (!creatorEmail.trim() || !creatorEmail.includes('@')) {
+      setErr(isAr ? 'أدخل بريداً إلكترونياً صحيحاً أولاً.' : 'Enter a valid email address first.');
+      return;
+    }
+    setTwoFaBusy(true);
+    try {
+      const res = await fetch('/api/verify/email/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ email: creatorEmail.trim() })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to send code');
+      setEmailOtpSent(true);
+      setEmailOtpDevHint(data.devCode || null);
+    } catch (e: any) {
+      setErr(e?.message || 'Failed to send email code');
+    } finally {
+      setTwoFaBusy(false);
+    }
+  };
+
+  const handleConfirmEmailOtp = async () => {
+    setErr(null);
+    setTwoFaBusy(true);
+    try {
+      const res = await fetch('/api/verify/email/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ code: emailOtpCode.trim() })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Invalid email code');
+      setEmailVerified(true);
+    } catch (e: any) {
+      setErr(e?.message || 'Invalid email code');
+    } finally {
+      setTwoFaBusy(false);
+    }
+  };
+
+  const handleSetup2fa = async () => {
+    setErr(null);
+    setTwoFaBusy(true);
+    try {
+      const res = await fetch('/api/verify/2fa/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          method: twoFaMethod,
+          email: creatorEmail.trim(),
+          phone: twoFaPhone.trim(),
+          lang
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '2FA setup failed');
+      setTwoFaReady(true);
+      setTwoFaSecret(data.secret || '');
+      setTwoFaOtpAuthUrl(data.otpauthUrl || '');
+      setTwoFaDevHint(data.devCode || null);
+    } catch (e: any) {
+      setErr(e?.message || '2FA setup failed');
+    } finally {
+      setTwoFaBusy(false);
+    }
+  };
+
+  const handleConfirm2fa = async () => {
+    setErr(null);
+    setTwoFaBusy(true);
+    try {
+      const res = await fetch('/api/verify/2fa/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ code: twoFaCode.trim() })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Invalid 2FA code');
+      setTwoFaVerified(true);
+    } catch (e: any) {
+      setErr(e?.message || 'Invalid 2FA code');
+    } finally {
+      setTwoFaBusy(false);
+    }
+  };
+
   const handleKycSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullLegalName.trim()) {
-      setErr(isAr ? 'الاسم القانوني الكامل مطلوب.' : 'Full legal name is required.');
+      setErr(
+        isStudioKyb
+          ? isAr
+            ? 'اسم المفوّض بالتوقيع مطلوب.'
+            : 'Authorized representative legal name is required.'
+          : isAr
+          ? 'الاسم الكامل مطلوب.'
+          : 'Full name is required.'
+      );
+      return;
+    }
+    if (!isStudioKyb) {
+      if (!emailVerified) {
+        setErr(isAr ? 'يرجى تأكيد بريدك الإلكتروني عبر كود التحقق أولاً.' : 'Please verify your email address via OTP first.');
+        return;
+      }
+      if (!twoFaVerified) {
+        setErr(
+          isAr
+            ? 'يرجى تفعيل التحقق الثنائي (2FA) عبر واتساب (WhatsApp OTP) أو تطبيق Authenticator أولاً.'
+            : 'Please enable 2FA via WhatsApp OTP or Authenticator App first.'
+        );
+        return;
+      }
+    }
+    if (isStudioKyb) {
+      if (!companyLegalName.trim() || !cleanDomain || !corporateEmail.trim() || !commercialRegNumber.trim()) {
+        setErr(
+          isAr
+            ? 'توثيق الاستوديو يتطلب: الاسم القانوني للشركة، الدومين الرسمي، الإيميل الرسمي على نفس الدومين، ورقم السجل التجاري.'
+            : 'Studio verification requires Company Legal Name, Official Domain, Corporate Email, and Commercial Registry Number.'
+        );
+        return;
+      }
+      if (isFreeWebmail || !domainMatchesEmail) {
+        setErr(
+          isAr
+            ? 'يجب أن يكون الإيميل الرسمي تابعاً لدومين الاستوديو نفسه (وليس Gmail أو Hotmail).'
+            : 'Corporate email must match the official Studio domain (free webmail domains are not accepted).'
+        );
+        return;
+      }
+    }
+    if (!selfieFile) {
+      setErr(
+        isAr
+          ? 'يرجى أخذ صورة سيلفي مباشرة عبر الكاميرا لإتمام التحقق (لا يُقبل رفع صورة جاهزة).'
+          : 'Please take a live camera selfie to complete verification (uploading a static photo is not accepted).'
+      );
       return;
     }
     setSubmittingKyc(true);
@@ -190,10 +565,24 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
     setMsg(null);
     try {
       const fd = new FormData();
+      fd.append('entityType', isStudioKyb ? 'studio' : 'creator');
       fd.append('fullLegalName', fullLegalName.trim());
       fd.append('country', country.trim());
-      fd.append('idDocumentType', idDocumentType);
-      fd.append('idDocumentLast4', idLast4.trim());
+      fd.append('idDocumentType', isStudioKyb ? 'commercial_registry' : '2fa_liveness');
+      if (!isStudioKyb) {
+        fd.append('verifiedEmail', creatorEmail.trim().toLowerCase());
+        fd.append('twoFaMethod', twoFaMethod);
+        fd.append('twoFaPhone', twoFaMethod === 'whatsapp' ? twoFaPhone.trim() : '');
+      }
+      if (isStudioKyb) {
+        fd.append('companyLegalName', companyLegalName.trim());
+        fd.append('companyDomain', cleanDomain);
+        fd.append('corporateEmail', corporateEmail.trim().toLowerCase());
+        fd.append('commercialRegNumber', commercialRegNumber.trim());
+        fd.append('taxId', taxId.trim());
+        fd.append('isrcPrefix', isrcPrefix.trim().toUpperCase());
+        fd.append('representativeRole', representativeRole.trim());
+      }
       fd.append('voiceConsentSigned', String(voiceConsent));
       if (idFrontFile) fd.append('idFront', idFrontFile);
       if (selfieFile) fd.append('selfie', selfieFile);
@@ -204,12 +593,20 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
         body: fd
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'KYC submission failed');
+      if (!res.ok) throw new Error(data.error || 'Verification submission failed');
       setWallet(data.wallet);
       onWalletUpdated?.(data.wallet);
-      setMsg(isAr ? 'تم إرسال طلب توثيق الهوية (KYC) بنجاح وهو الآن قيد المراجعة!' : 'KYC submitted and pending review!');
+      setMsg(
+        isStudioKyb
+          ? isAr
+            ? 'تم إرسال طلب توثيق الاستوديو (Label KYB) بنجاح وهو الآن قيد المراجعة!'
+            : 'Studio Label verification (KYB) submitted and pending review!'
+          : isAr
+          ? 'تم إرسال طلب توثيق الحساب (KYC) بنجاح وهو الآن قيد المراجعة!'
+          : 'Creator verification (KYC) submitted and pending review!'
+      );
     } catch (e: any) {
-      setErr(e?.message || 'KYC submission failed');
+      setErr(e?.message || 'Verification submission failed');
     } finally {
       setSubmittingKyc(false);
     }
@@ -243,15 +640,27 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
         {/* Header */}
         <div className="sticky top-0 z-10 bg-zinc-950/95 backdrop-blur border-b border-zinc-800 px-6 py-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-amber-500 to-fuchsia-600 flex items-center justify-center">
+            <div className="w-10 h-10 rounded-2xl bg-violet-600 flex items-center justify-center">
               {tab === 'credits' ? <Coins className="w-5 h-5 text-white" /> : <ShieldCheck className="w-5 h-5 text-white" />}
             </div>
             <div>
               <h2 className="text-lg font-extrabold">
-                {isAr ? 'محفظة الكريديت وتوثيق الكرييتور (KYC)' : 'Creator Credits Wallet & KYC Verification'}
+                {tab === 'credits'
+                  ? isAr
+                    ? 'محفظة كريدت الإنتاج والباقات — دُم تَك'
+                    : 'DomTak Production Credits Wallet'
+                  : isAr
+                  ? accountLabelAr || 'توثيق الحساب في دُم تَك (KYC)'
+                  : accountLabelEn || 'DomTak Account Verification (KYC)'}
               </h2>
               <p className="text-xs text-zinc-400">
-                {isAr ? '100 كريديت = $1.00 • شفافية كاملة لتكلفة كل مشهد وصوت' : '100 Credits = $1.00 USD • Transparent per-scene billing'}
+                {tab === 'credits'
+                  ? isAr
+                    ? '100 كريديت = $1.00 • اشحن كريدت الإنتاج بكل شفافية'
+                    : '100 Credits = $1.00 USD • Transparent production credits'
+                  : isAr
+                  ? 'توثيق مباشر عبر منصة دُم تَك لتفعيل الشارة الموثّقة وسحب الأرباح (مستقل تماماً عن الكريدت وIDENTAY).'
+                  : 'Direct verification on DomTak for Verified Badge & Payouts (independent of Credits & IDENTAY).'}
               </p>
             </div>
           </div>
@@ -261,31 +670,6 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
             className="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 cursor-pointer"
           >
             <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Tabs */}
-        <div className="px-6 pt-4 flex gap-2">
-          <button
-            type="button"
-            onClick={() => setTab('credits')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition ${
-              tab === 'credits' ? 'bg-amber-500 text-black' : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
-            }`}
-          >
-            <Coins className="w-4 h-4" />
-            {isAr ? 'محفظة الكريديت والباقات' : 'Credits & Top-Up'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('kyc')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition ${
-              tab === 'kyc' ? 'bg-emerald-500 text-black' : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
-            }`}
-          >
-            <ShieldCheck className="w-4 h-4" />
-            {isAr ? 'توثيق الهوية وحقوق الصوت (KYC)' : 'Identity & Voice KYC'}
-            {wallet?.kycStatus === 'approved' && <CheckCircle2 className="w-3.5 h-3.5" />}
           </button>
         </div>
 
@@ -476,63 +860,496 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
               </div>
 
               {wallet.kycStatus !== 'approved' && (
-                <form onSubmit={handleKycSubmit} className="space-y-3 rounded-2xl bg-zinc-900/60 border border-zinc-800 p-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-bold text-zinc-300 mb-1">
-                        {isAr ? 'الاسم القانوني الكامل (كما في الهوية)' : 'Full Legal Name'}
-                      </label>
-                      <input
-                        value={fullLegalName}
-                        onChange={(e) => setFullLegalName(e.target.value)}
-                        placeholder={isAr ? 'مثال: محمد إسماعيل ...' : 'e.g. John Doe'}
-                        className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs text-white"
-                        required
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-zinc-300 mb-1">{isAr ? 'الدولة' : 'Country'}</label>
-                      <input
-                        value={country}
-                        onChange={(e) => setCountry(e.target.value)}
-                        className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-zinc-300 mb-1">{isAr ? 'نوع الوثيقة' : 'Document Type'}</label>
-                      <DomTakSelect
-                        dir={isAr ? 'rtl' : 'ltr'}
-                        value={idDocumentType}
-                        onChange={(v) => setIdDocumentType(v as any)}
-                        options={[
-                          { value: 'national_id', label: isAr ? 'بطاقة هوية وطنية' : 'National ID' },
-                          { value: 'passport', label: isAr ? 'جواز سفر' : 'Passport' },
-                          { value: 'drivers_license', label: isAr ? 'رخصة قيادة' : "Driver's License" }
-                        ]}
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-zinc-300 mb-1">{isAr ? 'آخر 4 أرقام من الوثيقة' : 'Last 4 Digits of ID'}</label>
-                      <input
-                        value={idLast4}
-                        onChange={(e) => setIdLast4(e.target.value.slice(0, 4))}
-                        placeholder="1234"
-                        className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs text-white"
-                      />
-                    </div>
-                  </div>
+                <form onSubmit={handleKycSubmit} className="space-y-4 rounded-2xl bg-zinc-900/60 border border-zinc-800 p-4">
+                  {isStudioKyb ? (
+                    <>
+                      {/* STUDIO / RECORD LABEL KYB (GLOBAL STANDARD) */}
+                      <div className="flex items-center gap-2 text-xs font-extrabold text-violet-400">
+                        <Building2 className="w-4 h-4" />
+                        <span>
+                          {isAr
+                            ? 'توثيق شركة الإنتاج / الاستوديو (Record Label KYB — المعيار العالمي)'
+                            : 'Production Studio / Record Label Verification (Global KYB Standard)'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-bold text-zinc-300 mb-1">
+                            {isAr ? 'الاسم القانوني للاستوديو / الشركة *' : 'Legal Company / Label Name *'}
+                          </label>
+                          <input
+                            value={companyLegalName}
+                            onChange={(e) => setCompanyLegalName(e.target.value)}
+                            placeholder={isAr ? 'مثال: كواليس للإنتاج الفني ذ.م.م' : 'e.g. Kawalees Entertainment LLC'}
+                            className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs text-white"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-zinc-300 mb-1">{isAr ? 'دولة التسجيل *' : 'Country of Registration *'}</label>
+                          <DomTakSelect
+                            dir={isAr ? 'rtl' : 'ltr'}
+                            value={country}
+                            onChange={setCountry}
+                            searchable
+                            options={getCountryOptions(lang, false)}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-zinc-300 mb-1 flex items-center gap-1">
+                            <Globe className="w-3.5 h-3.5 text-violet-400" />
+                            {isAr ? 'الدومين الرسمي للشركة *' : 'Official Label Domain *'}
+                          </label>
+                          <input
+                            value={companyDomain}
+                            onChange={(e) => setCompanyDomain(e.target.value)}
+                            placeholder="kawalees.com"
+                            className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs text-white font-mono"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-zinc-300 mb-1">
+                            {isAr ? 'الإيميل الرسمي على نفس الدومين *' : 'Official Corporate Email (Same Domain) *'}
+                          </label>
+                          <input
+                            type="email"
+                            value={corporateEmail}
+                            onChange={(e) => setCorporateEmail(e.target.value)}
+                            placeholder={cleanDomain ? `legal@${cleanDomain}` : 'legal@kawalees.com'}
+                            className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs text-white font-mono"
+                            required
+                          />
+                          {cleanDomain && corporateEmail.trim() && (
+                            <div className={`text-[11px] mt-1 font-bold ${domainMatchesEmail ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              {isFreeWebmail
+                                ? isAr
+                                  ? 'لا يُقبل دومين مجاني (Gmail/Hotmail) لتوثيق الاستوديو.'
+                                  : 'Free webmail domains are not accepted for Studio Labels.'
+                                : domainMatchesEmail
+                                ? isAr
+                                  ? `✓ الإيميل مطابق للدومين الرسمي (@${cleanDomain})`
+                                  : `✓ Email matches official domain (@${cleanDomain})`
+                                : isAr
+                                ? `يجب أن ينتهي الإيميل بـ @${cleanDomain}`
+                                : `Email must end with @${cleanDomain}`}
+                            </div>
+                          )}
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-zinc-300 mb-1">
+                            {isAr ? 'رقم السجل التجاري / التأسيس *' : 'Commercial Reg / LLC Filing # *'}
+                          </label>
+                          <input
+                            value={commercialRegNumber}
+                            onChange={(e) => setCommercialRegNumber(e.target.value)}
+                            placeholder="e.g. 2026-002095030"
+                            className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs text-white font-mono"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-zinc-300 mb-1">
+                            {isAr ? 'الرقم الضريبي / EIN (اختياري)' : 'Tax ID / EIN (Optional)'}
+                          </label>
+                          <input
+                            value={taxId}
+                            onChange={(e) => setTaxId(e.target.value)}
+                            placeholder="98-1979232"
+                            className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs text-white font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-zinc-300 mb-1">
+                            {isAr ? 'اسم المفوّض بالتوقيع *' : 'Authorized Representative Full Name *'}
+                          </label>
+                          <input
+                            value={fullLegalName}
+                            onChange={(e) => setFullLegalName(e.target.value)}
+                            placeholder={isAr ? 'الاسم القانوني للمالك أو المدير العام' : 'Owner / Managing Director Name'}
+                            className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs text-white"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-zinc-300 mb-1">
+                            {isAr ? 'الصفة الوظيفية / بادئة ISRC (اختياري)' : 'Title & Label ISRC Prefix (Optional)'}
+                          </label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              value={representativeRole}
+                              onChange={(e) => setRepresentativeRole(e.target.value)}
+                              placeholder={isAr ? 'مالك / مدير عام' : 'Owner / CEO'}
+                              className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-2.5 py-2 text-xs text-white"
+                            />
+                            <input
+                              value={isrcPrefix}
+                              onChange={(e) => setIsrcPrefix(e.target.value.slice(0, 5).toUpperCase())}
+                              placeholder="ISRC (QTB2A)"
+                              className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-2.5 py-2 text-xs text-white font-mono"
+                            />
+                          </div>
+                        </div>
+                      </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <label className="rounded-xl border border-dashed border-zinc-700 bg-zinc-950 p-3 flex items-center gap-2 cursor-pointer hover:border-violet-500 text-xs text-zinc-300">
-                      <Upload className="w-4 h-4 text-violet-400 shrink-0" />
-                      <span className="truncate">{idFrontFile ? idFrontFile.name : isAr ? 'رفع صورة الهوية (الأمام)' : 'Upload ID Front'}</span>
-                      <input type="file" accept="image/*" className="hidden" onChange={(e) => setIdFrontFile(e.target.files?.[0] || null)} />
-                    </label>
-                    <label className="rounded-xl border border-dashed border-zinc-700 bg-zinc-950 p-3 flex items-center gap-2 cursor-pointer hover:border-emerald-500 text-xs text-zinc-300">
-                      <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <span className="truncate">{selfieFile ? selfieFile.name : isAr ? 'رفع صورة سيلفي للمطابقة' : 'Upload Live Selfie'}</span>
-                      <input type="file" accept="image/*" className="hidden" onChange={(e) => setSelfieFile(e.target.files?.[0] || null)} />
-                    </label>
+                      <label className="rounded-xl border border-dashed border-zinc-700 bg-zinc-950 p-3 flex items-center gap-2 cursor-pointer hover:border-violet-500 text-xs text-zinc-300">
+                        <Upload className="w-4 h-4 text-violet-400 shrink-0" />
+                        <span className="truncate">
+                          {idFrontFile
+                            ? idFrontFile.name
+                            : isAr
+                            ? 'رفع شهادة السجل التجاري / التأسيس الرسمية (PDF أو صورة)'
+                            : 'Upload Official Commercial Registry / Certificate of Incorporation'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*,.pdf"
+                          className="hidden"
+                          onChange={(e) => setIdFrontFile(e.target.files?.[0] || null)}
+                        />
+                      </label>
+                    </>
+                  ) : (
+                    <>
+                      {/* INDIVIDUAL CREATOR VERIFICATION + 2FA (NO ID UPLOAD — BANK HANDLED SEPARATELY) */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-bold text-zinc-300 mb-1">
+                            {isAr ? 'الاسم الكامل *' : 'Full Name *'}
+                          </label>
+                          <input
+                            value={fullLegalName}
+                            onChange={(e) => setFullLegalName(e.target.value)}
+                            placeholder={isAr ? 'اسمك الكامل' : 'Your full name'}
+                            className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3 py-2 text-xs text-white"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-zinc-300 mb-1">{isAr ? 'الدولة *' : 'Country *'}</label>
+                          <DomTakSelect
+                            dir={isAr ? 'rtl' : 'ltr'}
+                            value={country}
+                            onChange={setCountry}
+                            searchable
+                            options={getCountryOptions(lang, false)}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Step A: Email Verification OTP */}
+                      <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-white">
+                            {isAr ? '1) تأكيد البريد الإلكتروني (Email Code)' : '1) Email Verification Code'}
+                          </span>
+                          {emailVerified && (
+                            <span className="text-[11px] font-bold text-emerald-400">
+                              {isAr ? '✓ تم التأكيد' : '✓ Verified'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="email"
+                            value={creatorEmail}
+                            disabled={emailVerified}
+                            onChange={(e) => setCreatorEmail(e.target.value)}
+                            placeholder="name@example.com"
+                            className="flex-1 rounded-xl bg-zinc-900 border border-zinc-700 px-3 py-2 text-xs text-white font-mono"
+                          />
+                          {!emailVerified && (
+                            <button
+                              type="button"
+                              disabled={twoFaBusy}
+                              onClick={handleSendEmailOtp}
+                              className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer shrink-0"
+                            >
+                              {emailOtpSent ? (isAr ? 'إعادة إرسال' : 'Resend') : isAr ? 'إرسال الكود' : 'Send Code'}
+                            </button>
+                          )}
+                        </div>
+                        {emailOtpSent && !emailVerified && (
+                          <div className="flex items-center gap-2">
+                            <input
+                              value={emailOtpCode}
+                              onChange={(e) => setEmailOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                              placeholder={isAr ? 'أدخل الكود (6 أرقام)' : 'Enter 6-digit code'}
+                              className="flex-1 rounded-xl bg-zinc-900 border border-zinc-700 px-3 py-2 text-xs text-white font-mono tracking-widest"
+                            />
+                            <button
+                              type="button"
+                              disabled={twoFaBusy || emailOtpCode.length < 6}
+                              onClick={handleConfirmEmailOtp}
+                              className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
+                            >
+                              {isAr ? 'تأكيد' : 'Verify'}
+                            </button>
+                          </div>
+                        )}
+                        {emailOtpDevHint && !emailVerified && (
+                          <div className="text-[11px] text-zinc-400 font-mono">
+                            {isAr ? `كود التجربة المحلي: ${emailOtpDevHint}` : `Local test code: ${emailOtpDevHint}`}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Step B: 2FA Security (Authenticator App OR Phone SMS) */}
+                      <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-white">
+                            {isAr ? '2) التحقق الثنائي للأمان (2FA — اختر طريقتك)' : '2) 2FA Security (Choose Your Method)'}
+                          </span>
+                          {twoFaVerified && (
+                            <span className="text-[11px] font-bold text-emerald-400">
+                              {isAr ? '✓ 2FA مفعّل' : '✓ 2FA Enabled'}
+                            </span>
+                          )}
+                        </div>
+
+                        {!twoFaVerified && (
+                          <>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTwoFaMethod('authenticator');
+                                  setTwoFaReady(false);
+                                  setTwoFaCode('');
+                                }}
+                                className={`p-2.5 rounded-xl border text-start text-xs font-bold cursor-pointer transition ${
+                                  twoFaMethod === 'authenticator'
+                                    ? 'bg-violet-600/15 border-violet-500 text-white'
+                                    : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+                                }`}
+                              >
+                                {isAr ? 'تطبيق Authenticator (Google Authenticator / Authy)' : 'Authenticator App (Google / Authy)'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTwoFaMethod('whatsapp');
+                                  setTwoFaReady(false);
+                                  setTwoFaCode('');
+                                }}
+                                className={`p-2.5 rounded-xl border text-start text-xs font-bold cursor-pointer transition ${
+                                  twoFaMethod === 'whatsapp'
+                                    ? 'bg-violet-600/15 border-violet-500 text-white'
+                                    : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+                                }`}
+                              >
+                                {isAr ? 'توثيق واتساب (WhatsApp OTP)' : 'WhatsApp Verification (OTP)'}
+                              </button>
+                            </div>
+
+                            {twoFaMethod === 'authenticator' ? (
+                              <div className="space-y-2.5">
+                                {!twoFaReady ? (
+                                  <button
+                                    type="button"
+                                    disabled={twoFaBusy}
+                                    onClick={handleSetup2fa}
+                                    className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer"
+                                  >
+                                    {isAr ? 'إنشاء مفتاح Google Authenticator' : 'Generate Authenticator Key'}
+                                  </button>
+                                ) : (
+                                  <div className="space-y-2.5">
+                                    <div className="flex flex-col sm:flex-row items-center gap-3 p-3 rounded-xl bg-zinc-900 border border-zinc-800">
+                                      {twoFaOtpAuthUrl && (
+                                        <img
+                                          src={`https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=${encodeURIComponent(twoFaOtpAuthUrl)}`}
+                                          alt="2FA QR"
+                                          className="w-24 h-24 rounded-lg bg-white p-1 shrink-0"
+                                        />
+                                      )}
+                                      <div className="text-[11px] text-zinc-300 space-y-1 min-w-0">
+                                        <div>
+                                          {isAr
+                                            ? 'امسح الكود بتطبيق Google Authenticator أو Authy، أو أدخل المفتاح يدوياً:'
+                                            : 'Scan with Google Authenticator / Authy, or enter this setup key:'}
+                                        </div>
+                                        <div className="font-mono text-xs font-bold text-violet-400 break-all select-all">
+                                          {twoFaSecret}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                      <input
+                                        value={twoFaCode}
+                                        onChange={(e) => setTwoFaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                                        placeholder={isAr ? 'أدخل رمز التطبيق (6 أرقام)' : 'Enter 6-digit app code'}
+                                        className="flex-1 rounded-xl bg-zinc-900 border border-zinc-700 px-3 py-2 text-xs text-white font-mono tracking-widest"
+                                      />
+                                      <button
+                                        type="button"
+                                        disabled={twoFaBusy || twoFaCode.length < 6}
+                                        onClick={handleConfirm2fa}
+                                        className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
+                                      >
+                                        {isAr ? 'تفعيل 2FA' : 'Enable 2FA'}
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="space-y-2">
+                                <div className="flex gap-2">
+                                  <input
+                                    type="tel"
+                                    value={twoFaPhone}
+                                    onChange={(e) => setTwoFaPhone(e.target.value)}
+                                    placeholder="+962 7X XXX XXXX"
+                                    className="flex-1 rounded-xl bg-zinc-900 border border-zinc-700 px-3 py-2 text-xs text-white font-mono"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={twoFaBusy}
+                                    onClick={handleSetup2fa}
+                                    className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer shrink-0"
+                                  >
+                                    {twoFaReady ? (isAr ? 'إعادة إرسال' : 'Resend') : isAr ? 'إرسال كود واتساب' : 'Send WhatsApp OTP'}
+                                  </button>
+                                </div>
+                                {twoFaReady && (
+                                  <div className="flex items-center gap-2">
+                                    <input
+                                      value={twoFaCode}
+                                      onChange={(e) => setTwoFaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                                      placeholder={isAr ? 'أدخل كود واتساب (6 أرقام)' : 'Enter 6-digit WhatsApp code'}
+                                      className="flex-1 rounded-xl bg-zinc-900 border border-zinc-700 px-3 py-2 text-xs text-white font-mono tracking-widest"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={twoFaBusy || twoFaCode.length < 6}
+                                      onClick={handleConfirm2fa}
+                                      className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
+                                    >
+                                      {isAr ? 'تأكيد 2FA' : 'Verify 2FA'}
+                                    </button>
+                                  </div>
+                                )}
+                                {twoFaDevHint && (
+                                  <div className="text-[11px] text-zinc-400 font-mono">
+                                    {isAr ? `كود واتساب التجريبي: ${twoFaDevHint}` : `Local WhatsApp test code: ${twoFaDevHint}`}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </>
+                  )}
+
+                  {/* LIVE CAMERA SELFIE CAPTURE (STRICTLY CAMERA — NO FILE UPLOAD!) */}
+                  <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 text-xs font-bold text-white">
+                        <Camera className="w-4 h-4 text-violet-400" />
+                        <span>
+                          {isStudioKyb
+                            ? isAr
+                              ? 'سيلفي مباشر بالكاميرا للمفوّض بالتوقيع (مطلوب)'
+                              : 'Live Camera Selfie of Authorized Representative (Required)'
+                            : isAr
+                            ? 'أخذ سيلفي مباشر بالكاميرا للتحقق من الهوية (مطلوب)'
+                            : 'Take Live Camera Selfie for Identity Match (Required)'}
+                        </span>
+                      </div>
+                      {!cameraOpen && !selfiePreviewUrl && (
+                        <button
+                          type="button"
+                          onClick={startLiveCamera}
+                          className="px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          {isAr ? 'فتح الكاميرا وأخذ سيلفي' : 'Open Camera & Take Selfie'}
+                        </button>
+                      )}
+                    </div>
+
+                    {cameraErr && (
+                      <div className="text-xs text-rose-400">{cameraErr}</div>
+                    )}
+
+                    {cameraOpen && (
+                      <div className="space-y-3 flex flex-col items-center">
+                        <div className="relative w-60 h-72 rounded-2xl overflow-hidden border border-zinc-800 bg-black flex items-center justify-center">
+                          <video
+                            ref={videoRef}
+                            autoPlay
+                            playsInline
+                            muted
+                            className="w-full h-full object-cover scale-x-[-1]"
+                          />
+                          {/* Real-time Smart Oval Face Guide */}
+                          <div
+                            className={`pointer-events-none absolute w-40 h-52 rounded-[50%] border-2 transition-colors duration-300 ${
+                              faceDetectedOk
+                                ? 'border-emerald-400 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]'
+                                : 'border-amber-400 border-dashed shadow-[0_0_0_9999px_rgba(0,0,0,0.55)]'
+                            }`}
+                          />
+                        </div>
+                        {faceHint && (
+                          <div className={`text-xs font-bold text-center ${faceDetectedOk ? 'text-emerald-400' : 'text-amber-400'}`}>
+                            {faceHint}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={!faceDetectedOk}
+                            onClick={captureLiveSelfie}
+                            className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5"
+                          >
+                            <Camera className="w-4 h-4" />
+                            {isAr ? 'التقاط السيلفي الآن' : 'Capture Live Selfie'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={stopCamera}
+                            className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold cursor-pointer"
+                          >
+                            {isAr ? 'إلغاء' : 'Cancel'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {selfiePreviewUrl && !cameraOpen && (
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={selfiePreviewUrl}
+                            alt="Live Selfie"
+                            className="w-16 h-16 rounded-full object-cover border-2 border-emerald-500"
+                          />
+                          <div className="text-xs">
+                            <div className="font-bold text-emerald-400">
+                              {isAr ? '✓ تم التقاط السيلفي المباشر بنجاح' : '✓ Live Selfie Captured'}
+                            </div>
+                            <div className="text-[11px] text-zinc-400">
+                              {isAr ? 'لقطة كاميرا مباشرة جاهزة للمطابقة' : 'Live camera capture ready for matching'}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelfieFile(null);
+                            setSelfiePreviewUrl(null);
+                            startLiveCamera();
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          {isAr ? 'إعادة الالتقاط' : 'Retake'}
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer pt-1">
@@ -540,23 +1357,42 @@ export const CreditsKycPanel: React.FC<CreditsKycPanelProps> = ({
                       type="checkbox"
                       checked={voiceConsent}
                       onChange={(e) => setVoiceConsent(e.target.checked)}
-                      className="mt-0.5 accent-emerald-500"
+                      className="mt-0.5 accent-violet-500"
                       required
                     />
                     <span>
-                      {isAr
-                        ? 'أقرّ بأنني أملك الحقوق القانونية الكاملة لصوتي وصورتي، وأفوّض DomTak.ai بحماية هويتي ومنع أي استنساخ غير مصرح به.'
-                        : 'I confirm I hold full legal rights to my voice/likeness and authorize DomTak.ai to verify my identity and prevent unauthorized cloning.'}
+                      {isStudioKyb
+                        ? isAr
+                          ? 'أقرّ بأنني المفوّض القانوني عن شركة الإنتاج / الاستوديو المذكورة أعلاه، وأن كافة بيانات السجل التجاري والدومين الرسمي صحيحة.'
+                          : 'I confirm I am an authorized representative of this Studio / Label and all commercial registry and domain details are accurate.'
+                        : isAr
+                        ? 'أقرّ بصحة بيانات هويتي القانونية وأفوّض منصة DomTak.ai بمراجعتها وتوثيق حسابي.'
+                        : 'I confirm my identity details are accurate and authorize DomTak.ai to verify my account.'}
                     </span>
                   </label>
+
+                  <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-[11px] text-zinc-400 leading-relaxed flex items-start gap-2">
+                    <ShieldCheck className="w-4 h-4 text-violet-400 shrink-0 mt-0.5" />
+                    <span>
+                      {isAr
+                        ? 'سياسة عدم الاحتفاظ بالصور (Zero-Retention): يتم حذف صورة الوثيقة والسيلفي تلقائياً وفوراً بمجرد انتهاء التحقق، ولا تحتفظ منصة دُم تَك بأي نسخ من صور الهويات أو القياسات الحيوية على سيرفراتها.'
+                        : 'Zero-Retention Privacy Policy: ID documents and live selfies are permanently purged immediately upon verification decision. DomTak never retains raw ID or biometric photos.'}
+                    </span>
+                  </div>
 
                   <button
                     type="submit"
                     disabled={submittingKyc}
-                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-black text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >
                     {submittingKyc ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-                    {isAr ? 'إرسال طلب التوثيق (KYC)' : 'Submit KYC Verification'}
+                    {isStudioKyb
+                      ? isAr
+                        ? 'إرسال طلب توثيق الاستوديو (Label KYB)'
+                        : 'Submit Studio Label Verification (KYB)'
+                      : isAr
+                      ? 'إرسال طلب توثيق الحساب (KYC)'
+                      : 'Submit Creator Verification (KYC)'}
                   </button>
                 </form>
               )}

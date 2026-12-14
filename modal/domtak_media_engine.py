@@ -37,6 +37,7 @@ BOOSTATI_HF_VOL = modal.Volume.from_name("boostati-hf-cache", create_if_missing=
 QWEN_CACHE_VOL = modal.Volume.from_name("postati-qwen-cache", create_if_missing=False)
 AUDIO_SEP_VOL = modal.Volume.from_name("evinti-hf-cache", create_if_missing=False)
 DEMUCS_VOL = modal.Volume.from_name("postati-demucs-cache", create_if_missing=False)
+MAPS_CAPSULES_VOL = modal.Volume.from_name("evinti-melodic-maps-v1", create_if_missing=False)
 DOMTAK_OUT_VOL = modal.Volume.from_name("domtak-engine-out", create_if_missing=True)
 
 ENGINE_VOLUMES = {
@@ -46,6 +47,7 @@ ENGINE_VOLUMES = {
     "/models/qwen_cache": QWEN_CACHE_VOL.read_only(),
     "/models/audio_sep": AUDIO_SEP_VOL.read_only(),
     "/models/demucs": DEMUCS_VOL.read_only(),
+    "/maps": MAPS_CAPSULES_VOL.read_only(),
     "/domtak_out": DOMTAK_OUT_VOL,
 }
 
@@ -358,11 +360,14 @@ def run_flux_image(
     return {"jobId": job_id, "model": repo, "license": "Apache-2.0", "outputPath": str(out_path), "width": width, "height": height}
 
 
+_CHATTERBOX_MODEL_CACHE = None
+
+
 @app.function(
     image=tts_image,
-    gpu="T4",
+    gpu="A100",
     volumes=ENGINE_VOLUMES,
-    scaledown_window=60,
+    scaledown_window=180,
     timeout=600,
 )
 def run_voice_clone_tts(
@@ -371,24 +376,46 @@ def run_voice_clone_tts(
     language_id: str = "ar",
     add_concert_reverb: bool = True,
     job_id: str = "",
+    exaggeration: float = 0.55,
+    cfg_weight: float = 0.5,
 ) -> dict:
     """
-    Zero-Shot Multilingual Voice Clone (Chatterbox Multilingual TTS) for authorized DomTak AI Artists.
-    Clones the artist's voice from their clean `lead_vocal.wav` so they can speak live to fans in their exact voice!
+    Zero-Shot Multilingual Voice Clone (Chatterbox Multilingual TTS) on A100.
+    Loads 100% OFFLINE from already-cached `/models/boostati_hf/hf` + keeps model hot in GPU RAM!
     """
+    global _CHATTERBOX_MODEL_CACHE
     import torchaudio as ta
     from chatterbox.mtl_tts import ChatterboxMultilingualTTS
 
-    os.environ["HF_HOME"] = "/domtak_out/tts_cache"
+    DOMTAK_OUT_VOL.reload()
+    os.environ["HF_HOME"] = "/models/boostati_hf/hf"
+    os.environ["HF_HUB_OFFLINE"] = "1"
     job_id = job_id or f"tts-{uuid.uuid4().hex[:8]}"
 
-    model = ChatterboxMultilingualTTS.from_pretrained(device="cuda")
+    if _CHATTERBOX_MODEL_CACHE is None:
+        _CHATTERBOX_MODEL_CACHE = {}
+
+    cache_key = "ar_lahgtna" if str(language_id).lower() == "ar" else "multi"
+    if cache_key not in _CHATTERBOX_MODEL_CACHE:
+        repo_folder = "models--oddadmix--lahgtna-chatterbox-v1" if cache_key == "ar_lahgtna" else "models--ResembleAI--chatterbox"
+        try:
+            snap = _resolve_hf_snapshot("/models/boostati_hf/hf/hub", repo_folder)
+            _CHATTERBOX_MODEL_CACHE[cache_key] = ChatterboxMultilingualTTS.from_local(snap, device="cuda")
+        except Exception:
+            try:
+                snap = _resolve_hf_snapshot("/models/boostati_hf/hf/hub", "models--ResembleAI--chatterbox")
+                _CHATTERBOX_MODEL_CACHE[cache_key] = ChatterboxMultilingualTTS.from_local(snap, device="cuda")
+            except Exception:
+                os.environ["HF_HUB_OFFLINE"] = "0"
+                _CHATTERBOX_MODEL_CACHE[cache_key] = ChatterboxMultilingualTTS.from_pretrained(device="cuda")
+
+    model = _CHATTERBOX_MODEL_CACHE[cache_key]
     wav = model.generate(
         text,
         audio_prompt_path=ref_audio_path,
         language_id=language_id,
-        exaggeration=0.6,
-        cfg_weight=0.5,
+        exaggeration=float(exaggeration),
+        cfg_weight=float(cfg_weight),
     )
 
     out_dir = Path("/domtak_out/voice_clones")
@@ -525,11 +552,14 @@ def run_flux_kontext(
     }
 
 
+_CHATTERBOX_MODEL_CACHE = None
+
+
 @app.function(
     image=tts_image,
-    gpu="T4",
+    gpu="A100",
     volumes=ENGINE_VOLUMES,
-    scaledown_window=60,
+    scaledown_window=180,
     timeout=600,
 )
 def run_voice_clone_tts(
@@ -538,24 +568,46 @@ def run_voice_clone_tts(
     language_id: str = "ar",
     add_concert_reverb: bool = True,
     job_id: str = "",
+    exaggeration: float = 0.55,
+    cfg_weight: float = 0.5,
 ) -> dict:
     """
-    Zero-Shot Multilingual Voice Clone (Chatterbox Multilingual TTS) for authorized DomTak AI Artists.
-    Clones the artist's voice from their clean `lead_vocal.wav` so they can speak live to fans in their exact voice!
+    Zero-Shot Multilingual Voice Clone (Chatterbox Multilingual TTS) on A100.
+    Loads 100% OFFLINE from already-cached `/models/boostati_hf/hf` + keeps model hot in GPU RAM!
     """
+    global _CHATTERBOX_MODEL_CACHE
     import torchaudio as ta
     from chatterbox.mtl_tts import ChatterboxMultilingualTTS
 
-    os.environ["HF_HOME"] = "/domtak_out/tts_cache"
+    DOMTAK_OUT_VOL.reload()
+    os.environ["HF_HOME"] = "/models/boostati_hf/hf"
+    os.environ["HF_HUB_OFFLINE"] = "1"
     job_id = job_id or f"tts-{uuid.uuid4().hex[:8]}"
 
-    model = ChatterboxMultilingualTTS.from_pretrained(device="cuda")
+    if _CHATTERBOX_MODEL_CACHE is None:
+        _CHATTERBOX_MODEL_CACHE = {}
+
+    cache_key = "ar_lahgtna" if str(language_id).lower() == "ar" else "multi"
+    if cache_key not in _CHATTERBOX_MODEL_CACHE:
+        repo_folder = "models--oddadmix--lahgtna-chatterbox-v1" if cache_key == "ar_lahgtna" else "models--ResembleAI--chatterbox"
+        try:
+            snap = _resolve_hf_snapshot("/models/boostati_hf/hf/hub", repo_folder)
+            _CHATTERBOX_MODEL_CACHE[cache_key] = ChatterboxMultilingualTTS.from_local(snap, device="cuda")
+        except Exception:
+            try:
+                snap = _resolve_hf_snapshot("/models/boostati_hf/hf/hub", "models--ResembleAI--chatterbox")
+                _CHATTERBOX_MODEL_CACHE[cache_key] = ChatterboxMultilingualTTS.from_local(snap, device="cuda")
+            except Exception:
+                os.environ["HF_HUB_OFFLINE"] = "0"
+                _CHATTERBOX_MODEL_CACHE[cache_key] = ChatterboxMultilingualTTS.from_pretrained(device="cuda")
+
+    model = _CHATTERBOX_MODEL_CACHE[cache_key]
     wav = model.generate(
         text,
         audio_prompt_path=ref_audio_path,
         language_id=language_id,
-        exaggeration=0.6,
-        cfg_weight=0.5,
+        exaggeration=float(exaggeration),
+        cfg_weight=float(cfg_weight),
     )
 
     out_dir = Path("/domtak_out/voice_clones")
@@ -1001,6 +1053,138 @@ def run_ltx_character_lora_trainer(
     }
 
 
+rvc_image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("ffmpeg")
+    .pip_install(
+        "torch",
+        "torchaudio",
+        "transformers>=4.45.0",
+        "librosa",
+        "soundfile",
+        "numpy",
+    )
+    .add_local_file(
+        str(Path(__file__).resolve().parent / "domtak_rvc48k_mit_arch.py"),
+        remote_path="/root/domtak_rvc48k_mit_arch.py",
+    )
+)
+
+_RVC_CV_CACHE = None
+_RVC_NETG_CACHE = {}
+
+
+@app.function(
+    image=rvc_image,
+    gpu="A100",
+    volumes=ENGINE_VOLUMES,
+    scaledown_window=180,
+    timeout=600,
+)
+def run_rvc48k_capsule_convert(
+    input_audio_path: str,
+    capsule_pt_path: str,
+    pitch_shift: float = 0.0,
+    index_rate: float = 0.35,
+    auto_pitch_match: bool = True,
+    job_id: str = "",
+) -> dict:
+    """
+    100% MIT Open-Source RVC-v2 48kHz Voice Capsule Converter on A100.
+    Converts live mic acting or guide singing into the character's locked `.pt` capsule (e.g. `/maps/v2_ckpts/mohammad_rvc48k_1500s.pt`).
+    """
+    global _RVC_CV_CACHE, _RVC_NETG_CACHE
+    import sys
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+    import soundfile as sf
+    import librosa
+    from transformers import AutoModel
+
+    if "/root" not in sys.path:
+        sys.path.insert(0, "/root")
+    from domtak_rvc48k_mit_arch import SynthesizerTrnMs768NSFsid, f0_hz_to_rvc_coarse
+
+    DOMTAK_OUT_VOL.reload()
+    os.environ["HF_HOME"] = "/tmp/rvc_hf_cache"
+    os.environ["HF_HUB_DISABLE_XET"] = "1"
+    job_id = job_id or f"rvc-{uuid.uuid4().hex[:8]}"
+    device = "cuda"
+
+    if _RVC_CV_CACHE is None:
+        _RVC_CV_CACHE = AutoModel.from_pretrained("lengyue233/content-vec-best").to(device).eval()
+
+    if capsule_pt_path not in _RVC_NETG_CACHE:
+        ck = torch.load(capsule_pt_path, map_location="cpu", weights_only=False)
+        net_g = SynthesizerTrnMs768NSFsid()
+        sd = {k: v.float() for k, v in ck["net_g_fp16"].items()}
+        net_g.load_state_dict(sd, strict=True)
+        net_g.to(device).eval()
+        cv_bank = ck.get("cv_bank_fp16")
+        if cv_bank is not None:
+            cv_bank = F.normalize(cv_bank.float().to(device), dim=-1)
+        _RVC_NETG_CACHE[capsule_pt_path] = {
+            "net_g": net_g,
+            "f0_median": float(ck.get("f0_median", 145.0)),
+            "sr": int(ck.get("sr", 48000)),
+            "cv_bank": cv_bank,
+            "name": str(ck.get("name", Path(capsule_pt_path).stem)),
+        }
+    cap = _RVC_NETG_CACHE[capsule_pt_path]
+
+    wav16, _ = librosa.load(input_audio_path, sr=16000, mono=True)
+    wav16 = wav16.astype(np.float32)
+
+    with torch.no_grad():
+        inp = torch.from_numpy(wav16).unsqueeze(0).to(device)
+        feats = _RVC_CV_CACHE(inp).last_hidden_state
+        if cap["cv_bank"] is not None and index_rate > 0:
+            q = F.normalize(feats[0], dim=-1)
+            sims = torch.matmul(q, cap["cv_bank"].T)
+            top_vals, top_idx = torch.topk(sims, k=min(8, cap["cv_bank"].shape[0]), dim=-1)
+            weights = torch.softmax(top_vals * 10.0, dim=-1).unsqueeze(-1)
+            retrieved = (cap["cv_bank"][top_idx] * weights).sum(dim=1).unsqueeze(0)
+            feats = (1.0 - float(index_rate)) * feats + float(index_rate) * retrieved
+        feats100 = F.interpolate(feats.transpose(1, 2), scale_factor=2, mode="nearest").transpose(1, 2)
+
+    f0_raw, _, _ = librosa.pyin(wav16, fmin=55.0, fmax=600.0, sr=16000, frame_length=1024, hop_length=160)
+    f0 = np.nan_to_num(f0_raw, nan=0.0).astype(np.float32)
+    voiced = f0 > 55.0
+    if auto_pitch_match and np.any(voiced) and abs(float(pitch_shift)) < 0.01:
+        src_med = float(np.median(f0[voiced]))
+        ratio = np.clip(cap["f0_median"] / max(src_med, 60.0), 0.65, 1.55)
+        f0[voiced] = f0[voiced] * ratio
+    elif abs(float(pitch_shift)) >= 0.01:
+        f0[voiced] = f0[voiced] * (2.0 ** (float(pitch_shift) / 12.0))
+
+    L = min(feats100.shape[1], len(f0))
+    feats100 = feats100[:, :L, :]
+    f0 = f0[:L]
+    pitch_coarse = torch.from_numpy(f0_hz_to_rvc_coarse(f0)).unsqueeze(0).to(device)
+    pitch_f = torch.from_numpy(f0).unsqueeze(0).to(device)
+    lengths = torch.tensor([L], dtype=torch.long, device=device)
+    sid = torch.tensor([0], dtype=torch.long, device=device)
+
+    with torch.no_grad():
+        audio_out = cap["net_g"].infer(feats100, lengths, pitch_coarse, pitch_f, sid, noise_scale=0.45)
+        audio_np = audio_out.squeeze().cpu().numpy().astype(np.float32)
+
+    out_dir = Path("/domtak_out/voice_clones")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_wav = out_dir / f"{job_id}_rvc48k.wav"
+    sf.write(str(out_wav), audio_np, cap["sr"])
+    DOMTAK_OUT_VOL.commit()
+
+    return {
+        "jobId": job_id,
+        "status": "completed",
+        "outputPath": str(out_wav),
+        "capsuleName": cap["name"],
+        "sr": cap["sr"],
+    }
+
+
 # ---------------------------------------------------------------------------
 # 5. FASTAPI GATEWAY (CPU-only, Scale-to-Zero)
 # ---------------------------------------------------------------------------
@@ -1150,6 +1334,23 @@ def fastapi_app():
             d["refAudioPath"],
             d.get("languageId", "ar"),
             bool(d.get("addConcertReverb", True)),
+            job_id,
+            float(d.get("exaggeration", 0.55)),
+            float(d.get("cfgWeight", 0.5)),
+        )
+        return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}
+
+    @web.post("/voice/rvc-convert")
+    async def voice_rvc_convert_endpoint(request: Request, authorization: Optional[str] = Header(default=None)):
+        verify_secret(authorization)
+        d = await request.json()
+        job_id = d.get("jobId") or f"rvc-{uuid.uuid4().hex[:8]}"
+        call = run_rvc48k_capsule_convert.spawn(
+            d["inputAudioPath"],
+            d["capsulePath"],
+            float(d.get("pitchShift", 0.0)),
+            float(d.get("indexRate", 0.35)),
+            bool(d.get("autoPitchMatch", True)),
             job_id,
         )
         return {"ok": True, "jobId": job_id, "modalCallId": call.object_id, "status": "queued"}

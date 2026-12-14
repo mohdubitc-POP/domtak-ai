@@ -8,8 +8,16 @@ client/dist/
 
 # Local SQLite database & uploaded media binaries
 server/data/*.db
+server/data/*.db-wal
+server/data/*.db-shm
 server/data/*.json
+server/data/.domtak_local_master_key
 server/uploads/
+
+# Python & TS caches
+**/__pycache__/
+*.pyc
+client/tsconfig.tsbuildinfo
 
 # Environment & Secrets
 .env

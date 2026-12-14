@@ -91,22 +91,24 @@ function persistBatch(batch) {
  * Slices an exact per-shot audio window (startSec -> startSec + durationSec)
  * and normalizes MP3 / M4A / WAV into clean 48kHz PCM WAV for frame-accurate LTX 2.5 lip-sync & beat-lock.
  */
-export async function sliceAudioForShot({ audioPath, startSec = 0, durationSec = 8, outPath }) {
+export async function sliceAudioForShot({ audioPath, startSec = 0, durationSec = 8, outPath, normalizeForLipSync = false }) {
   if (!audioPath || !fs.existsSync(audioPath)) return null;
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   const safeStart = Math.max(0, Number(startSec) || 0);
   const safeDur = Math.max(2, Math.min(12, Number(durationSec) || 8));
-  await execFileAsync('ffmpeg', [
+  const args = [
     '-y',
     '-ss', String(safeStart),
     '-t', String(safeDur),
     '-i', audioPath,
-    '-vn',
-    '-acodec', 'pcm_s16le',
-    '-ar', '48000',
-    '-ac', '2',
-    outPath
-  ]);
+    '-vn'
+  ];
+  if (normalizeForLipSync) {
+    // Rule #41: Light noise gate + -14 LUFS normalization keeps syllable valleys razor-sharp for LTX-2.5 A2VidTwoStage!
+    args.push('-af', 'agate=threshold=0.018:ratio=4:attack=10:release=80,loudnorm=I=-14:TP=-1.5:LRA=11');
+  }
+  args.push('-acodec', 'pcm_s16le', '-ar', '48000', '-ac', '2', outPath);
+  await execFileAsync('ffmpeg', args);
   return fs.existsSync(outPath) ? outPath : null;
 }
 
@@ -523,7 +525,8 @@ export function startAutoDirectorBatch({
               audioPath: pack.audioAsset.localPath,
               startSec: s.audioStartSec,
               durationSec: s.durationSec,
-              outPath: outWav
+              outPath: outWav,
+              normalizeForLipSync: Boolean(s.isLipSync)
             });
           } catch (sliceErr) {
             console.warn(`[CINA] Audio slice failed for shot #${s.shotNumber}:`, sliceErr?.message);

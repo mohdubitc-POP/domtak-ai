@@ -10,13 +10,15 @@ interface StudioSeriesTaksManagerProps {
   artists: Artist[];
   activeArtistId?: string;
   hideSeries?: boolean;
+  lockArtist?: boolean;
 }
 
 export const StudioSeriesTaksManager: React.FC<StudioSeriesTaksManagerProps> = ({
   lang,
   artists,
   activeArtistId = '',
-  hideSeries = false
+  hideSeries = false,
+  lockArtist = false
 }) => {
   const ar = lang === 'ar';
   const [selectedCreatorId, setSelectedCreatorId] = useState<string>(activeArtistId || artists[0]?.id || '');
@@ -147,26 +149,28 @@ export const StudioSeriesTaksManager: React.FC<StudioSeriesTaksManagerProps> = (
 
   return (
     <div className="space-y-6">
-      {/* Creator / Artist Dropdown Selector (DomTak Custom Theme) */}
-      <div className="rounded-2xl bg-zinc-900/85 border border-zinc-800 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="text-xs font-bold text-zinc-200">
-          {ar ? 'النشر باسم الفنان / الاستوديو:' : 'Publishing As Artist / Studio:'}
+      {/* Creator / Artist Dropdown Selector (Hidden when already locked inside an Artist's page!) */}
+      {!lockArtist && (
+        <div className="rounded-2xl bg-zinc-900/85 border border-zinc-800 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs font-bold text-zinc-200">
+            {ar ? 'النشر باسم الفنان / الاستوديو:' : 'Publishing As Artist / Studio:'}
+          </div>
+          <div className="sm:w-72">
+            <DomTakSelect
+              dir={ar ? 'rtl' : 'ltr'}
+              value={selectedCreatorId || primaryCreator.id}
+              onChange={setSelectedCreatorId}
+              searchable
+              options={artists.map((a) => ({
+                value: a.id,
+                label: a.name,
+                sublabel: a.handle,
+                keywords: `${a.name} ${a.handle}`
+              }))}
+            />
+          </div>
         </div>
-        <div className="sm:w-72">
-          <DomTakSelect
-            dir={ar ? 'rtl' : 'ltr'}
-            value={selectedCreatorId || primaryCreator.id}
-            onChange={setSelectedCreatorId}
-            searchable
-            options={artists.map((a) => ({
-              value: a.id,
-              label: a.name,
-              sublabel: a.handle,
-              keywords: `${a.name} ${a.handle}`
-            }))}
-          />
-        </div>
-      </div>
+      )}
 
       {statusMsg && (
         <div className="p-3.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold flex items-center gap-2">

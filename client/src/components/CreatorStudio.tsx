@@ -25,7 +25,12 @@ import {
   Fingerprint,
   MessageSquare,
   ExternalLink,
-  Edit3
+  Edit3,
+  Disc3,
+  Music2,
+  Flame,
+  Wand2,
+  Bell
 } from 'lucide-react';
 import type { Artist, AuthUser, DashboardData, RoyaltySplit, Track } from '../types';
 import { createArtist, fetchCreatorAnalytics, requestPayout, updateArtistBranding, uploadTrack } from '../api';
@@ -38,6 +43,11 @@ import { CharacterLoraStudio } from './CharacterLoraStudio';
 import { StudioContentCommentsHub } from './StudioContentCommentsHub';
 import { StudioTeamBrandingHub } from './StudioTeamBrandingHub';
 import { SmartCoverVisualizerStudio } from './SmartCoverVisualizerStudio';
+import { MultiTrackAlbumBuilder } from './MultiTrackAlbumBuilder';
+import { LyriaMusicStudio, type LibrarySongPayload } from './LyriaMusicStudio';
+import { CreditsDualWalletPanel } from './CreditsDualWalletPanel';
+import { CreditsKycPanel } from './CreditsKycPanel';
+import { DomTakPricePill, useDomTakPricing } from './CreditConfirmModal';
 import { DomTakSelect } from './DomTakSelect';
 
 interface CreatorStudioProps {
@@ -60,9 +70,65 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
   onOpenArtistPage
 }) => {
   const ar = lang === 'ar';
-  const [studioTab, setStudioTab] = useState<'analytics' | 'wallet' | 'upload' | 'series_taks' | 'ai_director' | 'auto_director' | 'roster' | 'character_lora' | 'content_comments' | 'team_branding'>(
-    currentUser?.role === 'label' ? 'roster' : 'ai_director'
+  const { prices: studioPrices, balance: studioCreditBalance } = useDomTakPricing();
+  const [studioNotifs, setStudioNotifs] = useState<{ id: string; title: string; body: string; createdAt: string; read?: boolean }[]>(() => {
+    try {
+      const raw = localStorage.getItem('domtak_studio_notifications');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [notifOpen, setNotifOpen] = useState(false);
+
+  useEffect(() => {
+    const onNotif = (ev: Event) => {
+      const d = (ev as CustomEvent)?.detail;
+      if (!d?.title) return;
+      setStudioNotifs((prev) => {
+        if (prev.some((x) => x.id === d.id)) return prev;
+        const next = [{ id: d.id || String(Date.now()), title: d.title, body: d.body || '', createdAt: d.createdAt || new Date().toISOString(), read: false }, ...prev].slice(0, 20);
+        try { localStorage.setItem('domtak_studio_notifications', JSON.stringify(next)); } catch {}
+        return next;
+      });
+    };
+    window.addEventListener('domtak:notification', onNotif);
+    return () => window.removeEventListener('domtak:notification', onNotif);
+  }, []);
+
+  const unreadNotifCount = studioNotifs.filter((n) => !n.read).length;
+  const markAllNotifsRead = () => {
+    setStudioNotifs((prev) => {
+      const next = prev.map((n) => ({ ...n, read: true }));
+      try { localStorage.setItem('domtak_studio_notifications', JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
+  const openCreditsStatement = () => {
+    setFinanceProfileSubTab('finance');
+    setStudioTab('finance_profile');
+    window.setTimeout(() => {
+      document.getElementById('domtak-credits-ledger')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 150);
+  };
+
+  useEffect(() => {
+    const onOpenLedger = () => openCreditsStatement();
+    window.addEventListener('domtak:open-credits-ledger', onOpenLedger);
+    return () => window.removeEventListener('domtak:open-credits-ledger', onOpenLedger);
+  }, []);
+  const [kycModalOpen, setKycModalOpen] = useState(false);
+  // Clean 4-Tab (+ Studio Hub) Global Standard Architecture
+  const [studioTab, setStudioTab] = useState<'overview' | 'create' | 'cina' | 'finance_profile' | 'studio_hub'>(
+    currentUser?.role === 'label' ? 'studio_hub' : 'overview'
   );
+  const [overviewSubTab, setOverviewSubTab] = useState<'analytics' | 'catalog'>('analytics');
+  const [createMode, setCreateMode] = useState<'single' | 'album' | 'tak'>('single');
+  const [pendingAlbumSong, setPendingAlbumSong] = useState<LibrarySongPayload | null>(null);
+  const [pendingCinaSong, setPendingCinaSong] = useState<LibrarySongPayload | null>(null);
+  const [cinaSubTab, setCinaSubTab] = useState<'director' | 'character' | 'lyria'>('director');
+  const [financeProfileSubTab, setFinanceProfileSubTab] = useState<'finance' | 'profile'>('finance');
+  const [studioHubSubTab, setStudioHubSubTab] = useState<'roster' | 'series'>('roster');
   const myStudio = currentUser?.artistId ? artists.find((a) => a.id === currentUser.artistId) || null : null;
   const [analytics, setAnalytics] = useState<{
     byMode: { audio: number; video: number; car_mode: number };
@@ -89,9 +155,23 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
   } | null>(null);
 
   // Global Active Artist Switcher (syncs Analytics, Earnings/Wallet, Upload, Content, Channel Edit)
-  const [activeStudioArtistId, setActiveStudioArtistId] = useState<string>('');
+  // Clean 3-role separation: Studio accounts manage their Studio + Roster; Individual Creators stay strictly in their own Creator page!
+  const studioAccountEntity = artists.find((a) => a.accountType === 'ai_label') || null;
+  const isStandaloneCreatorAccount = currentUser?.role === 'artist' && !studioAccountEntity;
+  const [activeStudioArtistId, setActiveStudioArtistId] = useState<string>(() =>
+    currentUser?.role === 'artist' && !artists.some((a) => a.accountType === 'ai_label')
+      ? artists.find((a) => a.ownerUserId === currentUser.id)?.id || artists[0]?.id || ''
+      : ''
+  );
   const activeStudioArtist = artists.find((a) => a.id === activeStudioArtistId) || null;
   const isIndividualArtistView = Boolean(activeStudioArtist && activeStudioArtist.accountType !== 'ai_label');
+
+  useEffect(() => {
+    if (isStandaloneCreatorAccount && !activeStudioArtistId && artists.length > 0) {
+      const own = artists.find((a) => a.ownerUserId === currentUser?.id) || artists[0];
+      if (own) setActiveStudioArtistId(own.id);
+    }
+  }, [isStandaloneCreatorAccount, activeStudioArtistId, artists.length, currentUser?.id]);
 
   useEffect(() => {
     fetchCreatorAnalytics(activeStudioArtistId || undefined)
@@ -168,9 +248,13 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
       setArtistId(nextId);
       setPayoutArtistId(nextId);
     }
-    // Standalone artists do NOT have Studio Roster — keep Taks (9:16) ALWAYS available!
-    if (chosen && chosen.accountType !== 'ai_label' && studioTab === 'roster') {
-      setStudioTab('analytics');
+    // Standalone artists do NOT have Studio Roster/Series hub — switch cleanly to Overview
+    if (chosen && chosen.accountType !== 'ai_label' && studioTab === 'studio_hub') {
+      setStudioTab('overview');
+    }
+    // Studio Overview ("All Studio Artists") does NOT show per-artist Single/Album/Tak upload tab
+    if ((!chosen || chosen.accountType === 'ai_label') && studioTab === 'create') {
+      setStudioTab('studio_hub');
     }
   };
   const [genre, setGenre] = useState('Pop');
@@ -449,53 +533,273 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
 
   return (
     <div className="space-y-8 pb-10">
-      {/* Header Banner */}
-      <div className="rounded-2xl bg-gradient-to-r from-violet-950/70 via-zinc-900 to-emerald-950/60 border border-zinc-800 p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-semibold text-violet-300 uppercase tracking-wider">
-            <Sparkles className="w-4 h-4" />
-            {ar ? 'استوديو صناع المحتوى والأرباح — دُم تَك.ai' : 'DomTak.ai Pro Creator Studio & Monetization Hub'}
-          </div>
-          <h1 className="text-2xl md:text-3xl font-bold text-white mt-1">
-            {ar ? 'ارفع الصوت والفيديو الكامل وحقق أرباحك مباشرة' : 'Upload Audio / Full Video & Earn Directly'}
-          </h1>
-          <p className="text-sm text-zinc-400 mt-1">
-            {ar
-              ? 'جميع المدفوعات والأرباح تتم على الويب (0% عمولة متاجر). أي فيديو ترفعه يُستخرج منه صوت خفيف تلقائياً لوضع السيارة.'
-              : 'All payments & payouts happen on the Web Platform (0% App Store tax). Uploaded videos automatically extract a lightweight Audio-Only stream for Car Mode.'}
-          </p>
-        </div>
-        <div className="flex flex-col items-start md:items-end gap-1.5 shrink-0">
-          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 border border-zinc-700 text-xs text-zinc-300">
-            <ShieldCheck className="w-4 h-4 text-amber-400" />
-            {ar ? 'ربط منصة التوثيق والهوية:' : 'Identity Verification Link:'}{' '}
-            <strong className="text-amber-300">{ar ? 'جاهز للمرحلة 3' : 'Phase 3 Ready'}</strong>
-          </span>
-          <span className="text-[11px] text-zinc-500">
-            {ar ? 'سحب أرباح عالمي محمي مباشرة عبر دُم تَك' : 'Protected Global Creator Payouts via DomTak'}
-          </span>
-        </div>
-      </div>
-
-      {/* GLOBAL STANDARD: Active Artist / Channel Switcher Bar (Syncs All Studio Tabs) */}
-      <div
-        dir={ar ? 'rtl' : 'ltr'}
-        className="rounded-2xl bg-zinc-900/90 border border-violet-500/30 p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-lg"
-      >
-        <div className="flex items-center gap-3 flex-wrap">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-violet-600 to-cyan-600 overflow-hidden shrink-0 flex items-center justify-center border border-white/15">
-            {activeStudioArtist?.avatarUrl ? (
-              <img src={activeStudioArtist.avatarUrl} alt={activeStudioArtist.name} className="w-full h-full object-cover" />
+      {/* CONTEXTUAL HERO HEADER: Dedicated Artist Workspace Banner when an Artist is selected, or Studio Banner in Overview */}
+      {isIndividualArtistView && activeStudioArtist ? (
+        <div
+          dir={ar ? 'rtl' : 'ltr'}
+          className="relative rounded-2xl border border-violet-500/35 bg-zinc-900 shadow-2xl"
+        >
+          {/* Artist 16:9 Cover Backdrop (overflow-hidden ONLY on cover strip so dropdown NEVER clips!) */}
+          <div className="relative h-36 sm:h-44 w-full rounded-t-2xl bg-gradient-to-r from-violet-950 via-zinc-900 to-cyan-950 overflow-hidden">
+            {activeStudioArtist.bannerUrl ? (
+              <img
+                src={activeStudioArtist.bannerUrl}
+                alt={activeStudioArtist.name}
+                className="w-full h-full object-cover"
+              />
             ) : (
-              <Users className="w-5 h-5 text-white" />
+              <div className={`w-full h-full bg-gradient-to-r ${activeStudioArtist.avatarGradient} opacity-75`} />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/25 to-transparent" />
+          </div>
+
+          {/* Top-End Persistent Credits Balance + Artist Switcher (outside overflow-hidden so menu floats cleanly!) */}
+          <div className="absolute top-3 right-3 flex items-center gap-2 flex-wrap z-30">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setNotifOpen((v) => !v);
+                  if (!notifOpen) markAllNotifsRead();
+                }}
+                className="relative inline-flex items-center justify-center w-9 h-9 rounded-xl bg-zinc-950/90 hover:bg-zinc-900 border border-zinc-700 text-zinc-200 shadow-lg cursor-pointer transition"
+                title={ar ? 'الإشعارات' : 'Notifications'}
+              >
+                <Bell className="w-4 h-4 text-violet-400" />
+                {unreadNotifCount > 0 && (
+                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-emerald-500 text-[10px] font-extrabold text-zinc-950 flex items-center justify-center animate-pulse">
+                    {unreadNotifCount}
+                  </span>
+                )}
+              </button>
+              {notifOpen && (
+                <div className="absolute right-0 mt-2 w-80 rounded-2xl bg-zinc-950 border border-zinc-700 shadow-2xl p-3 space-y-2 z-50">
+                  <div className="flex items-center justify-between text-xs font-extrabold text-white px-1">
+                    <span>{ar ? 'إشعارات الاستوديو' : 'Studio Notifications'}</span>
+                    <button type="button" onClick={() => setNotifOpen(false)} className="text-zinc-400 hover:text-white cursor-pointer">✕</button>
+                  </div>
+                  {studioNotifs.length === 0 ? (
+                    <div className="text-[11px] text-zinc-400 py-4 text-center">
+                      {ar ? 'لا توجد إشعارات جديدة حالياً.' : 'No notifications yet.'}
+                    </div>
+                  ) : (
+                    <div className="max-h-60 overflow-y-auto space-y-1.5">
+                      {studioNotifs.map((n) => (
+                        <div key={n.id} className="rounded-xl bg-zinc-900 border border-zinc-800 p-2.5 text-start">
+                          <div className="text-xs font-bold text-emerald-300">{n.title}</div>
+                          {n.body && <div className="text-[11px] text-zinc-300 mt-0.5">{n.body}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={openCreditsStatement}
+              className="domtak-price-pill inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-zinc-950/90 hover:bg-zinc-900 border border-zinc-700 text-xs font-extrabold text-white shadow-lg cursor-pointer transition"
+              title={ar ? 'اضغط لفتح كشف حساب الكريدت (الوارد والصادر) والشحن' : 'Click to open Credits Statement (In/Out) & Top Up'}
+            >
+              <Wallet className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+              <span>
+                {ar ? 'رصيدك:' : 'Credits:'}{' '}
+                {studioCreditBalance !== null ? studioCreditBalance.toLocaleString() : '—'}{' '}
+                {ar ? 'كريدت' : 'cr'}
+              </span>
+              <span className="px-1.5 py-0.5 rounded-md bg-violet-600 text-white text-[10px] font-bold">
+                {ar ? 'كشف الحساب' : 'Ledger'}
+              </span>
+            </button>
+            {!isStandaloneCreatorAccount && (
+            <div className="min-w-[230px]">
+              <DomTakSelect
+                dir={ar ? 'rtl' : 'ltr'}
+                value={activeStudioArtistId}
+                onChange={handleSwitchStudioArtist}
+                searchable
+                options={[
+                  {
+                    value: '',
+                    label: ar
+                      ? `العودة للاستوديو (${myStudio?.name || 'الاستوديو'})`
+                      : `Back to Studio (${myStudio?.name || 'Studio'})`
+                  },
+                  ...artists
+                    .filter((a) => a.accountType !== 'ai_label')
+                    .map((a) => ({
+                      value: a.id,
+                      label: a.name,
+                      sublabel: a.handle,
+                      keywords: `${a.name} ${a.handle} ${a.genre}`
+                    }))
+                ]}
+              />
+            </div>
             )}
           </div>
-          <div className="min-w-0">
-            <div className="text-[11px] font-bold text-violet-300">
-              {ar ? 'الفنان / القناة النشطة في الاستوديو:' : 'Active Artist / Channel Workspace:'}
+
+          {/* Artist Identity Row (clean bg-zinc-900 card surface = pure white in Light Mode, dark in Dark Mode!) */}
+          <div className="px-6 pb-5 pt-4 rounded-b-2xl bg-zinc-900 flex flex-col lg:flex-row lg:items-center justify-between gap-4 relative z-10">
+            <div className="flex items-center gap-4">
+              <div className={`w-20 h-20 sm:w-24 sm:h-24 -mt-14 rounded-2xl bg-gradient-to-br ${activeStudioArtist.avatarGradient} border-4 border-zinc-950 overflow-hidden shrink-0 shadow-xl flex items-center justify-center`}>
+                {activeStudioArtist.avatarUrl ? (
+                  <img src={activeStudioArtist.avatarUrl} alt={activeStudioArtist.name} className="w-full h-full object-cover" />
+                ) : (
+                  <Sparkles className="w-8 h-8 text-white" />
+                )}
+              </div>
+              <div className="pb-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h1 className="text-2xl sm:text-3xl font-extrabold text-white">{activeStudioArtist.name}</h1>
+                  {String(activeStudioArtist.verificationStatus || '').startsWith('verified') && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      {ar ? 'موثّق دُم تَك' : 'Verified on DomTak'}
+                    </span>
+                  )}
+                  {!activeStudioArtist.bannerUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFinanceProfileSubTab('profile');
+                        setStudioTab('finance_profile');
+                      }}
+                      className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-bold hover:bg-amber-500/30 cursor-pointer"
+                    >
+                      {ar ? '+ إضافة غلاف للصفحة' : '+ Add Page Cover'}
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 text-xs text-zinc-400 mt-1 flex-wrap">
+                  <span>{activeStudioArtist.handle}</span>
+                  <span>•</span>
+                  <span>{activeStudioArtist.genre}</span>
+                  {activeStudioArtist.labelId && (() => {
+                    const pStudio = artists.find((x) => x.id === activeStudioArtist.labelId);
+                    return pStudio ? (
+                      <>
+                        <span>•</span>
+                        <span className="text-violet-300 font-semibold">
+                          {ar ? `إنتاج وإدارة: ${pStudio.name}` : `Managed by: ${pStudio.name}`}
+                        </span>
+                      </>
+                    ) : null;
+                  })()}
+                </div>
+              </div>
             </div>
-            <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-              <div className="min-w-[230px]">
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  setArtistId(activeStudioArtist.id);
+                  setCreateMode('single');
+                  setStudioTab('create');
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-extrabold transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {ar ? `عمل جديد لـ ${activeStudioArtist.name}` : `New Release`}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFinanceProfileSubTab('profile');
+                  setStudioTab('finance_profile');
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-100 text-xs font-bold transition cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5 text-cyan-400" />
+                {ar ? 'تعديل الصفحة والغلاف' : 'Edit Profile & Cover'}
+              </button>
+              {onOpenArtistPage && (
+                <button
+                  type="button"
+                  onClick={() => onOpenArtistPage(activeStudioArtist.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs font-bold transition cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  {ar ? 'معاينة للجمهور' : 'Public View'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div
+          dir={ar ? 'rtl' : 'ltr'}
+          className="rounded-2xl border border-zinc-800 bg-zinc-900 shadow-lg relative overflow-visible"
+        >
+          {/* Studio Cover Banner */}
+          <div className="relative h-28 sm:h-32 w-full rounded-t-2xl overflow-hidden bg-gradient-to-r from-zinc-900 via-violet-950/60 to-zinc-900">
+            {myStudio?.bannerUrl && (
+              <img src={myStudio.bannerUrl} alt={myStudio.name} className="w-full h-full object-cover opacity-85" />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/85 via-zinc-950/20 to-transparent" />
+          </div>
+
+          <div className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 -mt-8 relative z-20">
+            <div className="flex items-center gap-4">
+              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-violet-600 border-4 border-zinc-950 overflow-hidden shrink-0 shadow-xl flex items-center justify-center">
+                {myStudio?.avatarUrl ? (
+                  <img src={myStudio.avatarUrl} alt={myStudio.name} className="w-full h-full object-cover" />
+                ) : (
+                  <Building2 className="w-7 h-7 text-white" />
+                )}
+              </div>
+              <div className="pt-4 sm:pt-5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-violet-300 uppercase tracking-wider">
+                  <Building2 className="w-3.5 h-3.5" />
+                  {ar ? 'حساب الاستوديو وشركة الإنتاج — دُم تَك.ai' : 'Production Studio Workspace — DomTak.ai'}
+                </div>
+                <h1 className="text-2xl font-extrabold text-white mt-0.5">
+                  {myStudio ? myStudio.name : ar ? 'لوحة الاستوديو الكاملة' : 'Full Studio Overview'}
+                </h1>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  {ar
+                    ? 'إدارة الاستوديو، الروستر، المسلسلات، والأرباح — أو اختر فناناً من القائمة لإدارة أعماله.'
+                    : 'Manage your Studio, roster, series & revenue — or select a signed artist to manage their releases.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5 flex-wrap pt-2 lg:pt-5">
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotifOpen((v) => !v);
+                    if (!notifOpen) markAllNotifsRead();
+                  }}
+                  className="relative inline-flex items-center justify-center w-9 h-9 rounded-xl bg-zinc-950/90 hover:bg-zinc-900 border border-zinc-700 text-zinc-200 shadow cursor-pointer transition"
+                  title={ar ? 'الإشعارات' : 'Notifications'}
+                >
+                  <Bell className="w-4 h-4 text-violet-400" />
+                  {unreadNotifCount > 0 && (
+                    <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-emerald-500 text-[10px] font-extrabold text-zinc-950 flex items-center justify-center animate-pulse">
+                      {unreadNotifCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={openCreditsStatement}
+                className="domtak-price-pill inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-zinc-950/90 hover:bg-zinc-900 border border-zinc-700 text-xs font-extrabold text-white shadow cursor-pointer transition"
+                title={ar ? 'اضغط لفتح كشف حساب الكريدت (الوارد والصادر) والشحن' : 'Click to open Credits Statement (In/Out) & Top Up'}
+              >
+                <Wallet className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                <span>
+                  {ar ? 'رصيدك:' : 'Credits:'}{' '}
+                  {studioCreditBalance !== null ? studioCreditBalance.toLocaleString() : '—'}{' '}
+                  {ar ? 'كريدت' : 'cr'}
+                </span>
+                <span className="px-1.5 py-0.5 rounded-md bg-violet-600 text-white text-[10px] font-bold">
+                  {ar ? 'كشف الحساب' : 'Ledger'}
+                </span>
+              </button>
+              <div className="min-w-[240px]">
                 <DomTakSelect
                   dir={ar ? 'rtl' : 'ltr'}
                   value={activeStudioArtistId}
@@ -505,231 +809,392 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
                     {
                       value: '',
                       label: ar
-                        ? `كل فناني الاستوديو (${artists.filter((a) => a.accountType !== 'ai_label').length})`
-                        : `All Studio Artists (${artists.filter((a) => a.accountType !== 'ai_label').length})`,
+                        ? `الاستوديو كامل (${artists.filter((a) => a.accountType !== 'ai_label').length} فنانين)`
+                        : `Full Studio (${artists.filter((a) => a.accountType !== 'ai_label').length} Artists)`,
                       sublabel: ar ? 'إحصائيات وأرباح الاستوديو كاملة' : 'Combined studio stats & revenue'
                     },
-                    ...artists.map((a) => ({
-                      value: a.id,
-                      label: a.name,
-                      sublabel: `${a.handle}${a.accountType === 'ai_label' ? (ar ? ' • الاستوديو' : ' • Studio') : ''}`,
-                      keywords: `${a.name} ${a.handle} ${a.genre}`
-                    }))
+                    ...artists
+                      .filter((a) => a.accountType !== 'ai_label')
+                      .map((a) => ({
+                        value: a.id,
+                        label: a.name,
+                        sublabel: a.handle,
+                        keywords: `${a.name} ${a.handle} ${a.genre}`
+                      }))
                   ]}
                 />
               </div>
-              {activeStudioArtist && !activeStudioArtist.bannerUrl && (
-                <button
-                  type="button"
-                  onClick={() => setStudioTab('team_branding')}
-                  className="px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-bold hover:bg-amber-500/25 cursor-pointer"
-                >
-                  {ar ? 'بدون غلاف — اضغط لإضافة غلاف' : 'Missing Cover — Add Now'}
-                </button>
-              )}
             </div>
           </div>
         </div>
+      )}
 
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={() => {
-              if (activeStudioArtist) setArtistId(activeStudioArtist.id);
-              setStudioTab('upload');
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold transition cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            {activeStudioArtist
-              ? ar
-                ? `عمل جديد لـ ${activeStudioArtist.name}`
-                : `New Release for ${activeStudioArtist.name}`
-              : ar
-              ? 'رفع عمل جديد'
-              : 'New Release'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setStudioTab('team_branding')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-100 text-xs font-bold transition cursor-pointer"
-          >
-            <Edit3 className="w-3.5 h-3.5 text-cyan-400" />
-            {ar ? 'تعديل الصفحة والغلاف' : 'Edit Profile & Cover'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setStudioTab('content_comments')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-100 text-xs font-bold transition cursor-pointer"
-          >
-            <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
-            {ar ? 'أعماله وتعليقاته' : 'Content & Comments'}
-          </button>
-        </div>
-      </div>
+      {/* DomTak Direct Verification Strip (Studio Label KYB vs Standalone Creator KYC — AI Personas inherit Studio trust!) */}
+      {(() => {
+        const subjectArtist = activeStudioArtist || myStudio || artists[0] || null;
+        if (!subjectArtist) return null;
+        const isStudioView = !isIndividualArtistView;
+        const parentStudio =
+          subjectArtist.labelId
+            ? artists.find((a) => a.id === subjectArtist.labelId)
+            : !isStandaloneCreatorAccount
+            ? myStudio
+            : null;
+        const isManagedUnderStudio = isIndividualArtistView && Boolean(parentStudio);
+        const studioVerified = Boolean(
+          (parentStudio || myStudio) &&
+            String((parentStudio || myStudio)?.verificationStatus || '').startsWith('verified')
+        );
+        const isVerified = isManagedUnderStudio
+          ? studioVerified
+          : String(subjectArtist.verificationStatus || '').startsWith('verified');
 
-      {/* Studio Navigation Tabs (YouTube Studio / Spotify for Artists Standard) */}
+        // Managed AI Artist under an already-verified Studio: NO verification banner needed at all!
+        if (isManagedUnderStudio && studioVerified) {
+          return null;
+        }
+
+        return (
+          <div
+            dir={ar ? 'rtl' : 'ltr'}
+            className="rounded-xl px-4 py-2.5 border bg-zinc-900 border-zinc-800 text-zinc-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+          >
+            <div className="flex items-center gap-2 flex-wrap">
+              <ShieldCheck className={`w-4 h-4 shrink-0 ${isVerified ? 'text-emerald-400' : 'text-violet-400'}`} />
+              {isManagedUnderStudio ? (
+                <span>
+                  <strong>
+                    {ar
+                      ? `فنان / شخصية تابعة لاستوديو ${parentStudio?.name || ''}`
+                      : `Managed Talent under ${parentStudio?.name || 'Studio'}`}
+                  </strong>
+                  {' — '}
+                  {ar
+                    ? 'الشخصيات التابعة للاستوديو لا تحتاج توثيق فردي؛ يكفي توثيق الاستوديو مرة واحدة (Label KYB).'
+                    : 'Studio-managed AI personas do not require individual KYC; verifying the Studio once covers all roster talents.'}
+                </span>
+              ) : isVerified ? (
+                <span>
+                  <strong>
+                    {isStudioView
+                      ? ar
+                        ? 'استوديو موثّق في دُم تَك'
+                        : 'Verified Studio on DomTak'
+                      : ar
+                      ? 'فنان موثّق في دُم تَك'
+                      : 'Verified Creator on DomTak'}
+                  </strong>
+                  {' • '}
+                  {ar
+                    ? 'سحب الأرباح والتراخيص التجارية مفعّلة بالكامل. (IDENTAY.com اختياري لمن يرغب).'
+                    : 'Payouts & Sync Licensing fully unlocked. (IDENTAY.com is optional).'}
+                </span>
+              ) : (
+                <span>
+                  <strong>
+                    {isStudioView
+                      ? ar
+                        ? 'توثيق الاستوديو وشركة الإنتاج (Label KYB)'
+                        : 'DomTak Studio / Label Verification (KYB)'
+                      : ar
+                      ? 'توثيق حساب الكرييتور في دُم تَك (KYC)'
+                      : 'DomTak Creator Verification (KYC)'}
+                  </strong>
+                  {' — '}
+                  {isStudioView
+                    ? ar
+                      ? 'توثيق الاستوديو بالدومين الرسمي والسجل التجاري يوثّق الاستوديو وكل فنّانيه تلقائياً.'
+                      : 'Verify your Studio once via Official Domain & Commercial Registry to cover your entire roster.'
+                    : ar
+                    ? 'التوثيق يتم مباشرة داخل دُم تَك لفتح سحب الأرباح والشارة الموثّقة (مستقل عن الكريدت وIDENTAY).'
+                    : 'Direct verification on DomTak to unlock Payouts & Verified Badge (separate from Credits & IDENTAY).'}
+                </span>
+              )}
+            </div>
+            {!isVerified && (
+              <button
+                type="button"
+                onClick={() => setKycModalOpen(true)}
+                className="px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold cursor-pointer shrink-0"
+              >
+                {!isStandaloneCreatorAccount
+                  ? ar
+                    ? 'توثيق الاستوديو (Label KYB)'
+                    : 'Verify Studio (Label KYB)'
+                  : ar
+                  ? 'توثيق الحساب (KYC)'
+                  : 'Verify Account (KYC)'}
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* CLEAN 4-TAB (+ STUDIO HUB) NAVIGATION BAR */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1 border-b border-zinc-800">
         <button
           type="button"
-          onClick={() => setStudioTab('ai_director')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
-            studioTab === 'ai_director'
-              ? 'border-fuchsia-500 text-white bg-gradient-to-r from-violet-600/25 to-fuchsia-600/25'
-              : 'border-transparent text-zinc-400 hover:text-white'
-          }`}
-        >
-          <Sparkles className="w-4 h-4 text-fuchsia-400" />
-          {ar ? 'استوديو الإنتاج AI (مشاريعي والمخرج)' : 'AI Production Studio'}
-        </button>
-        <button
-          type="button"
-          onClick={() => setStudioTab('auto_director')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
-            studioTab === 'auto_director'
-              ? 'border-amber-500 text-white bg-gradient-to-r from-amber-500/20 to-fuchsia-600/20'
-              : 'border-transparent text-zinc-400 hover:text-white'
-          }`}
-        >
-          <Sparkles className="w-4 h-4 text-amber-400" />
-          {ar ? 'سينا دايركتور — المخرج سينا' : 'CINA Director'}
-        </button>
-        <button
-          type="button"
-          onClick={() => setStudioTab('analytics')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
-            studioTab === 'analytics'
-              ? 'border-violet-500 text-white bg-zinc-900/70'
+          onClick={() => setStudioTab('overview')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-extrabold whitespace-nowrap border-b-2 transition cursor-pointer ${
+            studioTab === 'overview'
+              ? 'border-violet-500 text-white bg-zinc-900/80'
               : 'border-transparent text-zinc-400 hover:text-white'
           }`}
         >
           <BarChart3 className="w-4 h-4 text-violet-400" />
-          {ar ? 'الإحصائيات والجمهور والدول' : 'Analytics & Audience'}
+          {activeStudioArtist
+            ? ar
+              ? `لوحة ${activeStudioArtist.name} والأعمال`
+              : `${activeStudioArtist.name} Overview & Catalog`
+            : ar
+            ? 'لوحة الاستوديو والأعمال'
+            : 'Studio Overview & Catalog'}
         </button>
+
+        {isIndividualArtistView && (
+          <button
+            type="button"
+            onClick={() => setStudioTab('create')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-extrabold whitespace-nowrap border-b-2 transition cursor-pointer ${
+              studioTab === 'create'
+                ? 'border-cyan-400 text-white bg-cyan-600/15'
+                : 'border-transparent text-zinc-400 hover:text-white'
+            }`}
+          >
+            <Plus className="w-4 h-4 text-cyan-400" />
+            {ar ? 'عمل جديد (أغنية / ألبوم / تَكّة)' : 'New Release (Single / Album / Tak)'}
+          </button>
+        )}
+
         <button
           type="button"
-          onClick={() => setStudioTab('wallet')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
-            studioTab === 'wallet'
-              ? 'border-emerald-500 text-white bg-zinc-900/70'
+          onClick={() => setStudioTab('cina')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-extrabold whitespace-nowrap border-b-2 transition cursor-pointer ${
+            studioTab === 'cina'
+              ? 'border-fuchsia-500 text-white bg-gradient-to-r from-violet-600/20 to-fuchsia-600/20'
+              : 'border-transparent text-zinc-400 hover:text-white'
+          }`}
+        >
+          <Wand2 className="w-4 h-4 text-fuchsia-400" />
+          {ar ? 'عالم CINA للإنتاج (اختياري)' : 'CINA AI Production (Optional)'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStudioTab('finance_profile')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-extrabold whitespace-nowrap border-b-2 transition cursor-pointer ${
+            studioTab === 'finance_profile'
+              ? 'border-emerald-400 text-white bg-zinc-900/80'
               : 'border-transparent text-zinc-400 hover:text-white'
           }`}
         >
           <Wallet className="w-4 h-4 text-emerald-400" />
-          {ar ? 'الأرباح والضرائب والبنك والأمان' : 'Earnings, Tax, Bank & 2FA'}
+          {ar ? 'الأرباح والصفحة' : 'Finance & Profile'}
         </button>
-        <button
-          type="button"
-          onClick={() => setStudioTab('upload')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
-            studioTab === 'upload'
-              ? 'border-cyan-500 text-white bg-zinc-900/70'
-              : 'border-transparent text-zinc-400 hover:text-white'
-          }`}
-        >
-          <UploadCloud className="w-4 h-4 text-cyan-400" />
-          {ar ? 'رفع إصدار وتوزيع الحصص' : 'Upload & Royalty Splits'}
-        </button>
-        <button
-          type="button"
-          onClick={() => setStudioTab('series_taks')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
-            studioTab === 'series_taks'
-              ? 'border-fuchsia-500 text-white bg-zinc-900/70'
-              : 'border-transparent text-zinc-400 hover:text-white'
-          }`}
-        >
-          <Video className="w-4 h-4 text-fuchsia-400" />
-          {isIndividualArtistView
-            ? ar
-              ? 'التَكات (9:16)'
-              : 'Taks (9:16)'
-            : ar
-            ? 'المسلسلات وتَكّات'
-            : 'Series & Taks'}
-        </button>
-        {!isIndividualArtistView && (
+
+        {!isIndividualArtistView && !isStandaloneCreatorAccount && (
           <button
             type="button"
-            onClick={() => setStudioTab('roster')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
-              studioTab === 'roster'
-                ? 'border-amber-500 text-white bg-zinc-900/70'
+            onClick={() => setStudioTab('studio_hub')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-extrabold whitespace-nowrap border-b-2 transition cursor-pointer ${
+              studioTab === 'studio_hub'
+                ? 'border-amber-400 text-white bg-amber-500/10'
                 : 'border-transparent text-zinc-400 hover:text-white'
             }`}
           >
             <Users className="w-4 h-4 text-amber-400" />
-            {ar ? 'الفنانون والروستر والتوثيق' : 'Roster & IDENTAY'}
+            {ar ? 'الروستر والمسلسلات (الاستوديو)' : 'Roster & Series (Studio)'}
           </button>
         )}
-        <button
-          type="button"
-          onClick={() => setStudioTab('character_lora')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
-            studioTab === 'character_lora'
-              ? 'border-cyan-400 text-white bg-gradient-to-r from-violet-600/20 to-cyan-600/20'
-              : 'border-transparent text-zinc-400 hover:text-white'
-          }`}
-        >
-          <Fingerprint className="w-4 h-4 text-cyan-400" />
-          {ar ? 'تثبيت الشخصية (سينا ستوديو)' : 'Character Identity (CINA Studio)'}
-        </button>
-        <button
-          type="button"
-          onClick={() => setStudioTab('content_comments')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
-            studioTab === 'content_comments'
-              ? 'border-emerald-400 text-white bg-gradient-to-r from-emerald-600/20 to-cyan-600/20'
-              : 'border-transparent text-zinc-400 hover:text-white'
-          }`}
-        >
-          <MessageSquare className="w-4 h-4 text-emerald-400" />
-          {ar ? 'محتواي والتعليقات وAPI' : 'Content, Comments & API'}
-        </button>
-        <button
-          type="button"
-          onClick={() => setStudioTab('team_branding')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap border-b-2 transition cursor-pointer ${
-            studioTab === 'team_branding'
-              ? 'border-violet-400 text-white bg-zinc-900/70'
-              : 'border-transparent text-zinc-400 hover:text-white'
-          }`}
-        >
-          <ShieldCheck className="w-4 h-4 text-violet-400" />
-          {ar ? 'تخصيص القناة والفريق والنسبة' : 'Channel, Team & Tier'}
-        </button>
       </div>
 
-      {/* CHANNEL CUSTOMIZATION + STUDIO TEAM + 40%-60% TIER TRACKER & CSV */}
-      {studioTab === 'team_branding' && (
-        <StudioTeamBrandingHub
-          lang={lang}
-          artists={artists}
-          activeArtistId={activeStudioArtistId}
-          totalMonthlyPlays={
-            analytics ? analytics.byMode.video + analytics.byMode.audio + analytics.byMode.car_mode : 0
-          }
-          onUpdated={onArtistCreated}
-        />
+      {/* TAB 1: OVERVIEW & CATALOG (Sub-switch: Analytics | Catalog & Comments) */}
+      {studioTab === 'overview' && (
+        <div className="space-y-5">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setOverviewSubTab('analytics')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                overviewSubTab === 'analytics'
+                  ? 'bg-violet-600 text-white border-violet-500'
+                  : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-600'
+              }`}
+            >
+              {ar ? 'الإحصائيات والجمهور والدول' : 'Analytics & Audience'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setOverviewSubTab('catalog')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                overviewSubTab === 'catalog'
+                  ? 'bg-emerald-600 text-white border-emerald-500'
+                  : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-600'
+              }`}
+            >
+              {ar ? 'الأعمال والألبومات والتعليقات والطلبات' : 'Catalog, Comments & Requests'}
+            </button>
+          </div>
+
+          {overviewSubTab === 'catalog' && (
+            <StudioContentCommentsHub
+              lang={lang}
+              artists={artists}
+              activeArtistId={activeStudioArtistId}
+              onRefreshAll={onArtistCreated}
+            />
+          )}
+        </div>
       )}
 
-      {/* CONTENT MANAGER + THREADED COMMENTS + EXTERNAL CREATOR API */}
-      {studioTab === 'content_comments' && (
-        <StudioContentCommentsHub
-          lang={lang}
-          artists={artists}
-          activeArtistId={activeStudioArtistId}
-          onRefreshAll={onArtistCreated}
-        />
+      {/* TAB 4: FINANCE & PROFILE (Sub-switch: Unified Finance | Channel Profile & Cover) */}
+      {studioTab === 'finance_profile' && (
+        <div className="space-y-5">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setFinanceProfileSubTab('finance')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                financeProfileSubTab === 'finance'
+                  ? 'bg-emerald-600 text-white border-emerald-500'
+                  : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-600'
+              }`}
+            >
+              {ar ? 'الأرباح والنسبة والضرائب والسحب' : 'Earnings, Tier, Tax & Payouts'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFinanceProfileSubTab('profile')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                financeProfileSubTab === 'profile'
+                  ? 'bg-violet-600 text-white border-violet-500'
+                  : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-600'
+              }`}
+            >
+              {ar ? 'تعديل صفحة وغلاف الفنان' : 'Edit Profile, Cover & Avatar'}
+            </button>
+          </div>
+
+          {financeProfileSubTab === 'profile' && (
+            <StudioTeamBrandingHub
+              lang={lang}
+              artists={artists}
+              activeArtistId={activeStudioArtistId}
+              lockArtist={isIndividualArtistView}
+              mode="profile_only"
+              hideTeamSection={isIndividualArtistView}
+              onUpdated={onArtistCreated}
+            />
+          )}
+        </div>
       )}
 
-      {/* CHARACTER PASSPORT & LORA TRAINING STUDIO (3 ENTRY PATHS) */}
-      {studioTab === 'character_lora' && (
-        <CharacterLoraStudio lang={lang} artists={artists} onArtistUpdated={onArtistCreated} />
+      {/* TAB 3: CINA AI PRODUCTION WORLD (Optional — Director | Character Identity | Lyria) */}
+      {studioTab === 'cina' && (
+        <div className="space-y-5">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setCinaSubTab('director')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-2 ${
+                cinaSubTab === 'director'
+                  ? 'bg-violet-600 text-white border-violet-500'
+                  : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-600'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{ar ? 'المخرج سينا (CINA Director)' : 'CINA Director'}</span>
+              <DomTakPricePill credits={studioPrices.auto_director_batch ?? 1200} lang={lang} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setCinaSubTab('character')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-2 ${
+                cinaSubTab === 'character'
+                  ? 'bg-violet-600 text-white border-violet-500'
+                  : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-600'
+              }`}
+            >
+              <Fingerprint className="w-3.5 h-3.5" />
+              <span>{ar ? 'شخصيات سينا (تثبيت الشخصية)' : 'CINA Studio (Character Identity)'}</span>
+              <DomTakPricePill credits={studioPrices.character_lora_train ?? 500} lang={lang} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setCinaSubTab('lyria')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-2 ${
+                cinaSubTab === 'lyria'
+                  ? 'bg-violet-600 text-white border-violet-500'
+                  : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-600'
+              }`}
+            >
+              <Music2 className="w-3.5 h-3.5" />
+              <span>{ar ? 'تأليف وتوليد الأغاني (دُم تَك)' : 'DomTak AI Music Studio'}</span>
+              <DomTakPricePill credits={studioPrices.lyria_song ?? 50} lang={lang} />
+            </button>
+          </div>
+
+          {cinaSubTab === 'director' && (
+            <div className="space-y-6">
+              <CinaDirector
+                lang={lang}
+                apiBase="/api/cina-director"
+                preloadedAudio={pendingCinaSong}
+                onConsumePreloadedAudio={() => setPendingCinaSong(null)}
+              />
+              <StudioDirectorBrain lang={lang} artists={artists} />
+            </div>
+          )}
+
+          {cinaSubTab === 'character' && (
+            <CharacterLoraStudio
+              lang={lang}
+              artists={artists}
+              activeArtistId={activeStudioArtistId}
+              lockArtist={isIndividualArtistView}
+              onArtistUpdated={onArtistCreated}
+            />
+          )}
+
+          {cinaSubTab === 'lyria' && (
+            <LyriaMusicStudio
+              lang={lang}
+              artist={activeStudioArtist || selectedUploadArtist || artists[0] || null}
+              onSendSongToPublish={async (song) => {
+                setTitle(song.title);
+                if (activeStudioArtist) setArtistId(activeStudioArtist.id);
+                try {
+                  const resp = await fetch(song.audioUrl);
+                  if (resp.ok) {
+                    const blob = await resp.blob();
+                    const ext = song.audioUrl.endsWith('.mp3') ? 'mp3' : 'wav';
+                    const f = new File([blob], `${song.title.replace(/\s+/g, '_')}.${ext}`, {
+                      type: ext === 'mp3' ? 'audio/mpeg' : 'audio/wav'
+                    });
+                    setFile(f);
+                  }
+                } catch {}
+                setCategory('Official Audio');
+                setCreateMode('single');
+                setStudioTab('create');
+              }}
+              onSendSongToAlbum={(song) => {
+                setPendingAlbumSong(song);
+                setCreateMode('album');
+                setStudioTab('create');
+              }}
+              onSendSongToCina={(song) => {
+                setPendingCinaSong(song);
+                setCinaSubTab('director');
+                setStudioTab('cina');
+              }}
+            />
+          )}
+        </div>
       )}
 
-      {/* TAB 1: ANALYTICS, WHO LISTENED/WATCHED & TOP COUNTRIES */}
-      {studioTab === 'analytics' && analytics && (
+      {/* TAB 1 SUB: ANALYTICS */}
+      {studioTab === 'overview' && overviewSubTab === 'analytics' && analytics && (
         <div className="space-y-6">
           {/* Audio vs Video vs Car Mode KPI Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -878,8 +1343,8 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
         </div>
       )}
 
-      {/* TAB 2: WALLET, EARNINGS, TAX (W-8BEN/W-9), BANK (IBAN) & 2FA SECURITY */}
-      {studioTab === 'wallet' && (() => {
+      {/* TAB 4 SUB: UNIFIED FINANCE (Earnings + 40%-60% Tier + CSV + Tax + Bank + Payouts + Ledger) */}
+      {studioTab === 'finance_profile' && financeProfileSubTab === 'finance' && (() => {
         const scopedEarnings = activeStudioArtist
           ? {
               grandTotal:
@@ -922,6 +1387,16 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
             </button>
           </div>
         )}
+        <StudioTeamBrandingHub
+          lang={lang}
+          artists={artists}
+          activeArtistId={activeStudioArtistId}
+          mode="tier_only"
+          totalMonthlyPlays={
+            analytics ? analytics.byMode.video + analytics.byMode.audio + analytics.byMode.car_mode : 0
+          }
+          onUpdated={onArtistCreated}
+        />
         <CreatorFinanceSecurityHub lang={lang} />
         {dashboard && (
         <>
@@ -1027,6 +1502,14 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
         {payoutMsg && <div className="text-xs text-emerald-400">{payoutMsg}</div>}
       </div>
 
+      {/* Production Credits Dual-Wallet (Cash -> Credits +15% Bonus & Full In/Out Ledger) */}
+      <CreditsDualWalletPanel
+        lang={lang}
+        artists={artists}
+        activeArtistId={activeStudioArtistId}
+        onConverted={onArtistCreated}
+      />
+
       {/* Recent Web Transactions Ledger */}
       {scopedTransactions.length > 0 && (
         <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6">
@@ -1081,11 +1564,124 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
         );
       })()}
 
-      {/* TAB 3 & TAB 4: UPLOAD & SPLITS / ROSTER */}
-      {(studioTab === 'upload' || studioTab === 'roster') && (
+      {/* TAB 2: + NEW RELEASE (4 Clear Guided Paths: Single/Video | Multi-Track Album | Tak 9:16 | CINA World) */}
+      {studioTab === 'create' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <button
+              type="button"
+              onClick={() => setCreateMode('single')}
+              className={`text-start p-4 rounded-2xl border transition cursor-pointer ${
+                createMode === 'single'
+                  ? 'bg-violet-600/20 border-violet-400 ring-2 ring-violet-500/30'
+                  : 'bg-zinc-900/80 border-zinc-800 hover:border-zinc-600'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-violet-300 text-xs font-extrabold">
+                  <Music2 className="w-4 h-4" />
+                  {ar ? 'أغنية منفردة / فيديو كليب' : 'Single / Music Video'}
+                </div>
+                <DomTakPricePill credits={0} lang={lang} />
+              </div>
+              <p className="text-[11px] text-zinc-400 mt-1">
+                {ar ? 'ارفع صوت للسيارة + كفر متحرك بإيكولايزر اختياري، أو فيديو كليب جاهز.' : 'Upload audio + optional beat equalizer cover, or a ready music video.'}
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCreateMode('album')}
+              className={`text-start p-4 rounded-2xl border transition cursor-pointer ${
+                createMode === 'album'
+                  ? 'bg-cyan-600/20 border-cyan-400 ring-2 ring-cyan-500/30'
+                  : 'bg-zinc-900/80 border-zinc-800 hover:border-zinc-600'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-cyan-300 text-xs font-extrabold">
+                  <Disc3 className="w-4 h-4" />
+                  {ar ? 'ألبوم / EP كامل (6–12 أغنية)' : 'Full Album / EP (6–12 Tracks)'}
+                </div>
+                <DomTakPricePill credits={0} lang={lang} />
+              </div>
+              <p className="text-[11px] text-zinc-400 mt-1">
+                {ar ? 'غلاف وUPC واحد فوق، ورفع عدة أغاني مرتبة تحته دفعة واحدة.' : 'One cover & UPC at top, upload multiple ordered tracks together.'}
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCreateMode('tak')}
+              className={`text-start p-4 rounded-2xl border transition cursor-pointer ${
+                createMode === 'tak'
+                  ? 'bg-fuchsia-600/20 border-fuchsia-400 ring-2 ring-fuchsia-500/30'
+                  : 'bg-zinc-900/80 border-zinc-800 hover:border-zinc-600'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-fuchsia-300 text-xs font-extrabold">
+                  <Flame className="w-4 h-4" />
+                  {ar ? 'تَكّة سريعة (9:16)' : 'Quick Tak (9:16 Short)'}
+                </div>
+                <DomTakPricePill credits={0} lang={lang} />
+              </div>
+              <p className="text-[11px] text-zinc-400 mt-1">
+                {ar ? 'مقطع عمودي قصير للترويج والتفاعل السريع مع الجمهور.' : 'Vertical short clip for rapid discovery & fan engagement.'}
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setCinaSubTab('director');
+                setStudioTab('cina');
+              }}
+              className="text-start p-4 rounded-2xl border bg-gradient-to-br from-violet-950/60 to-fuchsia-950/40 border-fuchsia-500/30 hover:border-fuchsia-400 transition cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-amber-300 text-xs font-extrabold">
+                  <Wand2 className="w-4 h-4" />
+                  {ar ? 'إنتاج في عالم CINA (AI)' : 'Produce in CINA AI World'}
+                </div>
+                <DomTakPricePill credits={studioPrices.lyria_song ?? 50} lang={lang} suffixAr="+" suffixEn="+" />
+              </div>
+              <p className="text-[11px] text-zinc-400 mt-1">
+                {ar ? 'اصنع فيديو كليب كامل أو ثبّت شخصية الفنان داخل سينا.' : 'Direct a full AI music video or lock your artist identity in CINA.'}
+              </p>
+            </button>
+          </div>
+
+          {createMode === 'album' && selectedUploadArtist && (
+            <MultiTrackAlbumBuilder
+              lang={lang}
+              artist={selectedUploadArtist}
+              initialLibrarySong={pendingAlbumSong}
+              onConsumeInitialSong={() => setPendingAlbumSong(null)}
+              onAlbumPublished={(lastTrack) => {
+                loadArtistAlbums(selectedUploadArtist.id);
+                if (lastTrack) onTrackUploaded(lastTrack);
+              }}
+            />
+          )}
+
+          {createMode === 'tak' && (
+            <StudioSeriesTaksManager
+              lang={lang}
+              artists={artists}
+              activeArtistId={activeStudioArtistId || effectiveUploadArtistId}
+              hideSeries={true}
+              lockArtist={isIndividualArtistView}
+            />
+          )}
+        </div>
+      )}
+
+      {/* TAB 2 (SINGLE MODE) & TAB 5 (STUDIO HUB: ROSTER & SERIES) */}
+      {((studioTab === 'create' && createMode === 'single') || studioTab === 'studio_hub') && (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Upload Media Form */}
-        {studioTab === 'upload' && (
+        {studioTab === 'create' && createMode === 'single' && (
         <form
           onSubmit={handleUpload}
           className="lg:col-span-3 rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-5"
@@ -1102,7 +1698,8 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
             </span>
           </div>
 
-          {/* Clear Active Artist Target Selector right at the top of Upload */}
+          {/* Artist selector only shown if NOT already locked inside an individual Artist workspace */}
+          {!isIndividualArtistView && (
           <div className="rounded-xl bg-violet-500/10 border border-violet-500/30 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <UserCheck className="w-4 h-4 text-violet-300 shrink-0" />
@@ -1130,6 +1727,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
               />
             </div>
           </div>
+          )}
 
           {/* Delivery Standards Reference Box */}
           <div className="rounded-xl bg-zinc-950/90 border border-zinc-800 p-4 text-xs text-zinc-300 grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -1227,6 +1825,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
               />
             </div>
 
+            {!isIndividualArtistView && (
             <div>
               <label className="block text-xs font-medium text-zinc-400 mb-1.5">
                 {ar ? 'الفنان *' : 'Artist / AI Persona *'}
@@ -1249,6 +1848,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
                   }))}
               />
             </div>
+            )}
 
             <div>
               <label className="block text-xs font-medium text-zinc-400 mb-1.5">
@@ -1311,19 +1911,26 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1.5">{ar ? 'نوع الإصدار' : 'Release Type'}</label>
-              <DomTakSelect
-                dir={ar ? 'rtl' : 'ltr'}
-                value={releaseType}
-                onChange={(val) => setReleaseType(val as 'Single' | 'EP' | 'Album')}
-                options={[
-                  { value: 'Single', label: ar ? 'أغنية منفردة (Single)' : 'Single' },
-                  { value: 'EP', label: ar ? 'ميني ألبوم (EP)' : 'EP' },
-                  { value: 'Album', label: ar ? 'ألبوم كامل (Album)' : 'Album' }
-                ]}
-              />
-            </div>
+            {/* Only show "Add to Existing Album" if this artist already has created albums — otherwise keep Single form 100% clean! */}
+            {artistAlbums.length > 0 && (
+              <div>
+                <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                  {ar ? 'إضافة إلى ألبوم موجود (اختياري)' : 'Add to Existing Album (Optional)'}
+                </label>
+                <DomTakSelect
+                  dir={ar ? 'rtl' : 'ltr'}
+                  value={selectedAlbumId}
+                  onChange={setSelectedAlbumId}
+                  options={[
+                    { value: '', label: ar ? 'أغنية منفردة مستقلة' : 'Standalone Single' },
+                    ...artistAlbums.map((alb) => ({
+                      value: alb.id,
+                      label: `${alb.title} (${alb.tracks.length} ${ar ? 'أغاني' : 'tracks'})`
+                    }))
+                  ]}
+                />
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-medium text-zinc-400 mb-1.5">{ar ? 'اللغة الأساسية' : 'Primary Language'}</label>
@@ -1344,7 +1951,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                {ar ? 'كود ISRC (اختياري — التوثيق الأساسي يتم عبر IDENTAY.com)' : 'ISRC Code (Optional — IDENTAY.com is primary proof)'}
+                {ar ? 'كود ISRC (اختياري)' : 'ISRC Code (Optional)'}
               </label>
               <DomTakSelect
                 dir={ar ? 'rtl' : 'ltr'}
@@ -1353,7 +1960,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
                 options={[
                   {
                     value: 'none',
-                    label: ar ? 'بدون كود ISRC (توثيق IDENTAY فقط)' : 'No ISRC (IDENTAY Certification Only)'
+                    label: ar ? 'بدون كود ISRC' : 'No ISRC'
                   },
                   {
                     value: 'auto_domtak',
@@ -1365,6 +1972,11 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
                   }
                 ]}
               />
+              <p className="text-[11px] text-zinc-400 mt-1.5 leading-relaxed">
+                {ar
+                  ? 'حماية IDENTAY.com (اختياري): بتساعدك توثّق حقوق أغانيك وشخصياتك وتحميها من السرقة أو الانتشار على منصات ثانية بدون إذنك (أول شخصياتك مجاناً عبر شراكتنا مع IDENTAY). الفحص التلقائي بالخلفية شغّال دائماً لحماية الجميع.'
+                  : 'IDENTAY.com Protection (Optional): Helps you certify your songs & AI characters to prevent unauthorized use across other platforms (first characters free via our IDENTAY partnership). Automatic screening always runs in the background.'}
+              </p>
               {isrcMode === 'custom' && (
                 <input
                   type="text"
@@ -1425,117 +2037,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
               </div>
             </div>
 
-            {/* Global DDEX / IFPI Standard: Album / EP Container (UPC at Album Level + Unique ISRC per Track) */}
-            <div className="md:col-span-2 rounded-xl bg-zinc-950/90 border border-cyan-500/30 p-4 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-extrabold text-white">
-                    {ar
-                      ? `الألبوم / الميني ألبوم (اختياري — للفنان ${selectedUploadArtist?.name || ''})`
-                      : `Album / EP Release (Optional — for ${selectedUploadArtist?.name || ''})`}
-                  </div>
-                  <p className="text-[11px] text-zinc-400 mt-0.5">
-                    {ar
-                      ? 'المعيار العالمي (IFPI/DDEX): الألبوم يحمل كود UPC خاص به، وكل أغنية أو فيديو تحته يحصل تلقائياً على كود ISRC فريد من بادئة QTB2A.'
-                      : 'Global IFPI/DDEX Standard: The Album carries its own UPC code, and every track/video inside automatically receives its own unique QTB2A ISRC.'}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowNewAlbumForm((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/40 text-cyan-200 text-xs font-bold transition cursor-pointer shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  {showNewAlbumForm
-                    ? ar
-                      ? 'إغلاق'
-                      : 'Cancel'
-                    : ar
-                    ? 'إنشاء ألبوم جديد'
-                    : 'Create New Album'}
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <DomTakSelect
-                  dir={ar ? 'rtl' : 'ltr'}
-                  value={selectedAlbumId}
-                  onChange={(val) => {
-                    setSelectedAlbumId(val);
-                    if (val) {
-                      const found = artistAlbums.find((a) => a.id === val);
-                      if (found && (found.releaseType === 'Album' || found.releaseType === 'EP')) {
-                        setReleaseType(found.releaseType);
-                      }
-                    }
-                  }}
-                  options={[
-                    {
-                      value: '',
-                      label: ar ? 'إصدار منفرد (بدون ألبوم — Single)' : 'Standalone Single (No Album)'
-                    },
-                    ...artistAlbums.map((alb) => ({
-                      value: alb.id,
-                      label: `${alb.title} (${alb.releaseType})`,
-                      sublabel: `UPC: ${alb.upcCode} • ${alb.tracks.length} ${ar ? 'أغاني' : 'tracks'}`
-                    }))
-                  ]}
-                />
-
-                {selectedAlbumId && (() => {
-                  const activeAlb = artistAlbums.find((a) => a.id === selectedAlbumId);
-                  if (!activeAlb) return null;
-                  return (
-                    <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3.5 py-2 text-[11px] flex items-center justify-between gap-2">
-                      <div>
-                        <div className="font-bold text-white">{activeAlb.title}</div>
-                        <div className="text-zinc-400 font-mono text-[10px]">
-                          UPC: {activeAlb.upcCode} • {activeAlb.catalogNumber}
-                        </div>
-                      </div>
-                      <span className="px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-300 font-bold">
-                        {ar ? `الأغنية #${activeAlb.tracks.length + 1}` : `Track #${activeAlb.tracks.length + 1}`}
-                      </span>
-                    </div>
-                  );
-                })()}
-              </div>
-
-              {showNewAlbumForm && (
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-2 border-t border-zinc-800 items-end">
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] text-zinc-400 mb-1">{ar ? 'اسم الألبوم الجديد *' : 'New Album Title *'}</label>
-                    <input
-                      type="text"
-                      value={newAlbumTitle}
-                      onChange={(e) => setNewAlbumTitle(e.target.value)}
-                      placeholder={ar ? 'مثال: ألبوم ليالي النيون 2026' : 'e.g. Neon Nights 2026'}
-                      className="w-full rounded-xl bg-zinc-900 border border-zinc-700 px-3 py-2 text-xs text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-zinc-400 mb-1">{ar ? 'النوع' : 'Type'}</label>
-                    <DomTakSelect
-                      dir={ar ? 'rtl' : 'ltr'}
-                      value={newAlbumType}
-                      onChange={(v) => setNewAlbumType(v as 'Album' | 'EP')}
-                      options={[
-                        { value: 'Album', label: ar ? 'ألبوم كامل (Album)' : 'Album' },
-                        { value: 'EP', label: ar ? 'ميني ألبوم (EP)' : 'EP' }
-                      ]}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={creatingAlbum || !newAlbumTitle.trim()}
-                    onClick={handleCreateAlbum}
-                    className="py-2 px-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer"
-                  >
-                    {creatingAlbum ? (ar ? 'جاري الإنشاء...' : 'Creating...') : ar ? 'حفظ الألبوم' : 'Save Album'}
-                  </button>
-                </div>
-              )}
-            </div>
+            {/* Album creation lives exclusively in the dedicated "Full Album / EP" card above */}
 
             <div>
               <label className="block text-xs font-medium text-zinc-400 mb-1.5">Commercial Sync License Price ($ USD)</label>
@@ -1748,9 +2250,43 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
         </form>
         )}
 
-        {/* Roster Artists Grid + Studio Branding + Add New Talent */}
-        {studioTab === 'roster' && (
+        {/* TAB 5: STUDIO HUB (Roster Artists + Studio Series & Seasons) */}
+        {studioTab === 'studio_hub' && (
         <div className="lg:col-span-3 space-y-6">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setStudioHubSubTab('roster')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                studioHubSubTab === 'roster'
+                  ? 'bg-amber-600 text-white border-amber-500'
+                  : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-600'
+              }`}
+            >
+              {ar ? 'فنّانو الاستوديو (الروستر)' : 'Studio Roster & Talents'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioHubSubTab('series')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                studioHubSubTab === 'series'
+                  ? 'bg-fuchsia-600 text-white border-fuchsia-500'
+                  : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-600'
+              }`}
+            >
+              {ar ? 'مسلسلات ومواسم الاستوديو' : 'Studio Series & Seasons'}
+            </button>
+          </div>
+
+          {studioHubSubTab === 'series' ? (
+            <StudioSeriesTaksManager
+              lang={lang}
+              artists={artists}
+              activeArtistId={activeStudioArtistId}
+              hideSeries={false}
+            />
+          ) : (
+          <div className="space-y-6">
           {/* My Studio / Company Branding Card (Logo + 16:9 Banner + Series/Seasons Shortcut) */}
           {myStudio && (
             <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 overflow-hidden">
@@ -1791,7 +2327,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
                 <div className="flex flex-wrap items-center gap-2 pt-2 sm:pt-6">
                   <button
                     type="button"
-                    onClick={() => setStudioTab('series_taks')}
+                    onClick={() => setStudioHubSubTab('series')}
                     className="px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-600 hover:opacity-95 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5"
                   >
                     <Video className="w-3.5 h-3.5" />
@@ -1867,7 +2403,8 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
                         type="button"
                         onClick={() => {
                           handleSwitchStudioArtist(a.id);
-                          setStudioTab('content_comments');
+                          setOverviewSubTab('analytics');
+                          setStudioTab('overview');
                         }}
                         className="flex-1 py-2 px-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
                       >
@@ -1877,7 +2414,8 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
                         type="button"
                         onClick={() => {
                           handleSwitchStudioArtist(a.id);
-                          setStudioTab('upload');
+                          setCreateMode('single');
+                          setStudioTab('create');
                         }}
                         className="flex-1 py-2 px-2.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/40 text-cyan-200 text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
                       >
@@ -1887,7 +2425,8 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
                         type="button"
                         onClick={() => {
                           handleSwitchStudioArtist(a.id);
-                          setStudioTab('team_branding');
+                          setFinanceProfileSubTab('profile');
+                          setStudioTab('finance_profile');
                         }}
                         className="py-2 px-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
                         title={ar ? 'تعديل صفحة وغلاف الفنان' : 'Edit Artist Profile & Cover'}
@@ -2014,24 +2553,22 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
         </form>
         </div>
         </div>
+          )}
+        </div>
         )}
       </div>
       )}
-
-      {/* TAB 5: SERIES (SEASONS & EPISODES) + TAKS PUBLISHER */}
-      {studioTab === 'series_taks' && (
-        <StudioSeriesTaksManager
-          lang={lang}
-          artists={artists}
-          activeArtistId={activeStudioArtistId}
-          hideSeries={isIndividualArtistView}
-        />
-      )}
-
-      {/* TAB 6: VERTEX AI DIRECTOR BRAIN (LYRIA MUSIC + GEMINI MULTIMODAL + VOICE-TO-TEXT) */}
-      {studioTab === 'ai_director' && <StudioDirectorBrain lang={lang} artists={artists} />}
-
-      {studioTab === 'auto_director' && <CinaDirector lang={lang} apiBase="/api/cina-director" />}
+        {kycModalOpen && (
+          <CreditsKycPanel
+            lang={lang}
+            authToken={localStorage.getItem('domtak_token')}
+            mode="kyc_only"
+            entityType={!isStandaloneCreatorAccount ? 'studio' : 'creator'}
+            accountLabelAr={!isStandaloneCreatorAccount ? 'توثيق الاستوديو وشركة الإنتاج (Label KYB)' : 'توثيق حساب الكرييتور (Creator KYC)'}
+            accountLabelEn={!isStandaloneCreatorAccount ? 'DomTak Studio / Label Verification (KYB)' : 'DomTak Creator Verification (KYC)'}
+            onClose={() => setKycModalOpen(false)}
+          />
+        )}
     </div>
   );
 };

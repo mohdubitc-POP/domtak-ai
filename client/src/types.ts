@@ -36,6 +36,11 @@ export interface Artist {
   socialLinks?: { website?: string; instagram?: string; x?: string; facebook?: string };
   loraPath?: string | null;
   trailerUrl?: string | null;
+  voiceRefUrl?: string | null;
+  voiceRefModalPath?: string | null;
+  voiceDialect?: string | null;
+  voiceEngine?: string | null;
+  voiceCapsulePath?: string | null;
   avatarGradient: string;
   genre: string;
   followers: number;
@@ -228,7 +233,7 @@ export interface DashboardData {
 }
 
 export type CharacterLoraMode = 'pro_multi_angle' | 'single_photo_expand' | 'generate_new';
-export type CharacterLoraStatus = 'draft' | 'angles_ready' | 'motion_ready' | 'training' | 'completed' | 'failed';
+export type CharacterLoraStatus = 'draft' | 'angles_ready' | 'angles_approved' | 'motion_ready' | 'training' | 'completed' | 'failed';
 
 export interface CharacterLoraJob {
   id: string;
@@ -237,11 +242,29 @@ export interface CharacterLoraJob {
   mode: CharacterLoraMode;
   status: CharacterLoraStatus;
   prompt: string;
-  sourcePhotos: { url: string; filename?: string }[];
-  angleSheet: { id: string; label: string; url: string; approved?: boolean }[];
-  motionClips: { id?: string; label: string; url: string; source?: string }[];
+  sourcePhotos: { url: string; filename?: string; modalPath?: string }[];
+  angleSheet: {
+    id: string;
+    label: string;
+    labelAr?: string;
+    url: string;
+    modalPath?: string;
+    seed?: number;
+    prompt?: string;
+    approved?: boolean;
+  }[];
+  motionClips: {
+    id?: string;
+    label: string;
+    labelAr?: string;
+    url: string;
+    modalPath?: string;
+    caption?: string;
+    source?: string;
+  }[];
   loraPath: string | null;
   identifaiAssetId?: string | null;
+  trainCallId?: string | null;
   rulesAccepted: boolean;
   errorMessage: string | null;
   createdAt: string;

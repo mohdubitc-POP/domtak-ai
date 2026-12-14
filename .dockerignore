@@ -4,6 +4,8 @@ server/node_modules
 client/dist
 .git
 .env
-server/data/*.db
+server/data/.domtak_local_master_key
 server/data/*.json
+**/__pycache__
+*.pyc
 *.log

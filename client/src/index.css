@@ -16,8 +16,13 @@ html.light {
 /* Light Mode (White Mode) — Clean YouTube / Apple Music Aesthetic across all portals */
 html.light body,
 html.light .bg-zinc-950,
+html.light .bg-zinc-950\/98,
 html.light .bg-zinc-950\/95,
-html.light .bg-zinc-950\/90 {
+html.light .bg-zinc-950\/92,
+html.light .bg-zinc-950\/90,
+html.light .bg-zinc-950\/80,
+html.light .bg-zinc-950\/70,
+html.light .bg-zinc-950\/60 {
   background-color: #f8fafc !important;
   color: #0f172a !important;
 }
@@ -25,6 +30,7 @@ html.light .bg-zinc-950\/90 {
 html.light .bg-zinc-900,
 html.light .bg-zinc-900\/95,
 html.light .bg-zinc-900\/90,
+html.light .bg-zinc-900\/85,
 html.light .bg-zinc-900\/80,
 html.light .bg-zinc-900\/70,
 html.light .bg-zinc-900\/60,
@@ -36,6 +42,9 @@ html.light .bg-zinc-900\/50 {
 html.light .bg-zinc-800,
 html.light .bg-zinc-800\/80,
 html.light .bg-zinc-800\/70,
+html.light .bg-zinc-800\/50,
+html.light .bg-zinc-800\/40,
+html.light .bg-zinc-800\/30,
 html.light .hover\:bg-zinc-800:hover,
 html.light .hover\:bg-zinc-900:hover {
   background-color: #e2e8f0 !important;
@@ -72,36 +81,43 @@ html.light .text-zinc-500 {
 }
 
 /* High-contrast WCAG AA/AAA accent text colors in Light Mode (fixes pale Tip, License, Badges, Links) */
+html.light .text-amber-100,
 html.light .text-amber-200,
 html.light .text-amber-300,
 html.light .text-amber-400 {
   color: #b45309 !important;
 }
 
+html.light .text-emerald-100,
 html.light .text-emerald-200,
 html.light .text-emerald-300,
 html.light .text-emerald-400 {
   color: #047857 !important;
 }
 
+html.light .text-violet-100,
 html.light .text-violet-200,
 html.light .text-violet-300,
 html.light .text-violet-400 {
   color: #6d28d9 !important;
 }
 
+html.light .text-cyan-100,
 html.light .text-cyan-200,
 html.light .text-cyan-300,
 html.light .text-cyan-400 {
   color: #0e7490 !important;
 }
 
+html.light .text-rose-100,
 html.light .text-rose-200,
 html.light .text-rose-300,
 html.light .text-rose-400 {
   color: #be123c !important;
 }
 
+html.light .text-fuchsia-100,
+html.light .text-fuchsia-200,
 html.light .text-fuchsia-300,
 html.light .text-fuchsia-400 {
   color: #a21caf !important;
@@ -133,16 +149,26 @@ html.light .hover\:bg-emerald-500\/25:hover {
 html.light .bg-violet-500\/10,
 html.light .bg-violet-500\/15,
 html.light .bg-violet-500\/20,
-html.light .bg-violet-600\/20 {
+html.light .bg-violet-600\/15,
+html.light .bg-violet-600\/20,
+html.light .bg-violet-600\/25 {
   background-color: #ede9fe !important;
   border-color: #c4b5fd !important;
 }
 
 html.light .bg-cyan-500\/10,
 html.light .bg-cyan-500\/15,
-html.light .bg-cyan-500\/20 {
+html.light .bg-cyan-500\/20,
+html.light .bg-cyan-600\/15,
+html.light .bg-cyan-600\/20 {
   background-color: #cffafe !important;
   border-color: #67e8f9 !important;
+}
+
+html.light .bg-fuchsia-500\/15,
+html.light .bg-fuchsia-600\/20 {
+  background-color: #fae8ff !important;
+  border-color: #f0abfc !important;
 }
 
 html.light .bg-rose-500\/10,
@@ -161,8 +187,12 @@ html.light .bg-black\/45,
 html.light .bg-black\/55,
 html.light .bg-black\/60,
 html.light .bg-black\/65,
-html.light .bg-black\/70 {
-  background-color: rgba(15, 23, 42, 0.86) !important;
+html.light .bg-black\/70,
+html.light .bg-black\/75,
+html.light .bg-black\/80,
+html.light .bg-black\/85,
+html.light .bg-black\/90 {
+  background-color: rgba(15, 23, 42, 0.88) !important;
   color: #ffffff !important;
 }
 
@@ -170,14 +200,22 @@ html.light .bg-black\/45 *,
 html.light .bg-black\/55 *,
 html.light .bg-black\/60 *,
 html.light .bg-black\/65 *,
-html.light .bg-black\/70 * {
+html.light .bg-black\/70 *,
+html.light .bg-black\/75 *,
+html.light .bg-black\/80 *,
+html.light .bg-black\/85 *,
+html.light .bg-black\/90 * {
   color: #ffffff !important;
 }
 
 html.light .bg-violet-600,
 html.light .bg-violet-600 *,
+html.light .bg-fuchsia-600,
+html.light .bg-fuchsia-600 *,
 html.light .bg-cyan-600,
 html.light .bg-cyan-600 *,
+html.light .bg-emerald-500,
+html.light .bg-emerald-500 *,
 html.light .bg-emerald-600,
 html.light .bg-emerald-600 *,
 html.light .bg-rose-600,
@@ -198,39 +236,57 @@ html.light .bg-gradient-to-r.from-cyan-600,
 html.light .bg-gradient-to-r.from-cyan-600 *,
 html.light .bg-gradient-to-br.from-violet-600,
 html.light .bg-gradient-to-br.from-violet-600 *,
-html.light .bg-gradient-to-t,
-html.light .bg-gradient-to-t *,
 html.light .hero-dark-surface,
-html.light .hero-dark-surface *,
-html.light [class*="bg-gradient"][class*="-950"],
-html.light [class*="bg-gradient"][class*="-950"] *,
-html.light [class*="bg-gradient"][class*="from-zinc-900"],
-html.light [class*="bg-gradient"][class*="from-zinc-900"] *,
-html.light [class*="bg-gradient"][class*="from-slate-900"],
-html.light [class*="bg-gradient"][class*="from-slate-900"] *,
-html.light [class*="bg-gradient"][class*="from-indigo-900"],
-html.light [class*="bg-gradient"][class*="from-indigo-900"] *,
-html.light [class*="bg-gradient"][class*="from-purple-900"],
-html.light [class*="bg-gradient"][class*="from-purple-900"] * {
+html.light .hero-dark-surface * {
   color: #ffffff !important;
 }
 
-/* Keep inputs/selects inside dark gradient banners readable on white input background in Light Mode */
-html.light [class*="bg-gradient"][class*="-950"] input,
-html.light [class*="bg-gradient"][class*="-950"] textarea,
-html.light [class*="bg-gradient"][class*="-950"] select,
-html.light [class*="bg-gradient"][class*="from-zinc-900"] input,
-html.light [class*="bg-gradient"][class*="from-zinc-900"] textarea,
-html.light [class*="bg-gradient"][class*="from-zinc-900"] select {
+/* Global Root-Cause Fix for Light Mode:
+   Convert ALL dark-tinted gradient cards (from-*-950/*, from-zinc-900, etc.) into clean, bright Apple/YouTube Light surfaces
+   with crisp dark text (#0f172a) — NEVER muddy dark gradients with invisible white-on-white text! */
+html.light [class*="bg-gradient"][class*="-950"]:not(.hero-dark-surface):not([class*="h-36"]):not([class*="h-28"]):not([class*="h-20"]):not([class*="inset-0"]),
+html.light [class*="bg-gradient"][class*="from-zinc-900"]:not(.hero-dark-surface):not([class*="h-36"]):not([class*="h-28"]):not([class*="h-20"]):not([class*="inset-0"]),
+html.light [class*="bg-gradient"][class*="from-slate-900"]:not(.hero-dark-surface):not([class*="h-36"]):not([class*="h-28"]):not([class*="h-20"]):not([class*="inset-0"]),
+html.light [class*="bg-gradient"][class*="from-violet-900"]:not(.hero-dark-surface):not([class*="h-32"]):not([class*="h-36"]):not([class*="h-28"]):not([class*="h-20"]):not([class*="inset-0"]) {
+  background: linear-gradient(135deg, #ffffff 0%, #f8fafc 60%, #f5f3ff 100%) !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+
+/* Ensure headings & body copy inside converted Light Mode gradient cards stay crisp dark */
+html.light [class*="bg-gradient"][class*="-950"]:not(.hero-dark-surface) .text-white,
+html.light [class*="bg-gradient"][class*="from-zinc-900"]:not(.hero-dark-surface) .text-white {
   color: #0f172a !important;
 }
 
-/* Keep secondary muted text inside dark gradient banners crisp light-slate instead of dark */
-html.light [class*="bg-gradient"][class*="-950"] .text-zinc-300,
-html.light [class*="bg-gradient"][class*="-950"] .text-zinc-400,
-html.light [class*="bg-gradient"][class*="from-zinc-900"] .text-zinc-300,
-html.light [class*="bg-gradient"][class*="from-zinc-900"] .text-zinc-400 {
-  color: #e2e8f0 !important;
+/* Preserve white text ONLY inside solid colored buttons inside those light cards */
+html.light [class*="bg-gradient"][class*="-950"] .bg-violet-600,
+html.light [class*="bg-gradient"][class*="-950"] .bg-violet-600 *,
+html.light [class*="bg-gradient"][class*="-950"] .bg-cyan-600,
+html.light [class*="bg-gradient"][class*="-950"] .bg-cyan-600 *,
+html.light [class*="bg-gradient"][class*="-950"] .bg-emerald-600,
+html.light [class*="bg-gradient"][class*="-950"] .bg-emerald-600 *,
+html.light [class*="bg-gradient"][class*="-950"] .bg-fuchsia-600,
+html.light [class*="bg-gradient"][class*="-950"] .bg-fuchsia-600 *,
+html.light [class*="bg-gradient"][class*="-950"] .bg-amber-600,
+html.light [class*="bg-gradient"][class*="-950"] .bg-amber-600 *,
+html.light [class*="bg-gradient"][class*="from-zinc-900"] .bg-violet-600,
+html.light [class*="bg-gradient"][class*="from-zinc-900"] .bg-violet-600 *,
+html.light [class*="bg-gradient"][class*="from-zinc-900"] .bg-emerald-600,
+html.light [class*="bg-gradient"][class*="from-zinc-900"] .bg-emerald-600 *,
+html.light [class*="bg-gradient"][class*="from-zinc-900"] .bg-amber-600,
+html.light [class*="bg-gradient"][class*="from-zinc-900"] .bg-amber-600 * {
+  color: #ffffff !important;
+}
+
+/* Keep active tab button with light pastel gradient dark-readable in Light Mode */
+html.light button[class*="bg-gradient-to-r"][class*="from-violet-600/20"],
+html.light button[class*="bg-gradient-to-r"][class*="from-violet-600/20"] *,
+html.light button[class*="bg-gradient-to-r"][class*="from-violet-600/25"],
+html.light button[class*="bg-gradient-to-r"][class*="from-violet-600/25"] *,
+html.light button[class*="bg-gradient-to-r"][class*="from-emerald-600/20"],
+html.light button[class*="bg-gradient-to-r"][class*="from-emerald-600/20"] * {
+  color: #5b21b6 !important;
 }
 
 html.light .bg-white.text-black:hover {
@@ -377,29 +433,112 @@ html[lang="en"] option {
   background: #3f3f46;
 }
 
-/* DomTak Custom Dropdown Light Mode High-Contrast Overrides */
-html.light .domtak-select-trigger {
+/* DomTak Custom Dropdown Light Mode High-Contrast Overrides (Beats ANY parent gradient * selector!) */
+html.light .domtak-select-trigger,
+html.light [class*="bg-gradient"] .domtak-select-trigger,
+html.light .hero-dark-surface .domtak-select-trigger {
   background-color: #ffffff !important;
   color: #0f172a !important;
   border-color: #cbd5e1 !important;
 }
-html.light .domtak-select-trigger:hover {
+html.light .domtak-select-trigger *,
+html.light [class*="bg-gradient"] .domtak-select-trigger *,
+html.light .hero-dark-surface .domtak-select-trigger * {
+  color: #0f172a !important;
+}
+html.light .domtak-select-trigger svg,
+html.light [class*="bg-gradient"] .domtak-select-trigger svg {
+  color: #7c3aed !important;
+}
+html.light .domtak-select-trigger:hover,
+html.light [class*="bg-gradient"] .domtak-select-trigger:hover {
   background-color: #f8fafc !important;
   border-color: #7c3aed !important;
 }
-html.light .domtak-select-menu {
+html.light .domtak-select-menu,
+html.light [class*="bg-gradient"] .domtak-select-menu,
+html.light .hero-dark-surface .domtak-select-menu {
   background-color: #ffffff !important;
+  color: #0f172a !important;
   border-color: #cbd5e1 !important;
   box-shadow: 0 20px 40px -12px rgba(15, 23, 42, 0.22) !important;
 }
-html.light .domtak-select-item {
+html.light .domtak-select-menu *,
+html.light [class*="bg-gradient"] .domtak-select-menu *,
+html.light .hero-dark-surface .domtak-select-menu * {
   color: #1e293b !important;
 }
-html.light .domtak-select-item:hover {
+html.light .domtak-select-menu .text-zinc-400,
+html.light [class*="bg-gradient"] .domtak-select-menu .text-zinc-400 {
+  color: #64748b !important;
+}
+html.light .domtak-select-item:hover,
+html.light [class*="bg-gradient"] .domtak-select-item:hover {
   background-color: #f5f3ff !important;
+}
+html.light .domtak-select-item:hover *,
+html.light [class*="bg-gradient"] .domtak-select-item:hover * {
   color: #5b21b6 !important;
 }
-html.light .domtak-select-item-active {
+html.light .domtak-select-item-active,
+html.light [class*="bg-gradient"] .domtak-select-item-active {
   background: linear-gradient(90deg, #ede9fe, #fae8ff) !important;
+}
+html.light .domtak-select-item-active *,
+html.light [class*="bg-gradient"] .domtak-select-item-active * {
   color: #5b21b6 !important;
+}
+
+/* File inputs stay clean and high-contrast in Light Mode */
+html.light input[type="file"] {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+html.light input[type="file"]::file-selector-button {
+  background-color: #7c3aed !important;
+  color: #ffffff !important;
+}
+
+/* Unified Minimalist Credit Price Pill & Confirm Modal (Light Mode) */
+html.light .domtak-price-pill {
+  background-color: #f5f3ff !important;
+  border-color: #c4b5fd !important;
+  color: #4c1d95 !important;
+}
+html.light .domtak-price-pill span {
+  color: #4c1d95 !important;
+}
+html.light .domtak-price-pill .bg-violet-600 {
+  background-color: #7c3aed !important;
+  color: #ffffff !important;
+}
+html.light .domtak-price-pill svg {
+  color: #7c3aed !important;
+}
+html.light .domtak-price-pill--free {
+  background-color: #f1f5f9 !important;
+  border-color: #cbd5e1 !important;
+  color: #334155 !important;
+}
+html.light .domtak-confirm-modal {
+  background-color: #ffffff !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+html.light .domtak-confirm-header,
+html.light .domtak-confirm-footer {
+  border-color: #e2e8f0 !important;
+  background-color: #ffffff !important;
+}
+html.light .domtak-confirm-box {
+  background-color: #f8fafc !important;
+  border-color: #e2e8f0 !important;
+}
+html.light .domtak-confirm-cancel {
+  background-color: #f1f5f9 !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+html.light .domtak-confirm-cancel:hover {
+  background-color: #e2e8f0 !important;
 }

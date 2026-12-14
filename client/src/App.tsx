@@ -6,6 +6,8 @@ import {
   UploadCloud,
   Search,
   Play,
+  Bell,
+  Wallet,
   Pause,
   Heart,
   DollarSign,
@@ -58,6 +60,7 @@ import {
 } from './api';
 import { HybridPlayer } from './components/HybridPlayer';
 import { CreatorStudio } from './components/CreatorStudio';
+import { useDomTakPricing } from './components/CreditConfirmModal';
 import { AuthOnboardingPage } from './components/AuthOnboardingPage';
 import { DomTakLogo } from './components/DomTakLogo';
 import { ConsumerPricing } from './components/ConsumerPricing';
@@ -123,6 +126,33 @@ export default function App() {
     if (p.startsWith('/ads')) return 'ads';
     return 'consumer';
   });
+  const { balance: headerCreditBalance } = useDomTakPricing();
+  const [headerNotifs, setHeaderNotifs] = useState<{ id: string; title: string; body: string; createdAt: string; read?: boolean }[]>(() => {
+    try {
+      const raw = localStorage.getItem('domtak_studio_notifications');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [headerNotifOpen, setHeaderNotifOpen] = useState(false);
+
+  useEffect(() => {
+    const onNotif = (ev: Event) => {
+      const d = (ev as CustomEvent)?.detail;
+      if (!d?.title) return;
+      setHeaderNotifs((prev) => {
+        if (prev.some((x) => x.id === d.id)) return prev;
+        const next = [{ id: d.id || String(Date.now()), title: d.title, body: d.body || '', createdAt: d.createdAt || new Date().toISOString(), read: false }, ...prev].slice(0, 20);
+        try { localStorage.setItem('domtak_studio_notifications', JSON.stringify(next)); } catch {}
+        return next;
+      });
+    };
+    window.addEventListener('domtak:notification', onNotif);
+    return () => window.removeEventListener('domtak:notification', onNotif);
+  }, []);
+  const unreadHeaderNotifs = headerNotifs.filter((n) => !n.read).length;
+
   const [authChecked, setAuthChecked] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [showConsumerAuth, setShowConsumerAuth] = useState(false);
@@ -185,6 +215,20 @@ export default function App() {
   // Payment Modal State (Web Platform Monetization)
   const [tipModalTrack, setTipModalTrack] = useState<Track | null>(null);
   const [licenseModalTrack, setLicenseModalTrack] = useState<Track | null>(null);
+  const [whitelistTiktok, setWhitelistTiktok] = useState('');
+  const [whitelistInstagram, setWhitelistInstagram] = useState('');
+  const [whitelistFacebook, setWhitelistFacebook] = useState('');
+  const [licenseErr, setLicenseErr] = useState<string | null>(null);
+  const [issuedCertificate, setIssuedCertificate] = useState<{
+    certificateId: string;
+    trackTitle: string;
+    artistName: string;
+    isrc: string;
+    buyerName: string;
+    amountUsd: number;
+    issuedAt: string;
+    whitelist: { tiktok: string; instagram: string; facebook: string };
+  } | null>(null);
   const [tipAmount, setTipAmount] = useState(5);
   const [buyerName, setBuyerName] = useState('');
   const [toast, setToast] = useState<string | null>(null);
@@ -492,11 +536,58 @@ export default function App() {
   const handleConfirmLicense = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!licenseModalTrack) return;
-    const res = await buySyncLicense(licenseModalTrack.id, buyerName || 'Commercial Studio');
-    setLicenseModalTrack(null);
-    setBuyerName('');
-    showToast(`${res.message} Cert: ${res.transaction.licenseCertificateId}`);
-    loadAll();
+    setLicenseErr(null);
+    try {
+      const res = await buySyncLicense(licenseModalTrack.id, buyerName || 'Commercial Brand', {
+        tiktok: whitelistTiktok.trim(),
+        instagram: whitelistInstagram.trim(),
+        facebook: whitelistFacebook.trim()
+      });
+      setIssuedCertificate(res.certificate);
+      showToast(
+        lang === 'ar'
+          ? `تم إصدار شهادة الترخيص بنجاح! الكود: ${res.certificate.certificateId}`
+          : `${res.message} Cert: ${res.certificate.certificateId}`
+      );
+      loadAll();
+    } catch (err: any) {
+      setLicenseErr(err?.message || (lang === 'ar' ? 'تعذّر إصدار الترخيص' : 'License purchase failed'));
+    }
+  };
+
+  const handlePrintCertificate = (cert: NonNullable<typeof issuedCertificate>) => {
+    const win = window.open('', '_blank', 'width=820,height=900');
+    if (!win) return;
+    const wlRows = [
+      cert.whitelist.tiktok ? `<li><strong>TikTok:</strong> ${cert.whitelist.tiktok}</li>` : '',
+      cert.whitelist.instagram ? `<li><strong>Instagram:</strong> ${cert.whitelist.instagram}</li>` : '',
+      cert.whitelist.facebook ? `<li><strong>Facebook:</strong> ${cert.whitelist.facebook}</li>` : ''
+    ]
+      .filter(Boolean)
+      .join('');
+    win.document.write(`<!doctype html><html><head><title>DomTak Sync License — ${cert.certificateId}</title>
+      <style>body{font-family:system-ui,sans-serif;padding:40px;color:#0f172a;max-width:740px;margin:auto;line-height:1.6}
+      .box{border:2px solid #7c3aed;border-radius:16px;padding:32px}
+      h1{margin:0 0 4px;font-size:22px;color:#4c1d95}.sub{color:#64748b;font-size:12px;margin-bottom:20px}
+      .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;background:#f8fafc;padding:16px;border-radius:12px;margin:16px 0;font-size:13px}
+      .code{font-family:monospace;font-weight:800;color:#5b21b6;font-size:15px}
+      .foot{margin-top:24px;font-size:11px;color:#475569;border-top:1px solid #e2e8f0;padding-top:14px}</style></head>
+      <body><div class="box">
+      <h1>DomTak.ai — Official Non-Exclusive Sync License Certificate</h1>
+      <div class="sub">Issued by UBITC Bro LLC (DomTak.ai) • Verification ID: <span class="code">${cert.certificateId}</span></div>
+      <div class="grid">
+        <div><strong>Track Title:</strong><br/>${cert.trackTitle}</div>
+        <div><strong>Artist / Rights Holder:</strong><br/>${cert.artistName}</div>
+        <div><strong>Official ISRC:</strong><br/><span class="code">${cert.isrc}</span></div>
+        <div><strong>Licensee (Buyer):</strong><br/>${cert.buyerName}</div>
+        <div><strong>License Fee Paid:</strong><br/>$${cert.amountUsd.toFixed(2)} USD</div>
+        <div><strong>Issue Date (UTC):</strong><br/>${new Date(cert.issuedAt).toUTCString()}</div>
+      </div>
+      <p style="font-size:13px"><strong>Authorized Whitelist Channels (TikTok / Instagram / Facebook):</strong></p>
+      <ul style="font-size:13px">${wlRows || '<li>General commercial usage by Licensee</li>'}</ul>
+      <div class="foot">This certificate grants a perpetual, worldwide, <strong>non-exclusive</strong> commercial sync license to use the master recording identified by ISRC <strong>${cert.isrc}</strong> on TikTok, Instagram, Facebook, and commercial campaigns. The original Artist/Studio retains full master ownership and full freedom to distribute this ISRC across all external streaming platforms.</div>
+      </div><script>window.onload=function(){window.print();}</script></body></html>`);
+    win.document.close();
   };
 
   if (!authChecked) {
@@ -551,7 +642,73 @@ export default function App() {
               <Briefcase className="w-3.5 h-3.5" /> {t.portalPro}
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* Persistent Sticky Credits Pill -> Direct In/Out Ledger */}
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new Event('domtak:open-credits-ledger'))}
+              className="domtak-price-pill inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-violet-500/40 text-xs font-extrabold text-white cursor-pointer transition shadow-sm"
+              title={lang === 'ar' ? 'رصيد الكريدت — اضغط لفتح كشف الحساب (الوارد والصادر)' : 'Credit Balance — Click for Credits Ledger (In/Out)'}
+            >
+              <Wallet className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+              <span>
+                {lang === 'ar' ? 'رصيدك:' : 'Credits:'}{' '}
+                {headerCreditBalance !== null ? headerCreditBalance.toLocaleString() : '—'}{' '}
+                {lang === 'ar' ? 'كريدت' : 'cr'}
+              </span>
+              <span className="px-1.5 py-0.5 rounded-md bg-violet-600 text-white text-[10px] font-bold">
+                {lang === 'ar' ? 'كشف الحساب' : 'Ledger'}
+              </span>
+            </button>
+
+            {/* Sticky Top Notification Bell */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setHeaderNotifOpen((v) => !v);
+                  if (!headerNotifOpen) {
+                    setHeaderNotifs((prev) => {
+                      const next = prev.map((n) => ({ ...n, read: true }));
+                      try { localStorage.setItem('domtak_studio_notifications', JSON.stringify(next)); } catch {}
+                      return next;
+                    });
+                  }
+                }}
+                className="relative p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 flex items-center justify-center cursor-pointer"
+                title={lang === 'ar' ? 'الإشعارات' : 'Notifications'}
+              >
+                <Bell className="w-4 h-4 text-violet-400" />
+                {unreadHeaderNotifs > 0 && (
+                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-emerald-500 text-[10px] font-extrabold text-zinc-950 flex items-center justify-center animate-pulse">
+                    {unreadHeaderNotifs}
+                  </span>
+                )}
+              </button>
+              {headerNotifOpen && (
+                <div className="absolute end-0 mt-2 w-80 rounded-2xl bg-zinc-950 border border-zinc-700 shadow-2xl p-3 space-y-2 z-50">
+                  <div className="flex items-center justify-between text-xs font-extrabold text-white px-1">
+                    <span>{lang === 'ar' ? 'الإشعارات' : 'Notifications'}</span>
+                    <button type="button" onClick={() => setHeaderNotifOpen(false)} className="text-zinc-400 hover:text-white cursor-pointer">✕</button>
+                  </div>
+                  {headerNotifs.length === 0 ? (
+                    <div className="text-[11px] text-zinc-400 py-4 text-center">
+                      {lang === 'ar' ? 'لا توجد إشعارات جديدة حالياً.' : 'No notifications yet.'}
+                    </div>
+                  ) : (
+                    <div className="max-h-60 overflow-y-auto space-y-1.5">
+                      {headerNotifs.map((n) => (
+                        <div key={n.id} className="rounded-xl bg-zinc-900 border border-zinc-800 p-2.5 text-start">
+                          <div className="text-xs font-bold text-emerald-300">{n.title}</div>
+                          {n.body && <div className="text-[11px] text-zinc-300 mt-0.5">{n.body}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             <PrayerModeGuard lang={lang} userCountry={currentUser?.country} />
 
             <button
@@ -1968,41 +2125,145 @@ export default function App() {
         />
       )}
 
-      {/* Web Monetization Modal: Commercial Sync License */}
+      {/* Web Monetization Modal: Commercial Sync License (ISRC Required + TikTok/IG/FB Whitelist + Printable Certificate) */}
       {licenseModalTrack && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <form
-            onSubmit={handleConfirmLicense}
-            className="w-full max-w-md rounded-2xl bg-zinc-900 border border-zinc-800 p-6 space-y-4"
-          >
+        <div
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-zinc-900 border border-zinc-800 p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="font-bold text-white text-lg">Commercial Sync License</h3>
-              <button type="button" onClick={() => setLicenseModalTrack(null)} className="text-zinc-400 hover:text-white cursor-pointer">
+              <h3 className="font-bold text-white text-base">
+                {lang === 'ar' ? 'ترخيص الاستخدام التجاري (Sync License)' : 'Commercial Sync License'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setLicenseModalTrack(null);
+                  setIssuedCertificate(null);
+                  setLicenseErr(null);
+                }}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs space-y-1">
-              <div className="font-semibold text-white">{licenseModalTrack.title}</div>
-              <div className="text-zinc-400">Artist: {licenseModalTrack.artistName}</div>
-              <div className="text-emerald-400 pt-1">
-                Includes worldwide royalty-free usage for YouTube, TikTok, Ads, and Indie Games.
+
+            {issuedCertificate ? (
+              <div className="space-y-4 text-xs">
+                <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-4 space-y-2">
+                  <div className="text-emerald-400 font-extrabold">
+                    {lang === 'ar' ? '✓ تم إصدار شهادة الترخيص بنجاح!' : '✓ Sync License Certificate Issued!'}
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-zinc-400">{lang === 'ar' ? 'رقم الشهادة:' : 'Certificate ID:'}</span>
+                    <span className="font-mono font-bold text-violet-400">{issuedCertificate.certificateId}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-zinc-400">ISRC:</span>
+                    <span className="font-mono font-bold text-white">{issuedCertificate.isrc}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-zinc-400">{lang === 'ar' ? 'المشتري:' : 'Licensee:'}</span>
+                    <span className="font-bold text-white">{issuedCertificate.buyerName}</span>
+                  </div>
+                  {(issuedCertificate.whitelist.tiktok || issuedCertificate.whitelist.instagram || issuedCertificate.whitelist.facebook) && (
+                    <div className="pt-2 border-t border-zinc-800 text-[11px] text-zinc-300 space-y-0.5">
+                      <div className="font-bold text-zinc-400">{lang === 'ar' ? 'حسابات القائمة البيضاء (Whitelist):' : 'Whitelisted Accounts:'}</div>
+                      {issuedCertificate.whitelist.tiktok && <div>TikTok: {issuedCertificate.whitelist.tiktok}</div>}
+                      {issuedCertificate.whitelist.instagram && <div>Instagram: {issuedCertificate.whitelist.instagram}</div>}
+                      {issuedCertificate.whitelist.facebook && <div>Facebook: {issuedCertificate.whitelist.facebook}</div>}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handlePrintCertificate(issuedCertificate)}
+                  className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-extrabold text-xs cursor-pointer"
+                >
+                  {lang === 'ar' ? 'طباعة / حفظ شهادة الترخيص الرسمية (PDF)' : 'Print / Save Official Certificate (PDF)'}
+                </button>
               </div>
-            </div>
-            <input
-              type="text"
-              required
-              value={buyerName}
-              onChange={(e) => setBuyerName(e.target.value)}
-              placeholder="Company / Channel Name *"
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white"
-            />
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-sm cursor-pointer"
-            >
-              Purchase License — ${licenseModalTrack.licensePriceUsd}
-            </button>
-          </form>
+            ) : (
+              <form onSubmit={handleConfirmLicense} className="space-y-3.5">
+                <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs space-y-1.5">
+                  <div className="font-semibold text-white">{licenseModalTrack.title}</div>
+                  <div className="text-zinc-400">
+                    {lang === 'ar' ? 'الفنان:' : 'Artist:'} {licenseModalTrack.artistName}
+                  </div>
+                  <div className="text-zinc-300 font-mono text-[11px]">
+                    ISRC:{' '}
+                    {licenseModalTrack.isrc && licenseModalTrack.isrc !== 'NONE' ? (
+                      <span className="text-violet-400 font-bold">{licenseModalTrack.isrc}</span>
+                    ) : (
+                      <span className="text-rose-400 font-bold">
+                        {lang === 'ar' ? 'غير متوفر — الترخيص يتطلب كود ISRC' : 'Missing — ISRC required for licensing'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-zinc-400 pt-1 leading-relaxed text-[11px]">
+                    {lang === 'ar'
+                      ? 'ترخيص استخدام تجاري غير حصري يشمل القائمة البيضاء (Whitelist) على TikTok و Instagram و Facebook + شهادة ترخيص رسمية.'
+                      : 'Non-exclusive commercial sync license with Whitelist clearance on TikTok, Instagram & Facebook + official certificate.'}
+                  </div>
+                </div>
+
+                {licenseErr && (
+                  <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-400">
+                    {licenseErr}
+                  </div>
+                )}
+
+                <input
+                  type="text"
+                  required
+                  value={buyerName}
+                  onChange={(e) => setBuyerName(e.target.value)}
+                  placeholder={lang === 'ar' ? 'اسم الشركة أو البراند المشتري *' : 'Company / Brand Name *'}
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-xs text-white"
+                />
+
+                <div className="space-y-2 pt-1">
+                  <div className="text-[11px] font-bold text-zinc-400">
+                    {lang === 'ar'
+                      ? 'حسابات النشر للقائمة البيضاء — Whitelist (اختياري):'
+                      : 'Channels to Whitelist (Optional):'}
+                  </div>
+                  <input
+                    type="text"
+                    value={whitelistTiktok}
+                    onChange={(e) => setWhitelistTiktok(e.target.value)}
+                    placeholder={lang === 'ar' ? 'حساب أو رابط TikTok (مثال: @mybrand)' : 'TikTok handle or URL (@mybrand)'}
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
+                  />
+                  <input
+                    type="text"
+                    value={whitelistInstagram}
+                    onChange={(e) => setWhitelistInstagram(e.target.value)}
+                    placeholder={lang === 'ar' ? 'حساب أو رابط Instagram (مثال: @mybrand)' : 'Instagram handle or URL (@mybrand)'}
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
+                  />
+                  <input
+                    type="text"
+                    value={whitelistFacebook}
+                    onChange={(e) => setWhitelistFacebook(e.target.value)}
+                    placeholder={lang === 'ar' ? 'رابط صفحة Facebook' : 'Facebook Page URL'}
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={!licenseModalTrack.isrc || licenseModalTrack.isrc === 'NONE'}
+                  className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white font-extrabold text-xs cursor-pointer"
+                >
+                  {lang === 'ar'
+                    ? `شراء الترخيص وإصدار الشهادة — $${licenseModalTrack.licensePriceUsd}`
+                    : `Purchase License & Issue Certificate — $${licenseModalTrack.licensePriceUsd}`}
+                </button>
+              </form>
+            )}
+          </div>
         </div>
       )}
 

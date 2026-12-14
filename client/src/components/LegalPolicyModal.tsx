@@ -210,6 +210,12 @@ export const LegalPolicyModal: React.FC<LegalPolicyModalProps> = ({ lang, initia
                     : 'We strictly prohibit behavioral data collection or personalized advertising on content directed at children under 13 (contextual family-safe ads only, comments disabled by default).'}
                 </li>
                 <li>
+                  <strong className="text-white">{ar ? 'عدم الاحتفاظ بصور الهويات والسيلفي (Zero-Retention KYC/KYB):' : 'Zero-Retention Identity & Biometric Policy (KYC/KYB):'}</strong>{' '}
+                  {ar
+                    ? 'لا تحتفظ منصة دُم تَك.ai بأي نسخ دائمة من صور الهويات الشخصية أو صور السيلفي الحيوية للمبدعين أو مفوّضي الاستوديوهات. تُستخدم الوثائق والسيلفي حصرياً للحظة التحقق (عبر مزودي توثيق معتمدين ومشفّرين أو الحذف الفوري التلقائي فور صدور قرار التوثيق)، ونحتفظ فقط بحالة التوثيق (موثّق/غير موثّق) والرقم المرجعي المشفّر امتثالاً لقوانين GDPR وCCPA.'
+                    : 'DomTak.ai does NOT permanently store copies of government IDs or biometric selfies for Creators or Studio representatives. Verification media is processed solely for real-time verification (via certified encrypted KYC/KYB providers or immediate automatic deletion upon decision); we retain only the verified status flag and encrypted reference ID in full compliance with GDPR & CCPA.'}
+                </li>
+                <li>
                   <strong className="text-white">{ar ? 'حقوقك الكاملة:' : 'Your Full Rights:'}</strong>{' '}
                   {ar
                     ? 'لك الحق الكامل في الاطلاع على بياناتك، تصديرها، إلغاء التخصيص الإعلاني، أو حذف حسابك نهائياً في أي وقت.'

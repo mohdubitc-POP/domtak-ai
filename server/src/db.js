@@ -85,6 +85,9 @@ try {
 try {
   db.exec('ALTER TABLE tracks ADD COLUMN track_number INTEGER NOT NULL DEFAULT 1');
 } catch {}
+try {
+  db.exec("ALTER TABLE artists ADD COLUMN vocal_signature_prompt TEXT NOT NULL DEFAULT ''");
+} catch {}
 
 // Global Music Credits Table (Lyricist, Composer, Producer/Arranger, AI Creative Director, Mixing/Mastering)
 db.exec(`
@@ -97,6 +100,74 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 `);
+
+// Lyria 3 Music Generation Studio: Reusable Musical Style Presets + Generated Songs History
+db.exec(`
+  CREATE TABLE IF NOT EXISTS lyria_style_presets (
+    id TEXT PRIMARY KEY,
+    artist_id TEXT,
+    name TEXT NOT NULL,
+    genre TEXT NOT NULL DEFAULT 'Arabic Pop',
+    mood TEXT NOT NULL DEFAULT 'Emotional & Cinematic',
+    bpm INTEGER NOT NULL DEFAULT 100,
+    vocal_profile TEXT NOT NULL DEFAULT 'warm_female',
+    instruments_json TEXT NOT NULL DEFAULT '[]',
+    instrumental_only INTEGER NOT NULL DEFAULT 0,
+    negative_prompt TEXT NOT NULL DEFAULT '',
+    style_prompt TEXT NOT NULL DEFAULT '',
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS lyria_song_generations (
+    id TEXT PRIMARY KEY,
+    artist_id TEXT NOT NULL,
+    artist_name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    model_id TEXT NOT NULL DEFAULT 'lyria-3-pro-preview',
+    style_preset_id TEXT,
+    prompt_compiled TEXT NOT NULL,
+    lyrics TEXT NOT NULL DEFAULT '',
+    negative_prompt TEXT NOT NULL DEFAULT '',
+    instrumental_only INTEGER NOT NULL DEFAULT 0,
+    duration_sec INTEGER NOT NULL DEFAULT 120,
+    audio_url TEXT,
+    status TEXT NOT NULL DEFAULT 'queued',
+    vault_state TEXT NOT NULL DEFAULT 'draft',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL
+  );
+`);
+
+// Safe additive migration for existing SQLite databases (Draft Vault columns on lyria_song_generations + Studio KYB columns on kyc_verifications)
+for (const colSql of [
+  `ALTER TABLE lyria_song_generations ADD COLUMN vault_state TEXT NOT NULL DEFAULT 'draft'`,
+  `ALTER TABLE lyria_song_generations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE lyria_song_generations ADD COLUMN expires_at TEXT`,
+  `ALTER TABLE kyc_verifications ADD COLUMN entity_type TEXT NOT NULL DEFAULT 'creator'`,
+  `ALTER TABLE kyc_verifications ADD COLUMN company_legal_name TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE kyc_verifications ADD COLUMN company_domain TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE kyc_verifications ADD COLUMN corporate_email TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE kyc_verifications ADD COLUMN commercial_reg_number TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE kyc_verifications ADD COLUMN tax_id TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE kyc_verifications ADD COLUMN isrc_prefix TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE kyc_verifications ADD COLUMN representative_role TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE kyc_verifications ADD COLUMN verified_email TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE kyc_verifications ADD COLUMN two_fa_method TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE kyc_verifications ADD COLUMN two_fa_phone TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE transactions ADD COLUMN track_isrc TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE transactions ADD COLUMN whitelist_tiktok TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE transactions ADD COLUMN whitelist_instagram TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE transactions ADD COLUMN whitelist_facebook TEXT NOT NULL DEFAULT ''`
+]) {
+  try {
+    db.exec(colSql);
+  } catch {
+    // column already exists
+  }
+}
 
 function seedIfEmpty() {
   const row = db.prepare('SELECT COUNT(*) AS cnt FROM artists').get();
@@ -553,6 +624,11 @@ for (const colSql of [
   "ALTER TABLE artists ADD COLUMN social_links_json TEXT NOT NULL DEFAULT '{}'",
   "ALTER TABLE artists ADD COLUMN lora_path TEXT",
   "ALTER TABLE artists ADD COLUMN trailer_url TEXT",
+  "ALTER TABLE artists ADD COLUMN voice_ref_url TEXT",
+  "ALTER TABLE artists ADD COLUMN voice_ref_modal_path TEXT",
+  "ALTER TABLE artists ADD COLUMN voice_dialect TEXT",
+  "ALTER TABLE artists ADD COLUMN voice_engine TEXT",
+  "ALTER TABLE artists ADD COLUMN voice_capsule_path TEXT",
   "ALTER TABLE ad_campaigns ADD COLUMN advertiser_id TEXT",
   "ALTER TABLE tracks ADD COLUMN identifai_asset_id TEXT",
   "ALTER TABLE tracks ADD COLUMN description TEXT NOT NULL DEFAULT ''",
@@ -566,7 +642,8 @@ for (const colSql of [
   "ALTER TABLE comments ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE comments ADD COLUMN is_creator_reply INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE comments ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0",
-  "ALTER TABLE character_lora_jobs ADD COLUMN identifai_asset_id TEXT"
+  "ALTER TABLE character_lora_jobs ADD COLUMN identifai_asset_id TEXT",
+  "ALTER TABLE character_lora_jobs ADD COLUMN train_call_id TEXT"
 ]) {
   try { db.exec(colSql); } catch { /* already exists */ }
 }
@@ -608,6 +685,7 @@ db.exec(`
     motion_clips_json TEXT NOT NULL DEFAULT '[]',
     lora_path TEXT,
     identifai_asset_id TEXT,
+    train_call_id TEXT,
     rules_accepted INTEGER NOT NULL DEFAULT 0,
     error_message TEXT,
     created_at TEXT NOT NULL,
@@ -677,6 +755,16 @@ db.exec(`
     clicks INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS character_media_vault (
+    id TEXT PRIMARY KEY,
+    artist_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    url TEXT NOT NULL,
+    modal_path TEXT,
+    source TEXT NOT NULL DEFAULT 'capsule',
+    created_at TEXT NOT NULL
+  );
 `);
 
 // Row mappers to clean camelCase JSON for frontend
@@ -697,6 +785,11 @@ export function mapArtistRow(r) {
     socialLinks,
     loraPath: r.lora_path || null,
     trailerUrl: r.trailer_url || null,
+    voiceRefUrl: r.voice_ref_url || null,
+    voiceRefModalPath: r.voice_ref_modal_path || null,
+    voiceDialect: r.voice_dialect || null,
+    voiceEngine: r.voice_engine || null,
+    voiceCapsulePath: r.voice_capsule_path || null,
     avatarGradient: r.avatar_gradient,
     genre: r.genre,
     followers: r.followers_count,
