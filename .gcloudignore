@@ -1,0 +1,18 @@
+# Cloud Run deploy ignore list (overrides .gitignore so server/data/domtak.db & server/uploads/ ARE bundled!)
+.git/
+.gitignore
+node_modules/
+client/node_modules/
+server/node_modules/
+client/dist/
+.env
+.env.local
+.env.*.local
+server/data/.domtak_local_master_key
+server/data/*.json
+server/data/*.db-wal
+server/data/*.db-shm
+**/__pycache__/
+*.pyc
+.DS_Store
+*.log
