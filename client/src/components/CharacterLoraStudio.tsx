@@ -271,14 +271,23 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
     if (selectedArtistId) loadJobs(selectedArtistId);
   }, [selectedArtistId]);
 
-  // Keep Character Call Name (triggerToken) permanently pre-filled from saved jobs for this artist (never blank!)
+  // Keep Character Call Name (triggerToken) permanently pre-filled from saved jobs, loraPath, or localStorage (never blank!)
   useEffect(() => {
     if (!selectedArtistId) return;
-    const saved = jobs.find((j) => j.artistId === selectedArtistId && j.triggerToken)?.triggerToken;
-    if (saved) {
-      setTriggerToken(saved);
+    const savedFromJob = jobs.find((j) => j.artistId === selectedArtistId && j.triggerToken)?.triggerToken;
+    const artistObj = artists.find((a) => a.id === selectedArtistId);
+    const savedFromLora = artistObj?.loraPath
+      ? artistObj.loraPath.split('/').pop()?.replace(/\.safetensors$/i, '').split('_')[0] || ''
+      : '';
+    let savedLocal = '';
+    try {
+      savedLocal = localStorage.getItem(`domtak_char_trigger_${selectedArtistId}`) || '';
+    } catch {}
+    const resolved = savedFromJob || savedFromLora || savedLocal;
+    if (resolved) {
+      setTriggerToken(resolved);
     }
-  }, [selectedArtistId, jobs]);
+  }, [selectedArtistId, jobs, artists]);
 
   // 1-second wall-clock ticker while any job is in `training` status (survives refresh & navigating away!)
   useEffect(() => {
@@ -997,7 +1006,15 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
             <input
               type="text"
               value={triggerToken}
-              onChange={(e) => setTriggerToken(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value;
+                setTriggerToken(v);
+                if (selectedArtistId) {
+                  try {
+                    localStorage.setItem(`domtak_char_trigger_${selectedArtistId}`, v);
+                  } catch {}
+                }
+              }}
               placeholder={ar ? 'مثال: زيد أو zaid — تناديها بهذا الاسم فقط' : 'e.g. zaid — simply call your character by this name'}
               className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-violet-500"
             />

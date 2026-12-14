@@ -11,12 +11,15 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
-  UploadCloud
+  UploadCloud,
+  Rocket,
+  X
 } from 'lucide-react';
 import type { Artist } from '../types';
 import type { Lang } from '../i18n';
 import { DomTakSelect } from './DomTakSelect';
 import { CreditConfirmModal, DomTakPricePill, emitCreditsUpdated } from './CreditConfirmModal';
+import { DomTakConfirmModal } from './DomTakConfirmModal';
 
 interface LyriaStylePreset {
   id: string;
@@ -43,6 +46,7 @@ interface LyriaGenerationRow {
   instrumentalOnly: boolean;
   durationSec: number;
   audioUrl: string | null;
+  coverUrl?: string | null;
   status: string;
   vaultState?: 'draft' | 'approved' | 'published';
   pinned?: boolean;
@@ -55,12 +59,15 @@ export interface LibrarySongPayload {
   id: string;
   title: string;
   audioUrl: string;
+  coverUrl?: string | null;
   lyrics?: string;
 }
 
 interface LyriaMusicStudioProps {
   lang: Lang;
   artist: Artist | null;
+  artists?: Artist[];
+  onPublished?: () => void;
   onSendSongToPublish?: (song: LibrarySongPayload) => void;
   onSendSongToAlbum?: (song: LibrarySongPayload) => void;
   onSendSongToCina?: (song: LibrarySongPayload) => void;
@@ -86,11 +93,20 @@ const INSTRUMENT_CHOICES = [
 export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
   lang,
   artist,
+  artists = [],
+  onPublished,
   onSendSongToPublish,
   onSendSongToAlbum,
   onSendSongToCina
 }) => {
   const ar = lang === 'ar';
+  const publishableArtists = artists.filter((a) => a.accountType !== 'ai_label');
+  const [previewCover, setPreviewCover] = useState<{ url: string; title: string } | null>(null);
+  const [confirmDeleteGen, setConfirmDeleteGen] = useState<{ id: string; title: string } | null>(null);
+  const [directPublishGen, setDirectPublishGen] = useState<LyriaGenerationRow | null>(null);
+  const [publishArtistId, setPublishArtistId] = useState<string>('');
+  const [publishTitle, setPublishTitle] = useState<string>('');
+  const [publishingDirect, setPublishingDirect] = useState(false);
   // 2 Clean Modes: 'compose' (Create Song) | 'new_style' (Build & Save a Brand-New Style from Scratch)
   const [studioMode, setStudioMode] = useState<'compose' | 'new_style'>('compose');
   const [styles, setStyles] = useState<LyriaStylePreset[]>([]);
@@ -340,15 +356,64 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
     }
   };
 
-  const handleDeleteGeneration = async (id: string) => {
+  const executeDeleteGeneration = async (id: string) => {
     try {
-      await fetch(`/api/lyria/generations/${id}`, {
+      const res = await fetch(`/api/lyria/generations/${id}`, {
         method: 'DELETE',
         headers: authHeaders()
       });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setErrorMsg(d?.error || (ar ? 'تعذّر حذف الأغنية.' : 'Failed to delete song.'));
+        return;
+      }
       await loadData();
     } catch {
-      // ignore
+      setErrorMsg(ar ? 'تعذّر حذف الأغنية.' : 'Failed to delete song.');
+    }
+  };
+
+  const openDirectPublishModal = (g: LyriaGenerationRow) => {
+    setDirectPublishGen(g);
+    setPublishTitle(g.title);
+    const defaultArt =
+      (artist && artist.accountType !== 'ai_label' ? artist.id : '') ||
+      publishableArtists[0]?.id ||
+      '';
+    setPublishArtistId(defaultArt);
+    setErrorMsg(null);
+  };
+
+  const handleConfirmDirectPublish = async () => {
+    if (!directPublishGen || !publishArtistId) {
+      setErrorMsg(ar ? 'يجب اختيار الفنان قبل النشر.' : 'Please select an artist before publishing.');
+      return;
+    }
+    setPublishingDirect(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`/api/lyria/generations/${directPublishGen.id}/direct-publish`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          artistId: publishArtistId,
+          title: publishTitle.trim() || directPublishGen.title
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Direct publish failed');
+      setDirectPublishGen(null);
+      setStatusMsg(
+        ar
+          ? `تم نشر «${data.title}» مباشرة على صفحة الفنان ${data.artistName}!`
+          : `Published "${data.title}" directly under ${data.artistName}!`
+      );
+      await loadData();
+      onPublished?.();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Publish failed');
+    } finally {
+      setPublishingDirect(false);
     }
   };
 
@@ -366,7 +431,7 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
     } catch {
       // proceed even if patch fails
     }
-    router({ id: g.id, title: g.title, audioUrl: g.audioUrl, lyrics: g.lyrics || '' });
+    router({ id: g.id, title: g.title, audioUrl: g.audioUrl, coverUrl: g.coverUrl || null, lyrics: g.lyrics || '' });
   };
 
   return (
@@ -922,29 +987,49 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
                   return (
                     <div key={g.id} className="rounded-xl bg-zinc-950 border border-zinc-800 p-3 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0 flex items-center gap-1.5">
-                          <span className="text-xs font-bold text-white truncate">{g.title}</span>
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 border ${
-                              isApproved
-                                ? 'bg-violet-600/15 border-violet-500/40 text-violet-300'
+                        <div className="min-w-0 flex items-center gap-2.5">
+                          {g.coverUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewCover({ url: g.coverUrl!, title: g.title })}
+                              className="w-16 h-16 rounded-xl overflow-hidden border border-zinc-700 hover:border-violet-400 shrink-0 bg-zinc-900 cursor-zoom-in transition"
+                              title={ar ? 'اضغط لتكبير الكفر' : 'Click to view full cover'}
+                            >
+                              <img
+                                src={g.coverUrl}
+                                alt={g.title}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          ) : (
+                            <div className="w-16 h-16 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-center shrink-0">
+                              <Music2 className="w-5 h-5 text-zinc-500" />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-bold text-white truncate">{g.title}</span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 border ${
+                                isApproved
+                                  ? 'bg-violet-600/15 border-violet-500/40 text-violet-300'
+                                  : g.pinned
+                                  ? 'bg-zinc-800 border-zinc-600 text-zinc-200'
+                                  : 'bg-zinc-900 border-zinc-800 text-zinc-400'
+                              }`}
+                            >
+                              {isApproved
+                                ? ar
+                                  ? 'معتمدة'
+                                  : 'Approved'
                                 : g.pinned
-                                ? 'bg-zinc-800 border-zinc-600 text-zinc-200'
-                                : 'bg-zinc-900 border-zinc-800 text-zinc-400'
-                            }`}
-                          >
-                            {isApproved
-                              ? ar
-                                ? 'معتمدة'
-                                : 'Approved'
-                              : g.pinned
-                              ? ar
-                                ? 'مثبّتة'
-                                : 'Pinned'
-                              : ar
-                              ? 'مسودّة (30 يوم)'
-                              : 'Draft (30d)'}
-                          </span>
+                                ? ar
+                                  ? 'مثبّتة'
+                                  : 'Pinned'
+                                : ar
+                                ? 'مسودّة (30 يوم)'
+                                : 'Draft (30d)'}
+                            </span>
+                          </div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
                           <button
@@ -961,7 +1046,7 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteGeneration(g.id)}
+                            onClick={() => setConfirmDeleteGen({ id: g.id, title: g.title })}
                             className="p-1 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer transition"
                             title={ar ? 'حذف المحاولة' : 'Delete take'}
                           >
@@ -974,14 +1059,22 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
 
                       {g.audioUrl && (
                         <div className="grid grid-cols-1 gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => openDirectPublishModal(g)}
+                            className="w-full py-1.5 px-3 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold cursor-pointer transition inline-flex items-center justify-center gap-1.5"
+                          >
+                            <Rocket className="w-3.5 h-3.5" />
+                            {ar ? 'نشر مباشر على المنصة' : 'Direct Publish to Platform'}
+                          </button>
                           {onSendSongToPublish && (
                             <button
                               type="button"
                               onClick={() => approveAndRoute(g, onSendSongToPublish)}
-                              className="w-full py-1.5 px-3 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold cursor-pointer transition inline-flex items-center justify-center gap-1.5"
+                              className="w-full py-1.5 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-100 text-[11px] font-bold cursor-pointer transition inline-flex items-center justify-center gap-1.5"
                             >
-                              <UploadCloud className="w-3.5 h-3.5" />
-                              {ar ? 'اعتماد ونشر كأغنية منفردة (كفر + ISRC)' : 'Approve & Publish as Single'}
+                              <UploadCloud className="w-3.5 h-3.5 text-violet-400" />
+                              {ar ? 'تخصيص ونشر (تعديل الكفر + ISRC)' : 'Customize & Publish (Cover + ISRC)'}
                             </button>
                           )}
                           <div className="grid grid-cols-2 gap-1.5">
@@ -1016,6 +1109,138 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
           </div>
         </div>
       </div>
+      {/* Cover Art Full-Size Lightbox */}
+      {previewCover && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewCover(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-zinc-950 border border-zinc-800 p-4 space-y-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-black text-white truncate">{previewCover.title}</span>
+              <button
+                type="button"
+                onClick={() => setPreviewCover(null)}
+                className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-900 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={previewCover.url}
+              alt={previewCover.title}
+              className="w-full aspect-square rounded-xl object-cover bg-black border border-zinc-800"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Direct Publish Modal (Mandatory Artist Selection) */}
+      {directPublishGen && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !publishingDirect && setDirectPublishGen(null)}
+        >
+          <div
+            dir={ar ? 'rtl' : 'ltr'}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-zinc-950 border border-zinc-800 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-black text-white">
+                {ar ? 'نشر مباشر على المنصة' : 'Direct Publish to Platform'}
+              </h3>
+              <button
+                type="button"
+                disabled={publishingDirect}
+                onClick={() => setDirectPublishGen(null)}
+                className="p-1 rounded-lg text-zinc-500 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {directPublishGen.coverUrl && (
+              <img
+                src={directPublishGen.coverUrl}
+                alt={directPublishGen.title}
+                className="w-24 h-24 rounded-xl object-cover border border-zinc-800 mx-auto"
+              />
+            )}
+
+            <div className="space-y-3 text-xs">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-zinc-400">
+                  {ar ? 'اسم الأغنية' : 'Song Title'}
+                </label>
+                <input
+                  type="text"
+                  value={publishTitle}
+                  onChange={(e) => setPublishTitle(e.target.value)}
+                  className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-zinc-400">
+                  {ar ? 'اختر الفنان (إجباري قبل النشر)' : 'Select Artist (Required)'}
+                </label>
+                <DomTakSelect
+                  dir={ar ? 'rtl' : 'ltr'}
+                  value={publishArtistId}
+                  onChange={setPublishArtistId}
+                  options={
+                    publishableArtists.length > 0
+                      ? publishableArtists.map((a) => ({ value: a.id, label: a.name }))
+                      : [{ value: '', label: ar ? 'لا يوجد فنان — أضف فناناً أولاً' : 'No artist found' }]
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={publishingDirect}
+                onClick={() => setDirectPublishGen(null)}
+                className="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold text-zinc-200 cursor-pointer"
+              >
+                {ar ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={publishingDirect || !publishArtistId}
+                onClick={handleConfirmDirectPublish}
+                className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-xs font-black text-white inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {publishingDirect ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
+                {ar ? 'نشر الآن' : 'Publish Now'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <DomTakConfirmModal
+        open={Boolean(confirmDeleteGen)}
+        lang={lang}
+        title={ar ? 'تأكيد حذف الأغنية' : 'Confirm Song Deletion'}
+        message={
+          ar
+            ? `هل أنت متأكد من حذف «${confirmDeleteGen?.title || ''}» نهائياً؟`
+            : `Are you sure you want to permanently delete "${confirmDeleteGen?.title || ''}"?`
+        }
+        onCancel={() => setConfirmDeleteGen(null)}
+        onConfirm={() => {
+          const targetId = confirmDeleteGen?.id;
+          setConfirmDeleteGen(null);
+          if (targetId) executeDeleteGeneration(targetId);
+        }}
+      />
+
       <CreditConfirmModal
         lang={lang}
         open={confirmOpen}

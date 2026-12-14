@@ -351,13 +351,54 @@ export async function generateAutoDirectorBlueprint({
  * (`[@ref_X, previousShotKeyFrame]`) + Gemini 3.8 Flash Visual Continuity & Blocking Auto-QC
  * so the creator inspects and approves EVERY shot before spending H100 video credits!
  */
+function resolveLockedCharacterContext(characterArtistId) {
+  if (!characterArtistId) return null;
+  try {
+    const artist = db.prepare('SELECT id, name, lora_path, voice_capsule_path, voice_ref_modal_path FROM artists WHERE id = ?').get(String(characterArtistId));
+    if (!artist) return null;
+    const latestJob = db
+      .prepare('SELECT trigger_token, angle_sheet_json FROM character_lora_jobs WHERE artist_id = ? ORDER BY updated_at DESC LIMIT 1')
+      .get(artist.id);
+    const triggerWord = String(latestJob?.trigger_token || '').trim();
+    let refModalPath = null;
+    try {
+      const angles = latestJob?.angle_sheet_json ? JSON.parse(latestJob.angle_sheet_json) : [];
+      const preferred =
+        angles.find((a) => (a.id === 'front' || a.key === 'front') && a.modalPath) ||
+        angles.find((a) => a.approved && a.modalPath) ||
+        angles.find((a) => a.modalPath);
+      if (preferred?.modalPath) refModalPath = preferred.modalPath;
+    } catch {
+      // ignore
+    }
+    return {
+      artistId: artist.id,
+      name: artist.name,
+      triggerWord,
+      loraPath: artist.lora_path || null,
+      refModalPath
+    };
+  } catch {
+    return null;
+  }
+}
+
+function injectCharacterTrigger(prompt, triggerWord) {
+  const clean = String(prompt || '').trim();
+  if (!triggerWord) return clean;
+  if (clean.toLowerCase().includes(triggerWord.toLowerCase())) return clean;
+  return `${triggerWord}, ${clean}`;
+}
+
 export async function generateCinaStoryboardFrames({
   packId,
   shots = [],
   continuityLedger = '',
-  aspectRatio = '16:9'
+  aspectRatio = '16:9',
+  characterArtistId = null
 }) {
   const pack = packId ? getAutoDirectorPack(packId) : null;
+  const charCtx = resolveLockedCharacterContext(characterArtistId);
   const assetByTag = new Map((pack?.assets || []).map((a) => [a.tag, a]));
   const uploadedRefCache = new Map();
   const previewId = `prv-${uuidv4().slice(0, 8)}`;
@@ -369,12 +410,15 @@ export async function generateCinaStoryboardFrames({
     const s = shots[idx];
     const refAsset = assetByTag.get(s.refTag) || null;
     let refModalPath = s.refTag && uploadedRefCache.has(s.refTag) ? uploadedRefCache.get(s.refTag) : null;
+    if (!refModalPath && !refAsset?.localPath && charCtx?.refModalPath) {
+      refModalPath = charCtx.refModalPath;
+    }
 
     const kf = await generateCheckedKeyframe({
       projectId: previewId,
       sceneNum: Number(s.shotNumber || idx + 1),
-      fluxPrompt: s.fluxPrompt || s.ltxPrompt,
-      ltxPrompt: s.ltxPrompt || s.fluxPrompt,
+      fluxPrompt: injectCharacterTrigger(s.fluxPrompt || s.ltxPrompt, charCtx?.triggerWord),
+      ltxPrompt: injectCharacterTrigger(s.ltxPrompt || s.fluxPrompt, charCtx?.triggerWord),
       continuityLedger,
       aspectRatio,
       refImageLocalPath: refModalPath ? null : (refAsset?.localPath || null),
@@ -405,20 +449,23 @@ export async function regenerateSingleCinaFrame({
   shot,
   prevShotModalImagePath = null,
   continuityLedger = '',
-  aspectRatio = '16:9'
+  aspectRatio = '16:9',
+  characterArtistId = null
 }) {
   const pack = packId ? getAutoDirectorPack(packId) : null;
+  const charCtx = resolveLockedCharacterContext(characterArtistId);
   const assetByTag = new Map((pack?.assets || []).map((a) => [a.tag, a]));
   const refAsset = assetByTag.get(shot?.refTag) || null;
 
   const kf = await generateCheckedKeyframe({
     projectId: `rr-${uuidv4().slice(0, 6)}`,
     sceneNum: Number(shot?.shotNumber || 1),
-    fluxPrompt: shot?.fluxPrompt || shot?.ltxPrompt,
-    ltxPrompt: shot?.ltxPrompt || shot?.fluxPrompt,
+    fluxPrompt: injectCharacterTrigger(shot?.fluxPrompt || shot?.ltxPrompt, charCtx?.triggerWord),
+    ltxPrompt: injectCharacterTrigger(shot?.ltxPrompt || shot?.fluxPrompt, charCtx?.triggerWord),
     continuityLedger,
     aspectRatio,
     refImageLocalPath: refAsset?.localPath || null,
+    existingRefModalPath: refAsset?.localPath ? null : (charCtx?.refModalPath || null),
     prevShotModalImagePath
   });
 
@@ -443,10 +490,12 @@ export function startAutoDirectorBatch({
   format = 'music_video',
   shots = [],
   aspectRatio = '16:9',
+  characterArtistId = null,
   uploadsDir,
   onBatchFailed
 }) {
   const pack = packId ? getAutoDirectorPack(packId) : null;
+  const charCtx = resolveLockedCharacterContext(characterArtistId);
   const batchId = `adb-${uuidv4().slice(0, 8)}`;
   const assetByTag = new Map((pack?.assets || []).map((a) => [a.tag, a]));
 
@@ -588,15 +637,17 @@ export function startAutoDirectorBatch({
             projectId: batchId,
             sceneNum: s.shotNumber,
             mode: 'video',
-            fluxPrompt: s.fluxPrompt || s.ltxPrompt,
-            endFluxPrompt: s.isLipSync ? '' : (s.endFluxPrompt || ''),
-            ltxPrompt: s.ltxPrompt || s.fluxPrompt,
+            fluxPrompt: injectCharacterTrigger(s.fluxPrompt || s.ltxPrompt, charCtx?.triggerWord),
+            endFluxPrompt: s.isLipSync ? '' : injectCharacterTrigger(s.endFluxPrompt || '', charCtx?.triggerWord),
+            ltxPrompt: injectCharacterTrigger(s.ltxPrompt || s.fluxPrompt, charCtx?.triggerWord),
             aspectRatio,
             durationSeconds: s.durationSec,
             refImageLocalPath: preApprovedModalPath ? null : (refAsset?.localPath || null),
-            prevShotModalImagePath: preApprovedModalPath ? null : prevVisualModalPath,
+            prevShotModalImagePath: preApprovedModalPath ? null : (prevVisualModalPath || charCtx?.refModalPath || null),
             existingModalImagePath: preApprovedModalPath,
-            audioLocalPath: s.isLipSync ? (slicedAudioPaths[idx] || null) : null
+            audioLocalPath: s.isLipSync ? (slicedAudioPaths[idx] || null) : null,
+            loraPath: charCtx?.loraPath || null,
+            loraStrength: 0.65
           });
           batch.shots[idx].jobId = job.id;
           batch.shots[idx].status = 'running';

@@ -1159,7 +1159,15 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
           {cinaSubTab === 'lyria' && (
             <LyriaMusicStudio
               lang={lang}
-              artist={activeStudioArtist || selectedUploadArtist || artists[0] || null}
+              artists={artists}
+              artist={
+                (activeStudioArtist && activeStudioArtist.accountType !== 'ai_label' ? activeStudioArtist : null) ||
+                (selectedUploadArtist && selectedUploadArtist.accountType !== 'ai_label' ? selectedUploadArtist : null) ||
+                artists.find((a) => a.accountType !== 'ai_label') ||
+                artists[0] ||
+                null
+              }
+              onPublished={() => onArtistCreated()}
               onSendSongToPublish={async (song) => {
                 setTitle(song.title);
                 if (activeStudioArtist) setArtistId(activeStudioArtist.id);

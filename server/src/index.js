@@ -939,7 +939,67 @@ app.patch('/api/lyria/generations/:id', requireAuth, (req, res) => {
 });
 
 app.delete('/api/lyria/generations/:id', requireAuth, (req, res) => {
-  res.json(deleteLyriaGeneration(req.params.id, UPLOADS_ROOT));
+  res.json(deleteLyriaGeneration(req.params.id, UPLOADS_DIR));
+});
+
+app.post('/api/lyria/generations/:id/direct-publish', requireAuth, (req, res) => {
+  const gen = db.prepare('SELECT * FROM lyria_song_generations WHERE id = ?').get(String(req.params.id));
+  if (!gen || !gen.audio_url) {
+    return res.status(404).json({ error: 'Generated song not found or audio not ready.' });
+  }
+  const chosenArtistId = String(req.body?.artistId || '').trim();
+  if (!chosenArtistId) {
+    return res.status(400).json({ error: 'يجب اختيار الفنان قبل النشر المباشر.' });
+  }
+  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(chosenArtistId);
+  if (!artist) {
+    return res.status(404).json({ error: 'Selected artist not found.' });
+  }
+  const cleanTitle = String(req.body?.title || gen.title || 'DomTak Original').trim().slice(0, 120);
+  const now = new Date().toISOString();
+  const relId = `rel-${uuidv4().slice(0, 8)}`;
+  const trackId = `track-${uuidv4().slice(0, 8)}`;
+  const isrc = `DT-AI-26-${Math.floor(10000 + Math.random() * 89999)}`;
+
+  db.prepare(`
+    INSERT INTO releases (id, artist_id, title, release_type, cover_url, cover_gradient, upc_code, copyright_line, genre, language, release_date, created_at)
+    VALUES (?, ?, ?, 'Single', ?, ?, ?, ?, 'Arabic Pop', 'Arabic', ?, ?)
+  `).run(
+    relId,
+    artist.id,
+    cleanTitle,
+    gen.cover_url || artist.avatar_url || '/images/layla-cover.jpg',
+    artist.avatar_gradient || 'from-violet-600 via-indigo-700 to-zinc-900',
+    `DT-UPC-2026-${Math.floor(1000 + Math.random() * 8999)}`,
+    `℗ 2026 ${artist.name}`,
+    now.slice(0, 10),
+    now
+  );
+
+  db.prepare(`
+    INSERT INTO tracks (
+      id, release_id, artist_id, artist_name, title, genre, release_type, language, explicit, isrc,
+      duration_sec, audio_url, video_url, hls_url, has_video, cover_url, cover_gradient, plays_count, likes_count,
+      is_ai_generated, tool_used, human_contribution, commercial_rights_confirmed, originality_check_passed,
+      license_price_usd, lyrics, visibility, created_at
+    ) VALUES (?, ?, ?, ?, ?, 'Arabic Pop', 'Single', 'Arabic', 0, ?, ?, ?, NULL, NULL, 0, ?, ?, 0, 0, 1, 'DomTak Music Engine', 'Lyrics & Direction by Creator', 1, 1, 29, ?, 'public', ?)
+  `).run(
+    trackId,
+    relId,
+    artist.id,
+    artist.name,
+    cleanTitle,
+    isrc,
+    Number(gen.duration_sec || 120),
+    gen.audio_url,
+    gen.cover_url || artist.avatar_url || '/images/layla-cover.jpg',
+    artist.avatar_gradient || 'from-violet-600 via-indigo-700 to-zinc-900',
+    String(gen.lyrics || ''),
+    now
+  );
+
+  db.prepare(`UPDATE lyria_song_generations SET vault_state = 'published', pinned = 1 WHERE id = ?`).run(gen.id);
+  res.status(201).json({ ok: true, trackId, releaseId: relId, artistName: artist.name, title: cleanTitle });
 });
 
 // --- CREDITS IN/OUT LEDGER & ONE-WAY CASH EARNINGS -> CREDITS (+15% BONUS) ---
@@ -6288,7 +6348,7 @@ app.post('/api/artists/:id/voice/record', loraUpload.single('audio'), async (req
     const rawCleanFilename = `${jobId}_rawclean.wav`;
     const rawCleanPath = path.join(LORA_DIR, rawCleanFilename);
 
-    // 1. Clean raw laptop mic input gently (no harsh afftdn muffled artifacts!) to 48kHz stereo WAV
+    // 1. Broadcast vocal pre-EQ on laptop mic (remove 300Hz room boxiness + crisp 3.2kHz vocal clarity + gentle air) -> 48kHz stereo WAV
     await execFileAsyncVoice('ffmpeg', [
       '-y',
       '-i',
@@ -6298,7 +6358,7 @@ app.post('/api/artists/:id/voice/record', loraUpload.single('audio'), async (req
       '-ar',
       '48000',
       '-af',
-      'highpass=f=85,loudnorm=I=-16:TP=-1.5:LRA=11',
+      'highpass=f=85,equalizer=f=300:t=q:w=1.4:g=-2.5,equalizer=f=3200:t=q:w=1.2:g=2.5,highshelf=f=8000:g=1.5,loudnorm=I=-16:TP=-1.5:LRA=11',
       rawCleanPath
     ]);
 
@@ -6389,6 +6449,22 @@ function saveCharacterVaultItem({ artistId, kind, url, modalPath = null, source 
     INSERT INTO character_media_vault (id, artist_id, kind, title, url, modal_path, source, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `).run(id, artistId, kind, String(title || '').trim() || defaultTitle, url, modalPath || null, source, new Date().toISOString());
+
+  // Non-blocking mirror to Cloudflare R2 / Edge Storage when configured (so Cloud Run restarts never lose media)
+  if (String(url || '').startsWith('/uploads/lora/')) {
+    const fname = path.basename(url);
+    const localFp = path.join(LORA_DIR, fname);
+    if (fs.existsSync(localFp)) {
+      const mime = kind === 'video' ? 'video/mp4' : fname.endsWith('.mp3') ? 'audio/mpeg' : 'audio/wav';
+      uploadToEdgeStorage(localFp, `character_vault/${artistId}/${fname}`, mime)
+        .then((edgeUrl) => {
+          if (edgeUrl) {
+            db.prepare('UPDATE character_media_vault SET url = ? WHERE id = ?').run(edgeUrl, id);
+          }
+        })
+        .catch(() => {});
+    }
+  }
   return id;
 }
 

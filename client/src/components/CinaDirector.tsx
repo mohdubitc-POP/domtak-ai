@@ -535,7 +535,8 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           packId,
           shots: approvedShots,
           continuityLedger: blueprint.continuityLedger || '',
-          aspectRatio
+          aspectRatio,
+          characterArtistId: selectedCharacterId || null
         })
       });
       const data = await res.json();
@@ -572,7 +573,8 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           shot,
           prevShotModalImagePath: prevModal,
           continuityLedger: blueprint.continuityLedger || '',
-          aspectRatio
+          aspectRatio,
+          characterArtistId: selectedCharacterId || null
         })
       });
       const data = await res.json();
@@ -601,7 +603,8 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           titleEn: activeProject ? activeProject.title : blueprint.projectTitleEn,
           format,
           shots: approvedShots,
-          aspectRatio
+          aspectRatio,
+          characterArtistId: selectedCharacterId || null
         })
       });
       const data = await res.json();

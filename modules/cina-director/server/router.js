@@ -210,11 +210,11 @@ export function createCinaDirectorRouter({
 
   router.post('/preview-frames', async (req, res) => {
     try {
-      const { packId, shots = [], continuityLedger = '', aspectRatio = '16:9' } = req.body || {};
+      const { packId, shots = [], continuityLedger = '', aspectRatio = '16:9', characterArtistId = null } = req.body || {};
       if (!Array.isArray(shots) || shots.length === 0) {
         return res.status(400).json({ error: 'shots array is required to generate storyboard preview frames.' });
       }
-      const preview = await generateCinaStoryboardFrames({ packId, shots, continuityLedger, aspectRatio });
+      const preview = await generateCinaStoryboardFrames({ packId, shots, continuityLedger, aspectRatio, characterArtistId });
       res.json({ ok: true, ...preview });
     } catch (err) {
       res.status(500).json({ error: err?.message || 'Failed to generate storyboard preview frames' });
@@ -223,9 +223,9 @@ export function createCinaDirectorRouter({
 
   router.post('/regenerate-frame', async (req, res) => {
     try {
-      const { packId, shot, prevShotModalImagePath = null, continuityLedger = '', aspectRatio = '16:9' } = req.body || {};
+      const { packId, shot, prevShotModalImagePath = null, continuityLedger = '', aspectRatio = '16:9', characterArtistId = null } = req.body || {};
       if (!shot) return res.status(400).json({ error: 'shot is required' });
-      const updated = await regenerateSingleCinaFrame({ packId, shot, prevShotModalImagePath, continuityLedger, aspectRatio });
+      const updated = await regenerateSingleCinaFrame({ packId, shot, prevShotModalImagePath, continuityLedger, aspectRatio, characterArtistId });
       res.json({ ok: true, shot: updated });
     } catch (err) {
       res.status(500).json({ error: err?.message || 'Failed to regenerate shot frame' });
@@ -240,7 +240,8 @@ export function createCinaDirectorRouter({
       titleEn = '',
       format = 'music_video',
       shots = [],
-      aspectRatio = '16:9'
+      aspectRatio = '16:9',
+      characterArtistId = null
     } = req.body || {};
     if (!Array.isArray(shots) || shots.length === 0) {
       return res.status(400).json({ error: 'At least one shot is required to start CINA batch rendering.' });
@@ -283,6 +284,7 @@ export function createCinaDirectorRouter({
       format,
       shots,
       aspectRatio,
+      characterArtistId,
       uploadsDir,
       onBatchFailed: () => {
         if (billing && refundCredits) {

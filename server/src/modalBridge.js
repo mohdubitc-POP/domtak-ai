@@ -266,6 +266,8 @@ export function startSceneRenderJob({
   existingModalImagePath = null,
   existingModalLastImagePath = null,
   audioLocalPath = null,
+  loraPath = null,
+  loraStrength = 0.65,
   onComplete
 }) {
   const jobId = `rnd-${uuidv4().slice(0, 8)}`;
@@ -389,6 +391,7 @@ export function startSceneRenderJob({
           lastFramePath: job.modalLastImagePath || undefined,
           vocalStemPath: audioModalPath,
           mixAudioPath: audioModalPath,
+          ...(loraPath ? { loraPath, loraStrength } : {}),
           width: vidW,
           height: vidH,
           numFrames: framesForSeconds(durationSeconds, 24),

@@ -3,6 +3,7 @@ import path from 'path';
 import { execSync } from 'child_process';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from './db.js';
+import { MODAL_ENGINE_URL } from './modalBridge.js';
 
 const GCP_PROJECT = process.env.GCP_PROJECT_ID || 'ubitcbro-domtak';
 const GCP_LOCATION = 'us-central1';
@@ -253,6 +254,7 @@ export function listLyriaGenerations(artistId = '') {
     instrumentalOnly: Boolean(r.instrumental_only),
     durationSec: r.duration_sec,
     audioUrl: r.audio_url,
+    coverUrl: r.cover_url || null,
     status: r.status,
     vaultState: r.vault_state || 'draft',
     pinned: Boolean(r.pinned),
@@ -293,6 +295,7 @@ export function updateLyriaGeneration(id, { pinned, vaultState, title } = {}) {
     artistName: updated.artist_name,
     title: updated.title,
     audioUrl: updated.audio_url,
+    coverUrl: updated.cover_url || null,
     lyrics: updated.lyrics,
     status: updated.status,
     vaultState: updated.vault_state || 'draft',
@@ -312,13 +315,101 @@ export function deleteLyriaGeneration(id, uploadsRoot = '') {
       // ignore fs cleanup error
     }
   }
+  if (row?.cover_url && uploadsRoot && row.cover_url.startsWith('/uploads/images/')) {
+    const coverPath = path.join(uploadsRoot, 'images', path.basename(row.cover_url));
+    try {
+      if (fs.existsSync(coverPath)) fs.unlinkSync(coverPath);
+    } catch {
+      // ignore fs cleanup error
+    }
+  }
   db.prepare('DELETE FROM lyria_song_generations WHERE id = ?').run(String(id));
   return { ok: true, deletedId: String(id) };
 }
 
-function getVertexToken() {
+async function getVertexToken() {
   if (process.env.VERTEX_ACCESS_TOKEN) return process.env.VERTEX_ACCESS_TOKEN;
+  try {
+    const metaRes = await fetch(
+      'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
+      { headers: { 'Metadata-Flavor': 'Google' }, signal: AbortSignal.timeout(1500) }
+    );
+    if (metaRes.ok) {
+      const data = await metaRes.json();
+      if (data?.access_token) return data.access_token;
+    }
+  } catch {
+    // Local environment — fall back to gcloud CLI
+  }
   return execSync('gcloud auth print-access-token', { encoding: 'utf8' }).trim();
+}
+
+async function generateAutoCoverArt({
+  id,
+  title,
+  genre,
+  mood,
+  instruments = [],
+  lyrics = '',
+  stylePrompt = '',
+  uploadsRoot
+}) {
+  try {
+    const lyricsSnippet = String(lyrics || '').trim().slice(0, 260);
+    const visualBrief = [
+      `Luxury 1:1 square music album cover artwork for "${title || 'Untitled'}", DomTak signature dark cinematic editorial aesthetic.`,
+      `Musical Genre: ${genre || 'Arabic Pop'}. Mood & Atmosphere: ${mood || 'Emotional & Cinematic'}.`,
+      instruments.length ? `Sonic Vibe & Elements: ${instruments.join(', ')}.` : '',
+      stylePrompt ? `Artistic Direction: ${stylePrompt.slice(0, 180)}.` : '',
+      lyricsSnippet ? `Visual theme inspired by: "${lyricsSnippet}".` : '',
+      'Dramatic volumetric rim lighting, fine-art composition, rich color grading, ultra-sharp 8k photography, NO text, NO typography, NO letters, NO watermarks.'
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    const headers = { 'Content-Type': 'application/json' };
+    if (process.env.MODAL_ENGINE_API_KEY) {
+      headers['x-domtak-key'] = process.env.MODAL_ENGINE_API_KEY;
+    }
+    const submitRes = await fetch(`${MODAL_ENGINE_URL}/image`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        prompt: visualBrief,
+        width: 1024,
+        height: 1024,
+        jobId: `cover-${id}`
+      })
+    });
+    const submit = await submitRes.json().catch(() => ({}));
+    if (!submitRes.ok || !submit?.modalCallId) return null;
+
+    let outputPath = null;
+    for (let i = 0; i < 45; i += 1) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const stRes = await fetch(`${MODAL_ENGINE_URL}/status/${encodeURIComponent(submit.modalCallId)}`, { headers });
+      const st = await stRes.json().catch(() => ({}));
+      if (st?.status === 'completed' && st?.result?.outputPath) {
+        outputPath = st.result.outputPath;
+        break;
+      }
+      if (st?.status === 'failed') return null;
+    }
+    if (!outputPath) return null;
+
+    const rel = String(outputPath).replace(/^\/domtak_out\//, '');
+    const resp = await fetch(`${MODAL_ENGINE_URL}/files/${rel}`, { headers });
+    if (!resp.ok) return null;
+
+    const imagesDir = path.join(uploadsRoot, 'images');
+    fs.mkdirSync(imagesDir, { recursive: true });
+    const filename = `cover-${id}.png`;
+    fs.writeFileSync(path.join(imagesDir, filename), Buffer.from(await resp.arrayBuffer()));
+    return `/uploads/images/${filename}`;
+  } catch (err) {
+    console.warn('[LyriaStudio] Modal FLUX parallel cover art skipped:', err?.message);
+    return null;
+  }
 }
 
 /**
@@ -432,49 +523,94 @@ export async function generateLyria3Song({
   );
 
   try {
-    const token = getVertexToken();
-    const url = `https://${GCP_LOCATION}-aiplatform.googleapis.com/v1/projects/${GCP_PROJECT}/locations/${GCP_LOCATION}/publishers/google/models/${cleanModel}:predict`;
+    const token = await getVertexToken();
 
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        instances: [
-          {
-            prompt: promptCompiled,
-            ...(negativePrompt ? { negative_prompt: String(negativePrompt).trim() } : {})
-          }
-        ],
-        parameters: { sample_count: 1 }
-      })
+    // Run Lyria 3 song generation AND bespoke album cover art generation IN PARALLEL (zero extra wait!)
+    const songPromise = (async () => {
+      if (cleanModel.startsWith('lyria-3')) {
+        const url = `https://aiplatform.googleapis.com/v1beta1/projects/${GCP_PROJECT}/locations/global/interactions`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            model: cleanModel,
+            input: promptCompiled
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error?.message || `Vertex Lyria 3 HTTP ${res.status}`);
+        }
+        const outputs = Array.isArray(data?.outputs) ? data.outputs : [];
+        const audioOut = outputs.find((o) => o?.type === 'audio' && o?.data);
+        if (!audioOut?.data) {
+          throw new Error('Lyria 3 returned no audio bytes');
+        }
+        return {
+          b64: audioOut.data,
+          mimeType: String(audioOut.mime_type || audioOut.mimeType || 'audio/mp3')
+        };
+      }
+
+      // Legacy fallback for lyria-002 only if explicitly requested
+      const url = `https://${GCP_LOCATION}-aiplatform.googleapis.com/v1/projects/${GCP_PROJECT}/locations/${GCP_LOCATION}/publishers/google/models/${cleanModel}:predict`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          instances: [
+            {
+              prompt: promptCompiled,
+              ...(negativePrompt ? { negative_prompt: String(negativePrompt).trim() } : {})
+            }
+          ],
+          parameters: { sample_count: 1 }
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error?.message || `Vertex Lyria HTTP ${res.status}`);
+      }
+      const pred = data?.predictions?.[0] || {};
+      const b64 = pred.bytesBase64Encoded || pred.audioContent || pred.audio?.bytesBase64Encoded || '';
+      if (!b64) {
+        throw new Error('Lyria returned no audio bytes');
+      }
+      return { b64, mimeType: String(pred.mimeType || 'audio/wav') };
+    })();
+
+    const coverPromise = generateAutoCoverArt({
+      id,
+      title,
+      genre,
+      mood,
+      instruments,
+      lyrics,
+      stylePrompt,
+      uploadsRoot
     });
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data?.error?.message || `Vertex Lyria 3 HTTP ${res.status}`);
-    }
-
-    const pred = data?.predictions?.[0] || {};
-    const b64 = pred.bytesBase64Encoded || pred.audioContent || pred.audio?.bytesBase64Encoded || '';
-    if (!b64) {
-      throw new Error('Lyria 3 returned no audio bytes');
-    }
+    const [songResult, coverUrl] = await Promise.all([songPromise, coverPromise]);
 
     const audioDir = path.join(uploadsRoot, 'audio');
     fs.mkdirSync(audioDir, { recursive: true });
-    const ext = (pred.mimeType || '').includes('mp3') ? 'mp3' : 'wav';
+    const ext = songResult.mimeType.includes('mp3') || songResult.mimeType.includes('mpeg') ? 'mp3' : 'wav';
     const filename = `${id}.${ext}`;
-    fs.writeFileSync(path.join(audioDir, filename), Buffer.from(b64, 'base64'));
+    fs.writeFileSync(path.join(audioDir, filename), Buffer.from(songResult.b64, 'base64'));
     const audioUrl = `/uploads/audio/${filename}`;
 
-    db.prepare(`UPDATE lyria_song_generations SET status = 'completed', audio_url = ? WHERE id = ?`).run(
+    db.prepare(`UPDATE lyria_song_generations SET status = 'completed', audio_url = ?, cover_url = ? WHERE id = ?`).run(
       audioUrl,
+      coverUrl,
       id
     );
-    return { ok: true, id, audioUrl, modelId: cleanModel, status: 'completed' };
+    return { ok: true, id, audioUrl, coverUrl, modelId: cleanModel, status: 'completed' };
   } catch (err) {
     const msg = err?.message || 'Lyria 3 generation failed';
     db.prepare(`UPDATE lyria_song_generations SET status = 'failed', error_message = ? WHERE id = ?`).run(msg, id);

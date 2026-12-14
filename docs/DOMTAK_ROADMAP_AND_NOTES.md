@@ -111,6 +111,26 @@ When a creator/studio uploads **3–5 minutes of clean voice audio** for a chara
 - **Smart TV App (Apple TV / Android TV / Samsung / LG — Future Phase):**
   - **OTT Video Platform:** Dedicated big-screen streaming experience for AI Series, Music Videos, Short Films, and Live Concerts.
 
+---
+
+## 10. Global-Standard Creator vs. Studio Page Architecture & Auto-Graduation Rule
+- **Solo Creator (`Creator`):**
+  - Has **1 unified public page** with full production freedom (lock characters via IDENTAY, produce songs & full albums, assign optional ISRC, direct videos/series).
+  - Locked characters/personas appear cleanly inside a **Characters / Cast** section on the creator's page.
+  - **Smart Auto-Graduation:** When a solo creator's character reaches a defined popularity threshold (plays/followers milestone), DomTak **automatically unlocks a dedicated standalone Artist Page** for that character (linked to the creator).
+- **Studio / Record Label (`Studio`, e.g., `Kawalees Studios`):**
+  - Single Studio workspace (never multiple labels per studio) with **dedicated standalone Artist Pages** for its entire roster from Day 1, plus centralized analytics, team management, and revenue roll-up.
+- **Global-Standard Public Page UX (YouTube Channel + Spotify Artist Standard — for BOTH Creators & Studios):**
+  - **Top Hero:** Banner, avatar, IDENTAY verified badge, followers, Play Latest/Popular, Follow button.
+  - **Unified Tabs + In-Page Search (`🔍`):**
+    1. `الرئيسية` (`Home`) — Vertical curated **Sections** from top to bottom (Featured Release -> Top Songs -> Albums -> Videos & Series -> Characters/Artists).
+    2. `الأغاني` (`Tracks`)
+    3. `الألبومات` (`Albums`)
+    4. `الفيديوهات والمسلسلات` (`Videos & Series`)
+    5. `الشخصيات / الفنانون` (`Artists / Cast`)
+    6. `حول` (`About`)
+  - Instant in-page search bar filters songs, albums, episodes, and characters directly on that page.
+
 
 
 

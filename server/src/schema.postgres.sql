@@ -613,3 +613,51 @@ CREATE TABLE IF NOT EXISTS cina_batches (
   finished_at BIGINT,
   updated_at TEXT NOT NULL
 );
+
+-- 42. Character Identity LoRA Training Jobs
+CREATE TABLE IF NOT EXISTS character_lora_jobs (
+  id TEXT PRIMARY KEY,
+  artist_id TEXT NOT NULL,
+  trigger_token TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft',
+  prompt TEXT NOT NULL DEFAULT '',
+  source_photos_json TEXT NOT NULL DEFAULT '[]',
+  angle_sheet_json TEXT NOT NULL DEFAULT '[]',
+  motion_clips_json TEXT NOT NULL DEFAULT '[]',
+  lora_path TEXT,
+  identifai_asset_id TEXT,
+  train_call_id TEXT,
+  rules_accepted INTEGER NOT NULL DEFAULT 0,
+  error_message TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+-- 43. Character Sandbox Media Vault (Audio & Talking Video Takes + Promote-to-CINA Flag)
+CREATE TABLE IF NOT EXISTS character_media_vault (
+  id TEXT PRIMARY KEY,
+  artist_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  url TEXT NOT NULL,
+  modal_path TEXT,
+  source TEXT NOT NULL DEFAULT 'capsule',
+  promoted_to_cina INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+-- 44. CINA Director Hierarchical Projects & Episodes
+CREATE TABLE IF NOT EXISTS cina_projects (
+  id TEXT PRIMARY KEY,
+  owner_artist_id TEXT,
+  project_type TEXT NOT NULL DEFAULT 'music_video',
+  title TEXT NOT NULL,
+  season_num INTEGER NOT NULL DEFAULT 1,
+  episode_num INTEGER NOT NULL DEFAULT 1,
+  episode_title TEXT NOT NULL DEFAULT '',
+  character_artist_id TEXT,
+  status TEXT NOT NULL DEFAULT 'draft',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);

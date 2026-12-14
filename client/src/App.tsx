@@ -180,7 +180,8 @@ export default function App() {
   const [openMenuTrackId, setOpenMenuTrackId] = useState<string | null>(null);
   const [selectedArtistId, setSelectedArtistId] = useState<string | null>(null);
   const [artistCategoryFilter, setArtistCategoryFilter] = useState<string>('All');
-  const [artistProfileTab, setArtistProfileTab] = useState<'all' | 'videos' | 'audio' | 'taks' | 'series' | 'about'>('all');
+  const [artistProfileTab, setArtistProfileTab] = useState<'all' | 'audio' | 'albums' | 'videos' | 'series' | 'taks' | 'cast' | 'about'>('all');
+  const [artistPageSearch, setArtistPageSearch] = useState('');
   const [taksList, setTaksList] = useState<TakShort[]>([]);
 
   // Strict Separation: Audio (Spotify) vs Video (YouTube Watch Page)
@@ -301,6 +302,7 @@ export default function App() {
   const openArtistProfile = (artistId: string) => {
     setSelectedArtistId(artistId);
     setArtistProfileTab('all');
+    setArtistPageSearch('');
     setArtistCategoryFilter('All');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -1059,56 +1061,393 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Public Channel Navigation Tabs — Strictly separated: Studio (Series + Artists) vs Standalone Artist (Videos + Audio + Taks, NO Series) */}
+              {/* World-Standard Public Page: Unified Tabs + Instant In-Page Search + Vertical Sections (YouTube + Spotify Standard) */}
               {(() => {
                 const isStudio = selectedArtist.accountType === 'ai_label';
-                const artistTaks = taksList.filter((tk) => tk.creatorId === selectedArtist.id);
-                const studioSeries = isStudio ? seriesList.filter((sr) => sr.creatorId === selectedArtist.id) : [];
-                const profileTabs: { id: 'all' | 'videos' | 'audio' | 'taks' | 'series' | 'about'; label: string }[] = isStudio
-                  ? [
-                      { id: 'all', label: lang === 'ar' ? `الرئيسية (${selectedArtistTracks.length})` : `Home (${selectedArtistTracks.length})` },
-                      { id: 'series', label: lang === 'ar' ? `المسلسلات والمواسم (${studioSeries.length})` : `Series & Seasons (${studioSeries.length})` },
-                      { id: 'videos', label: lang === 'ar' ? `فيديوهات 16:9` : 'Videos 16:9' },
-                      { id: 'taks', label: lang === 'ar' ? `تَكّات 9:16 (${artistTaks.length})` : `Taks 9:16 (${artistTaks.length})` },
-                      { id: 'about', label: lang === 'ar' ? 'عن الاستوديو والتوثيق' : 'About & Verification' }
-                    ]
-                  : [
-                      { id: 'all', label: lang === 'ar' ? `الكل (${selectedArtistTracks.length})` : `All (${selectedArtistTracks.length})` },
-                      { id: 'videos', label: lang === 'ar' ? 'فيديوهات 16:9' : 'Videos 16:9' },
-                      { id: 'audio', label: lang === 'ar' ? 'أغاني وصوتيات' : 'Audio & Music' },
-                      { id: 'taks', label: lang === 'ar' ? `تَكّات 9:16 (${artistTaks.length})` : `Taks 9:16 (${artistTaks.length})` },
-                      { id: 'about', label: lang === 'ar' ? 'عن الفنان والتوثيق' : 'About & Verification' }
-                    ];
-                const effectiveTab = !isStudio && artistProfileTab === 'series' ? 'all' : artistProfileTab;
+                const q = artistPageSearch.trim().toLowerCase();
+                const matchesSearch = (text?: string | null) => !q || String(text || '').toLowerCase().includes(q);
+
+                const filteredArtistTracks = selectedArtistTracks.filter(
+                  (tr) => matchesSearch(tr.title) || matchesSearch(tr.genre) || matchesSearch(tr.artistName) || matchesSearch(tr.category)
+                );
+                const artistTaks = taksList.filter((tk) => tk.creatorId === selectedArtist.id && matchesSearch(tk.title));
+                const artistSeries = seriesList.filter(
+                  (sr) => sr.creatorId === selectedArtist.id && (matchesSearch(sr.title) || matchesSearch(sr.titleAr) || matchesSearch(sr.descriptionAr))
+                );
+                const filteredRoster = labelRoster.filter(
+                  (p) => matchesSearch(p.name) || matchesSearch(p.handle) || matchesSearch(p.genre)
+                );
+
+                // Group releases/albums cleanly from tracks
+                const albumsMap = new Map<string, { releaseId: string; title: string; releaseType: string; coverUrl?: string | null; coverGradient: string; tracks: Track[] }>();
+                for (const tr of filteredArtistTracks) {
+                  const key = tr.releaseId || tr.id;
+                  if (!albumsMap.has(key)) {
+                    albumsMap.set(key, {
+                      releaseId: key,
+                      title: tr.title,
+                      releaseType: tr.releaseType || 'Single',
+                      coverUrl: tr.coverUrl,
+                      coverGradient: tr.coverGradient,
+                      tracks: []
+                    });
+                  }
+                  albumsMap.get(key)!.tracks.push(tr);
+                }
+                const groupedAlbums = Array.from(albumsMap.values());
+                const popularTracks = [...filteredArtistTracks].sort((a, b) => (b.plays || 0) - (a.plays || 0)).slice(0, 5);
+                const latestTrack = filteredArtistTracks[0] || null;
+                const videoTracks = filteredArtistTracks.filter((tr) => Boolean(tr.hasVideo));
+
+                const profileTabs: Array<{ id: 'all' | 'audio' | 'albums' | 'videos' | 'series' | 'taks' | 'cast' | 'about'; label: string }> = [
+                  { id: 'all', label: lang === 'ar' ? 'الرئيسية' : 'Home' },
+                  { id: 'audio', label: lang === 'ar' ? `الأغاني (${filteredArtistTracks.length})` : `Tracks (${filteredArtistTracks.length})` },
+                  { id: 'albums', label: lang === 'ar' ? `الألبومات (${groupedAlbums.length})` : `Albums (${groupedAlbums.length})` },
+                  { id: 'videos', label: lang === 'ar' ? `الفيديوهات (${videoTracks.length})` : `Videos (${videoTracks.length})` },
+                  ...(isStudio || artistSeries.length > 0
+                    ? [{ id: 'series' as const, label: lang === 'ar' ? `المسلسلات (${artistSeries.length})` : `Series (${artistSeries.length})` }]
+                    : []),
+                  ...(artistTaks.length > 0
+                    ? [{ id: 'taks' as const, label: lang === 'ar' ? `تَكّات 9:16 (${artistTaks.length})` : `Taks (${artistTaks.length})` }]
+                    : []),
+                  ...(labelRoster.length > 0
+                    ? [{ id: 'cast' as const, label: lang === 'ar' ? `${isStudio ? 'الفنانون' : 'الشخصيات'} (${filteredRoster.length})` : `${isStudio ? 'Artists' : 'Characters'} (${filteredRoster.length})` }]
+                    : []),
+                  { id: 'about', label: lang === 'ar' ? 'حول' : 'About' }
+                ];
+                const effectiveTab = profileTabs.some((t) => t.id === artistProfileTab) ? artistProfileTab : 'all';
+
                 return (
                   <div className="space-y-6">
-                    <div className="flex items-center gap-2 overflow-x-auto pb-1 border-b border-zinc-800">
-                      {profileTabs.map((pt) => (
-                        <button
-                          key={pt.id}
-                          type="button"
-                          onClick={() => setArtistProfileTab(pt.id)}
-                          className={`px-4 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap transition cursor-pointer border-b-2 ${
-                            effectiveTab === pt.id
-                              ? 'border-violet-500 text-white bg-violet-500/10'
-                              : 'border-transparent text-zinc-400 hover:text-white'
+                    {/* Sticky Navigation Tabs + In-Page Search Bar */}
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-zinc-800 pb-2">
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
+                        {profileTabs.map((pt) => (
+                          <button
+                            key={pt.id}
+                            type="button"
+                            onClick={() => setArtistProfileTab(pt.id)}
+                            className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                              effectiveTab === pt.id
+                                ? 'bg-violet-600 text-white'
+                                : 'text-zinc-400 hover:text-white hover:bg-zinc-900'
+                            }`}
+                          >
+                            {pt.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Instant In-Page Search */}
+                      <div className="relative w-full md:w-64 shrink-0">
+                        <Search className={`w-3.5 h-3.5 text-zinc-500 absolute top-1/2 -translate-y-1/2 ${lang === 'ar' ? 'right-3' : 'left-3'}`} />
+                        <input
+                          type="text"
+                          value={artistPageSearch}
+                          onChange={(e) => setArtistPageSearch(e.target.value)}
+                          placeholder={lang === 'ar' ? `ابحث في صفحة ${selectedArtist.name}...` : `Search ${selectedArtist.name}...`}
+                          className={`w-full rounded-xl bg-zinc-900 border border-zinc-800 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-violet-500 ${
+                            lang === 'ar' ? 'pr-9 pl-7' : 'pl-9 pr-7'
                           }`}
-                        >
-                          {pt.label}
-                        </button>
-                      ))}
+                        />
+                        {artistPageSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setArtistPageSearch('')}
+                            className={`absolute top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white text-xs font-bold cursor-pointer ${
+                              lang === 'ar' ? 'left-2.5' : 'right-2.5'
+                            }`}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
                     </div>
 
-                    {/* STUDIO ONLY: Series & Seasons Tab */}
-                    {isStudio && effectiveTab === 'series' && (
+                    {/* HOME TAB: WORLD-STANDARD VERTICAL SECTIONS (SPOTLIGHT -> POPULAR -> ALBUMS -> VIDEOS/SERIES -> ROSTER) */}
+                    {effectiveTab === 'all' && (
+                      <div className="space-y-8">
+                        {/* Section 1: Spotlight Latest Release */}
+                        {latestTrack && !q && (
+                          <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                            <div
+                              onClick={() => handlePlayTrack(latestTrack)}
+                              className={`w-full sm:w-32 h-40 sm:h-32 rounded-xl bg-gradient-to-br ${latestTrack.coverGradient} overflow-hidden shrink-0 relative cursor-pointer group`}
+                            >
+                              {latestTrack.coverUrl && (
+                                <img src={latestTrack.coverUrl} alt={latestTrack.title} className="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
+                              )}
+                              <div className="absolute inset-0 bg-black/25 flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
+                                <div className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center">
+                                  <Play className="w-4 h-4 fill-current" />
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex-1 min-w-0 space-y-1.5">
+                              <span className="text-[11px] font-bold text-violet-400 uppercase">
+                                {lang === 'ar' ? 'أحدث إصدار' : 'Latest Release'}
+                              </span>
+                              <h3 className="text-lg font-black text-white truncate">{latestTrack.title}</h3>
+                              <p className="text-xs text-zinc-400">
+                                {latestTrack.releaseType || 'Single'} • {latestTrack.genre} • {latestTrack.plays.toLocaleString()} {lang === 'ar' ? 'تشغيل' : 'plays'}
+                              </p>
+                              <div className="pt-1 flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handlePlayTrack(latestTrack)}
+                                  className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <Play className="w-3.5 h-3.5 fill-current" />
+                                  {lang === 'ar' ? 'تشغيل الآن' : 'Play Now'}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Section 2: Popular Tracks (Spotify-style Clean Numbered Rows) */}
+                        {popularTracks.length > 0 && (
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between">
+                              <h2 className="text-base font-black text-white">
+                                {q
+                                  ? lang === 'ar' ? `نتائج الأغاني (${filteredArtistTracks.length})` : `Matching Tracks (${filteredArtistTracks.length})`
+                                  : lang === 'ar' ? 'أشهر الأغاني' : 'Popular'}
+                              </h2>
+                              {filteredArtistTracks.length > 5 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setArtistProfileTab('audio')}
+                                  className="text-xs font-bold text-zinc-400 hover:text-white cursor-pointer"
+                                >
+                                  {lang === 'ar' ? 'عرض الكل' : 'See all'}
+                                </button>
+                              )}
+                            </div>
+                            <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800 divide-y divide-zinc-800/70">
+                              {popularTracks.map((tr, idx) => {
+                                const isActive = currentTrack?.id === tr.id;
+                                return (
+                                  <div
+                                    key={tr.id}
+                                    onClick={() => handlePlayTrack(tr)}
+                                    className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-zinc-900 cursor-pointer transition"
+                                  >
+                                    <div className="flex items-center gap-3 min-w-0">
+                                      <span className="w-5 text-center text-xs font-mono text-zinc-500 shrink-0">{idx + 1}</span>
+                                      <div className={`w-10 h-10 rounded-lg bg-gradient-to-br ${tr.coverGradient} overflow-hidden shrink-0`}>
+                                        {tr.coverUrl && <img src={tr.coverUrl} alt={tr.title} className="w-full h-full object-cover" />}
+                                      </div>
+                                      <div className="min-w-0">
+                                        <div className={`text-xs font-bold truncate ${isActive ? 'text-violet-400' : 'text-white'}`}>{tr.title}</div>
+                                        <div className="text-[11px] text-zinc-400 truncate">{tr.artistName} • {tr.genre}</div>
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-3 shrink-0">
+                                      <span className="hidden sm:inline text-[11px] text-zinc-400 font-mono">
+                                        {tr.plays.toLocaleString()}
+                                      </span>
+                                      <div className="w-8 h-8 rounded-full bg-zinc-800 hover:bg-violet-600 text-white flex items-center justify-center transition">
+                                        {isActive && isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Section 3: Albums & Releases */}
+                        {groupedAlbums.length > 0 && (
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between">
+                              <h2 className="text-base font-black text-white">
+                                {lang === 'ar' ? 'الألبومات والإصدارات' : 'Albums & Releases'}
+                              </h2>
+                              <button
+                                type="button"
+                                onClick={() => setArtistProfileTab('albums')}
+                                className="text-xs font-bold text-zinc-400 hover:text-white cursor-pointer"
+                              >
+                                {lang === 'ar' ? 'عرض الكل' : 'See all'}
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+                              {groupedAlbums.slice(0, 5).map((alb) => (
+                                <button
+                                  key={alb.releaseId}
+                                  type="button"
+                                  onClick={() => alb.tracks[0] && handlePlayTrack(alb.tracks[0])}
+                                  className="text-start rounded-2xl bg-zinc-900/70 hover:bg-zinc-900 border border-zinc-800 p-2.5 space-y-2 transition cursor-pointer group"
+                                >
+                                  <div className={`w-full aspect-square rounded-xl bg-gradient-to-br ${alb.coverGradient} overflow-hidden`}>
+                                    {alb.coverUrl && (
+                                      <img src={alb.coverUrl} alt={alb.title} className="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
+                                    )}
+                                  </div>
+                                  <div className="px-0.5">
+                                    <div className="text-xs font-bold text-white truncate">{alb.title}</div>
+                                    <div className="text-[11px] text-zinc-400 truncate">
+                                      {alb.releaseType} • {alb.tracks.length} {lang === 'ar' ? 'مقطع' : 'tracks'}
+                                    </div>
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Section 4: Series Preview (if any) */}
+                        {artistSeries.length > 0 && (
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between">
+                              <h2 className="text-base font-black text-white">
+                                {lang === 'ar' ? 'المسلسلات والمواسم' : 'Series & Seasons'}
+                              </h2>
+                              <button
+                                type="button"
+                                onClick={() => setArtistProfileTab('series')}
+                                className="text-xs font-bold text-zinc-400 hover:text-white cursor-pointer"
+                              >
+                                {lang === 'ar' ? 'عرض الكل' : 'See all'}
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                              {artistSeries.slice(0, 3).map((sr) => (
+                                <div
+                                  key={sr.id}
+                                  onClick={() => { setSelectedArtistId(null); setSelectedSeriesId(sr.id); setTab('series'); }}
+                                  className="rounded-2xl bg-zinc-900/80 border border-zinc-800 hover:border-violet-500/50 overflow-hidden cursor-pointer transition group"
+                                >
+                                  <div className="relative h-36 bg-zinc-950 overflow-hidden">
+                                    {(sr.bannerUrl || sr.posterUrl) && (
+                                      <img src={sr.bannerUrl || sr.posterUrl || ''} alt={sr.title} className="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
+                                    )}
+                                  </div>
+                                  <div className="p-3.5">
+                                    <div className="font-bold text-white text-xs">{lang === 'ar' ? sr.titleAr : sr.title}</div>
+                                    <div className="text-[11px] text-zinc-400 mt-0.5">{sr.totalSeasons} {lang === 'ar' ? 'مواسم' : 'Seasons'}</div>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Section 5: Artists / Characters Roster (if any) */}
+                        {filteredRoster.length > 0 && (
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between">
+                              <h2 className="text-base font-black text-white">
+                                {lang === 'ar'
+                                  ? `${isStudio ? 'فنّانو' : 'شخصيات'} ${selectedArtist.name}`
+                                  : `${isStudio ? 'Artists' : 'Characters'} — ${selectedArtist.name}`}
+                              </h2>
+                              <button
+                                type="button"
+                                onClick={() => setArtistProfileTab('cast')}
+                                className="text-xs font-bold text-zinc-400 hover:text-white cursor-pointer"
+                              >
+                                {lang === 'ar' ? 'عرض الكل' : 'See all'}
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                              {filteredRoster.map((persona) => (
+                                <button
+                                  key={persona.id}
+                                  onClick={() => openArtistProfile(persona.id)}
+                                  className="text-start rounded-2xl bg-zinc-900/80 hover:bg-zinc-900 border border-zinc-800 hover:border-violet-500/50 p-3.5 flex items-center gap-3 transition cursor-pointer"
+                                >
+                                  <div className={`w-12 h-12 rounded-xl bg-gradient-to-br ${persona.avatarGradient} shrink-0 flex items-center justify-center overflow-hidden`}>
+                                    {persona.avatarUrl ? (
+                                      <img src={persona.avatarUrl} alt={persona.name} className="w-full h-full object-cover" />
+                                    ) : (
+                                      <Sparkles className="w-5 h-5 text-white" />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-white text-sm truncate">{persona.name}</div>
+                                    <div className="text-xs text-zinc-400 truncate">{persona.genre} • {persona.handle}</div>
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* DEDICATED ALBUMS TAB */}
+                    {effectiveTab === 'albums' && (
                       <div className="space-y-4">
-                        {studioSeries.length === 0 ? (
+                        {groupedAlbums.length === 0 ? (
                           <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-8 text-center text-sm text-zinc-400">
-                            {lang === 'ar' ? 'لا توجد مسلسلات منشورة لهذا الاستوديو بعد.' : 'No series published by this studio yet.'}
+                            {lang === 'ar' ? 'لا توجد ألبومات أو إصدارات مطابقة حالياً.' : 'No matching albums yet.'}
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+                            {groupedAlbums.map((alb) => (
+                              <button
+                                key={alb.releaseId}
+                                type="button"
+                                onClick={() => alb.tracks[0] && handlePlayTrack(alb.tracks[0])}
+                                className="text-start rounded-2xl bg-zinc-900/80 hover:bg-zinc-900 border border-zinc-800 hover:border-violet-500/50 p-3 space-y-2.5 transition cursor-pointer group"
+                              >
+                                <div className={`w-full aspect-square rounded-xl bg-gradient-to-br ${alb.coverGradient} overflow-hidden`}>
+                                  {alb.coverUrl && (
+                                    <img src={alb.coverUrl} alt={alb.title} className="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
+                                  )}
+                                </div>
+                                <div>
+                                  <div className="text-sm font-bold text-white truncate">{alb.title}</div>
+                                  <div className="text-xs text-zinc-400 mt-0.5">
+                                    {alb.releaseType} • {alb.tracks.length} {lang === 'ar' ? 'مقطع' : 'tracks'}
+                                  </div>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* DEDICATED ARTISTS / CAST TAB */}
+                    {effectiveTab === 'cast' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        {filteredRoster.map((persona) => (
+                          <button
+                            key={persona.id}
+                            onClick={() => openArtistProfile(persona.id)}
+                            className="text-start rounded-2xl bg-zinc-900/80 hover:bg-zinc-900 border border-zinc-800 hover:border-violet-500/50 p-4 flex items-center gap-3.5 transition cursor-pointer"
+                          >
+                            <div className={`w-14 h-14 rounded-xl bg-gradient-to-br ${persona.avatarGradient} shrink-0 flex items-center justify-center overflow-hidden`}>
+                              {persona.avatarUrl ? (
+                                <img src={persona.avatarUrl} alt={persona.name} className="w-full h-full object-cover" />
+                              ) : (
+                                <Sparkles className="w-5 h-5 text-white" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="font-bold text-white text-sm truncate">{persona.name}</div>
+                              <div className="text-xs text-zinc-400 truncate">{persona.genre} • {persona.handle}</div>
+                              <div className="text-[11px] text-zinc-500 mt-0.5">{persona.followers.toLocaleString()} {lang === 'ar' ? 'متابع' : 'followers'}</div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* SERIES & SEASONS TAB */}
+                    {effectiveTab === 'series' && (
+                      <div className="space-y-4">
+                        {artistSeries.length === 0 ? (
+                          <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-8 text-center text-sm text-zinc-400">
+                            {lang === 'ar' ? 'لا توجد مسلسلات منشورة حالياً.' : 'No series published yet.'}
                           </div>
                         ) : (
                           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                            {studioSeries.map((sr) => (
+                            {artistSeries.map((sr) => (
                               <div
                                 key={sr.id}
                                 onClick={() => { setSelectedArtistId(null); setSelectedSeriesId(sr.id); setTab('series'); }}
@@ -1133,7 +1472,7 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* TAKS 9:16 TAB (Both Artist & Studio) */}
+                    {/* TAKS 9:16 TAB */}
                     {effectiveTab === 'taks' && (
                       <div className="space-y-4">
                         {artistTaks.length === 0 ? (
@@ -1147,7 +1486,7 @@ export default function App() {
                                 key={tk.id}
                                 type="button"
                                 onClick={() => { setSelectedArtistId(null); setTab('taks'); }}
-                                className="rounded-2xl bg-zinc-900 border border-zinc-800 hover:border-pink-500/60 overflow-hidden text-start cursor-pointer group"
+                                className="rounded-2xl bg-zinc-900 border border-zinc-800 hover:border-violet-500/60 overflow-hidden text-start cursor-pointer group"
                               >
                                 <div className="aspect-[9/16] bg-zinc-950 relative overflow-hidden">
                                   {tk.posterUrl ? (
@@ -1187,87 +1526,37 @@ export default function App() {
                 );
               })()}
 
-              {/* If AI Label & on Home tab: Show Roster of Personas with Real Avatars */}
-              {selectedArtist.accountType === 'ai_label' && artistProfileTab === 'all' && labelRoster.length > 0 && (
-                <div className="space-y-3">
-                  <h2 className="text-lg font-bold text-white">
-                    {lang === 'ar' ? `فنّانو ${selectedArtist.name}` : `Artists Under ${selectedArtist.name}`}
-                  </h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {labelRoster.map((persona) => (
-                      <button
-                        key={persona.id}
-                        onClick={() => openArtistProfile(persona.id)}
-                        className="text-start rounded-2xl bg-zinc-900/80 hover:bg-zinc-900 border border-zinc-800 hover:border-violet-500/50 p-4 flex items-center gap-3.5 transition cursor-pointer"
-                      >
-                        <div
-                          className={`w-12 h-12 rounded-xl bg-gradient-to-br ${persona.avatarGradient} shrink-0 flex items-center justify-center overflow-hidden`}
-                        >
-                          {persona.avatarUrl ? (
-                            <img src={persona.avatarUrl} alt={persona.name} className="w-full h-full object-cover" />
-                          ) : (
-                            <Sparkles className="w-5 h-5 text-white" />
-                          )}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="font-bold text-white text-sm truncate">{persona.name}</div>
-                          <div className="text-xs text-zinc-400 truncate">{persona.genre} • {persona.handle}</div>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Tracks Grid — shown on All, Videos (16:9), or Audio tabs */}
-              {(artistProfileTab === 'all' || artistProfileTab === 'videos' || artistProfileTab === 'audio') && (
+              {/* Tracks Grid — shown on Videos (16:9) or Audio tabs (with instant in-page search filter) */}
+              {(artistProfileTab === 'videos' || artistProfileTab === 'audio') && (
               <div className="space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <h2 className="text-lg font-bold text-white flex items-center gap-2">
                     <Disc3 className="w-5 h-5 text-violet-400" />
                     {artistProfileTab === 'videos'
                       ? (lang === 'ar' ? 'فيديوهات 16:9' : 'Videos 16:9')
-                      : artistProfileTab === 'audio'
-                      ? (lang === 'ar' ? 'أغاني وصوتيات مستقلة' : 'Standalone Audio & Music')
-                      : (lang === 'ar' ? `جميع الإصدارات (${selectedArtistTracks.length})` : `All Releases (${selectedArtistTracks.length})`)}
+                      : (lang === 'ar' ? 'جميع الأغاني والصوتيات' : 'All Audio & Music')}
                   </h2>
-                  {artistProfileTab === 'all' && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                    {CATEGORIES.map((cat) => (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => setArtistCategoryFilter(cat.id)}
-                        className={`px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
-                          artistCategoryFilter === cat.id
-                            ? 'bg-violet-600 text-white'
-                            : 'bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800'
-                        }`}
-                      >
-                        {lang === 'ar' ? cat.ar : cat.en}
-                      </button>
-                    ))}
-                  </div>
-                  )}
                 </div>
 
                 {selectedArtistTracks.filter((tr) => {
+                  const q = artistPageSearch.trim().toLowerCase();
+                  if (q && !`${tr.title} ${tr.genre} ${tr.artistName}`.toLowerCase().includes(q)) return false;
                   if (artistProfileTab === 'videos') return Boolean(tr.hasVideo);
-                  if (artistProfileTab === 'audio') return !tr.hasVideo || (tr.category || '').toLowerCase().includes('audio') || (tr.category || '').toLowerCase().includes('podcast');
-                  return artistCategoryFilter === 'All' || (tr.category || 'Music Video') === artistCategoryFilter;
+                  return true;
                 }).length === 0 ? (
                   <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-8 text-center text-sm text-zinc-400">
                     {lang === 'ar'
-                      ? `لا توجد إصدارات في هذا التبويب حالياً لـ ${selectedArtist.name}.`
-                      : `No releases in this tab yet for ${selectedArtist.name}.`}
+                      ? `لا توجد إصدارات مطابقة في هذا التبويب لـ ${selectedArtist.name}.`
+                      : `No matching releases in this tab for ${selectedArtist.name}.`}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                     {selectedArtistTracks
                       .filter((tr) => {
+                        const q = artistPageSearch.trim().toLowerCase();
+                        if (q && !`${tr.title} ${tr.genre} ${tr.artistName}`.toLowerCase().includes(q)) return false;
                         if (artistProfileTab === 'videos') return Boolean(tr.hasVideo);
-                        if (artistProfileTab === 'audio') return !tr.hasVideo || (tr.category || '').toLowerCase().includes('audio') || (tr.category || '').toLowerCase().includes('podcast');
-                        return artistCategoryFilter === 'All' || (tr.category || 'Music Video') === artistCategoryFilter;
+                        return true;
                       })
                       .map((track) => {
                       const active = currentTrack?.id === track.id;

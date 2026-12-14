@@ -146,6 +146,7 @@ for (const colSql of [
   `ALTER TABLE lyria_song_generations ADD COLUMN vault_state TEXT NOT NULL DEFAULT 'draft'`,
   `ALTER TABLE lyria_song_generations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE lyria_song_generations ADD COLUMN expires_at TEXT`,
+  `ALTER TABLE lyria_song_generations ADD COLUMN cover_url TEXT`,
   `ALTER TABLE kyc_verifications ADD COLUMN entity_type TEXT NOT NULL DEFAULT 'creator'`,
   `ALTER TABLE kyc_verifications ADD COLUMN company_legal_name TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE kyc_verifications ADD COLUMN company_domain TEXT NOT NULL DEFAULT ''`,
