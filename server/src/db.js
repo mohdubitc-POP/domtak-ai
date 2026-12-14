@@ -763,9 +763,33 @@ db.exec(`
     url TEXT NOT NULL,
     modal_path TEXT,
     source TEXT NOT NULL DEFAULT 'capsule',
+    promoted_to_cina INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS cina_projects (
+    id TEXT PRIMARY KEY,
+    owner_artist_id TEXT,
+    project_type TEXT NOT NULL DEFAULT 'music_video',
+    title TEXT NOT NULL,
+    season_num INTEGER NOT NULL DEFAULT 1,
+    episode_num INTEGER NOT NULL DEFAULT 1,
+    episode_title TEXT NOT NULL DEFAULT '',
+    character_artist_id TEXT,
+    status TEXT NOT NULL DEFAULT 'draft',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
 `);
+
+try {
+  const vaultCols = db.prepare(`PRAGMA table_info(character_media_vault)`).all().map((c) => c.name);
+  if (!vaultCols.includes('promoted_to_cina')) {
+    db.exec(`ALTER TABLE character_media_vault ADD COLUMN promoted_to_cina INTEGER NOT NULL DEFAULT 0`);
+  }
+} catch {
+  // ignore migration errors if already present
+}
 
 // Row mappers to clean camelCase JSON for frontend
 export function mapArtistRow(r) {

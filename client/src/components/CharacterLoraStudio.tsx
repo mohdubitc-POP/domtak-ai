@@ -37,6 +37,7 @@ import {
   regenerateLoraAngle,
   regenerateLoraMotionClip,
   renameArtistVoiceHistoryItem,
+  togglePromoteVaultItemToCina,
   triggerLoraAngles,
   triggerLoraMotion,
   triggerLoraTrain,
@@ -46,6 +47,7 @@ import {
 } from '../api';
 import { DomTakSelect } from './DomTakSelect';
 import { CreditConfirmModal, DomTakPricePill, emitCreditsUpdated, useDomTakPricing } from './CreditConfirmModal';
+import { DomTakConfirmModal } from './DomTakConfirmModal';
 
 interface CharacterLoraStudioProps {
   lang: Lang;
@@ -572,9 +574,23 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
     }
   };
 
-  const handleDelete = async (jobId: string) => {
-    await deleteLoraJob(jobId);
-    await loadJobs(selectedArtistId);
+  const [confirmDelete, setConfirmDelete] = useState<{
+    title: string;
+    message: string;
+    onConfirm: () => void;
+  } | null>(null);
+
+  const handleDelete = (jobId: string) => {
+    setConfirmDelete({
+      title: ar ? 'تأكيد حذف مشروع الشخصية' : 'Confirm Delete',
+      message: ar
+        ? 'هل أنت متأكد أنك تريد حذف هذه المسودة؟ لا يمكن التراجع عن الحذف.'
+        : 'Are you sure you want to delete this draft? This action cannot be undone.',
+      onConfirm: async () => {
+        await deleteLoraJob(jobId);
+        await loadJobs(selectedArtistId);
+      }
+    });
   };
 
   const handleUploadVoice = async (e: React.FormEvent) => {
@@ -704,13 +720,33 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
     }
   };
 
-  const handleDeleteVaultItem = async (itemId: string) => {
+  const handleDeleteVaultItem = (itemId: string) => {
     if (!selectedArtistId) return;
+    const item = voiceHistory.find((x) => x.id === itemId);
+    setConfirmDelete({
+      title: ar ? 'تأكيد الحذف من المكتبة' : 'Confirm Delete from Vault',
+      message: ar
+        ? `هل أنت متأكد من حذف «${item?.title || 'هذا المقطع'}» نهائياً من المكتبة؟`
+        : `Are you sure you want to permanently delete "${item?.title || 'this item'}"?`,
+      onConfirm: async () => {
+        try {
+          await deleteArtistVoiceHistoryItem(selectedArtistId, itemId);
+          setVoiceHistory((prev) => prev.filter((x) => x.id !== itemId));
+        } catch (err) {
+          setVoiceError(err instanceof Error ? err.message : 'Delete failed');
+        }
+      }
+    });
+  };
+
+  const handleTogglePromoteVaultItem = async (item: CharacterVaultItem) => {
+    if (!selectedArtistId) return;
+    const next = !item.promotedToCina;
     try {
-      await deleteArtistVoiceHistoryItem(selectedArtistId, itemId);
-      setVoiceHistory((prev) => prev.filter((x) => x.id !== itemId));
+      await togglePromoteVaultItemToCina(selectedArtistId, item.id, next);
+      setVoiceHistory((prev) => prev.map((x) => (x.id === item.id ? { ...x, promotedToCina: next } : x)));
     } catch (err) {
-      setVoiceError(err instanceof Error ? err.message : 'Delete failed');
+      setVoiceError(err instanceof Error ? err.message : 'Update failed');
     }
   };
 
@@ -2005,6 +2041,25 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
 
                           <button
                             type="button"
+                            onClick={() => handleTogglePromoteVaultItem(item)}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition cursor-pointer shrink-0 border ${
+                              item.promotedToCina
+                                ? 'bg-violet-600/20 border-violet-500/40 text-violet-300'
+                                : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700'
+                            }`}
+                            title={
+                              ar
+                                ? 'التجارب تبقى معزولة هنا — فعّل هذا الخيار فقط للمقاطع التي تريد ظهورها في مشاريع سينا'
+                                : 'Tests stay isolated here — enable only for clips you want visible inside CINA projects'
+                            }
+                          >
+                            {item.promotedToCina
+                              ? ar ? 'في سينا ✓' : 'In CINA ✓'
+                              : ar ? 'ترحيل لسينا' : 'Send to CINA'}
+                          </button>
+
+                          <button
+                            type="button"
                             onClick={() => handleDeleteVaultItem(item.id)}
                             className="p-1 rounded-md text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer shrink-0"
                             title={ar ? 'حذف من المكتبة والداتابيز' : 'Delete from Vault'}
@@ -2176,6 +2231,19 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
           </div>
         </div>
       )}
+
+      <DomTakConfirmModal
+        open={Boolean(confirmDelete)}
+        lang={lang}
+        title={confirmDelete?.title || ''}
+        message={confirmDelete?.message || ''}
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={() => {
+          const fn = confirmDelete?.onConfirm;
+          setConfirmDelete(null);
+          fn?.();
+        }}
+      />
 
       <CreditConfirmModal
         lang={lang}

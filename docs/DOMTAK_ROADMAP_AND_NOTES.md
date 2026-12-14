@@ -93,12 +93,23 @@ When a creator/studio uploads **3–5 minutes of clean voice audio** for a chara
 
 ---
 
-## 8. Character Voice & Video Vault -> 3 Production Destinations (Zero Re-Upload)
-- **Persistence & Control:** Every generated voice take (TTS or Mic->RVC Capsule) and talking video stays saved in the character's **Media Vault** with a **Delete** button (never auto-lost) so any good take can be reused in future scenes.
-- **Where Generated Voices Go in Production:**
-  1. **CINA Director (Series / Short Films / Commercials):** Inside each scene, the creator picks `Character` -> types dialogue + tone OR records live mic through the capsule -> audio locks directly to Scene #N for lip-sync rendering.
-  2. **Music Studio -> CINA Music Video:** Lead vocal of any generated/uploaded song converts through the artist's RVC-v2 48kHz capsule -> saved to Artist Songs Vault -> 1-click Publish or Music Video.
-  3. **Direct 1-Click Publish to `Taks 9:16` / Promos / Fan Dedications:** Any saved talking video or voice take in the Character Vault can be sent straight to CINA Director or published as a 9:16 Tak.
+## 8. Character Sandbox vs. CINA Production Hierarchy (Anti-Clutter UX Rule)
+- **Strict Sandbox Isolation:** All test audio/video takes created inside **Character Identity (`هوية الشخصية`)** stay isolated in the character's local sandbox vault (with inline rename + delete) and **NEVER** clutter CINA Director's project library — unless the creator explicitly clicks **«ترحيل إلى سينا» (`Promote to CINA`)** on a specific take.
+- **Smart Hierarchical Project Organization inside CINA Director:**
+  - **Series (`مسلسل`):** `Series` -> `Season` -> `Episode 1`, `Episode 2`, ... (each episode holds its own scenes, dialogue tracks, and cast cleanly with zero cross-episode clutter).
+  - **Music Video (`فيديو كليب`):** `Album / Single` -> `Music Video Scenes`.
+  - **Short Film / Ad / Tak (`فيلم / إعلان / تاك`):** `Project Folder` -> `Scenes`.
+  - Selecting a locked character (`zaid1`) in any CINA project automatically attaches their locked visual identity + locked voice profile without dumping sandbox test clips into the project.
+
+---
+
+## 9. Multi-Device Product Strategy (Mobile Web + Native Audio App + Smart TV OTT)
+- **Mobile & Foldable Web Responsive (LIVE PRIORITY):**
+  - Full Creator Studio, Character Identity, and CINA Director workflows MUST be 100% usable directly from mobile web browsers on **iPhone, Android, and Foldable phones** (both folded cover screens `~340px` and unfolded inner displays `~700px–880px`), with zero horizontal overflow, touch-friendly targets, safe-area support, and non-zooming inputs.
+- **Native Mobile App (iOS & Android — Future Phase):**
+  - **Audio-Only Experience (`الصوت فقط لا غير`):** Focused purely on music & audio streaming (similar to Spotify/SoundCloud + CarPlay/Android Auto) with zero video clutter.
+- **Smart TV App (Apple TV / Android TV / Samsung / LG — Future Phase):**
+  - **OTT Video Platform:** Dedicated big-screen streaming experience for AI Series, Music Videos, Short Films, and Live Concerts.
 
 
 

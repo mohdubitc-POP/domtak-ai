@@ -564,11 +564,16 @@ export interface CharacterVaultItem {
   url: string;
   modalPath?: string | null;
   source?: string;
+  promotedToCina?: boolean;
   createdAt: string;
 }
 
-export async function fetchArtistVoiceHistory(artistId: string): Promise<CharacterVaultItem[]> {
-  const res = await fetch(`/api/artists/${encodeURIComponent(artistId)}/voice/history`, {
+export async function fetchArtistVoiceHistory(
+  artistId: string,
+  promotedOnly = false
+): Promise<CharacterVaultItem[]> {
+  const qs = promotedOnly ? '?promotedOnly=1' : '';
+  const res = await fetch(`/api/artists/${encodeURIComponent(artistId)}/voice/history${qs}`, {
     headers: authHeaders()
   });
   const data = await res.json();
@@ -588,6 +593,92 @@ export async function renameArtistVoiceHistoryItem(
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Rename failed');
   return data;
+}
+
+export async function togglePromoteVaultItemToCina(
+  artistId: string,
+  itemId: string,
+  promotedToCina: boolean
+): Promise<{ id: string; promotedToCina: boolean }> {
+  const res = await fetch(`/api/artists/${encodeURIComponent(artistId)}/voice/history/${encodeURIComponent(itemId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ promotedToCina })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Promote update failed');
+  return data;
+}
+
+export type CinaProjectType = 'series' | 'music_video' | 'short_film' | 'commercial' | 'taks_9_16';
+
+export interface CinaProject {
+  id: string;
+  ownerArtistId?: string | null;
+  projectType: CinaProjectType;
+  title: string;
+  seasonNum: number;
+  episodeNum: number;
+  episodeTitle: string;
+  characterArtistId?: string | null;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function fetchCinaProjects(ownerArtistId?: string): Promise<CinaProject[]> {
+  const qs = ownerArtistId ? `?ownerArtistId=${encodeURIComponent(ownerArtistId)}` : '';
+  const res = await fetch(`/api/cina/projects${qs}`, { headers: authHeaders() });
+  const data = await res.json();
+  return data.projects || [];
+}
+
+export async function createCinaProject(payload: {
+  ownerArtistId?: string;
+  projectType: CinaProjectType;
+  title: string;
+  seasonNum?: number;
+  episodeNum?: number;
+  episodeTitle?: string;
+  characterArtistId?: string | null;
+}): Promise<CinaProject> {
+  const res = await fetch('/api/cina/projects', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to create project');
+  return data.project;
+}
+
+export async function updateCinaProject(
+  projectId: string,
+  payload: Partial<{
+    title: string;
+    seasonNum: number;
+    episodeNum: number;
+    episodeTitle: string;
+    characterArtistId: string | null;
+    status: string;
+  }>
+): Promise<CinaProject> {
+  const res = await fetch(`/api/cina/projects/${encodeURIComponent(projectId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to update project');
+  return data.project;
+}
+
+export async function deleteCinaProject(projectId: string): Promise<void> {
+  const res = await fetch(`/api/cina/projects/${encodeURIComponent(projectId)}`, {
+    method: 'DELETE',
+    headers: authHeaders()
+  });
+  if (!res.ok) throw new Error('Failed to delete project');
 }
 
 export async function deleteArtistVoiceHistoryItem(artistId: string, itemId: string): Promise<void> {

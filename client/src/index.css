@@ -9,6 +9,23 @@
   font-family: "Tajawal", "Plus Jakarta Sans", sans-serif;
 }
 
+html,
+body {
+  overflow-x: clip;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Mobile & Foldable Polish (iPhone, Android, Fold cover/unfolded screens) */
+@media (max-width: 767px) {
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="search"],
+  textarea {
+    font-size: 16px;
+  }
+}
+
 html.light {
   color-scheme: light;
 }

@@ -6418,9 +6418,14 @@ app.get('/api/artists/:id/voice/history', (req, res) => {
   } catch {
     // ignore
   }
-  const rows = db
-    .prepare('SELECT * FROM character_media_vault WHERE artist_id = ? ORDER BY created_at DESC LIMIT 40')
-    .all(artist.id);
+  const promotedOnly = req.query.promotedOnly === '1' || req.query.promotedOnly === 'true';
+  const rows = promotedOnly
+    ? db
+        .prepare('SELECT * FROM character_media_vault WHERE artist_id = ? AND promoted_to_cina = 1 ORDER BY created_at DESC LIMIT 40')
+        .all(artist.id)
+    : db
+        .prepare('SELECT * FROM character_media_vault WHERE artist_id = ? ORDER BY created_at DESC LIMIT 40')
+        .all(artist.id);
   res.json({
     ok: true,
     items: rows.map((r) => ({
@@ -6431,20 +6436,124 @@ app.get('/api/artists/:id/voice/history', (req, res) => {
       url: r.url,
       modalPath: r.modal_path || null,
       source: r.source,
+      promotedToCina: Boolean(r.promoted_to_cina),
       createdAt: r.created_at
     }))
   });
 });
 
 app.patch('/api/artists/:id/voice/history/:itemId', (req, res) => {
-  const title = String(req.body?.title || '').trim();
-  if (!title) return res.status(400).json({ error: 'Title is required' });
   const row = db
     .prepare('SELECT * FROM character_media_vault WHERE id = ? AND artist_id = ?')
     .get(req.params.itemId, req.params.id);
   if (!row) return res.status(404).json({ error: 'Media item not found' });
-  db.prepare('UPDATE character_media_vault SET title = ? WHERE id = ?').run(title.slice(0, 80), row.id);
-  res.json({ ok: true, id: row.id, title: title.slice(0, 80) });
+
+  const hasTitle = typeof req.body?.title === 'string' && req.body.title.trim().length > 0;
+  const hasPromoted = typeof req.body?.promotedToCina === 'boolean';
+  if (!hasTitle && !hasPromoted) {
+    return res.status(400).json({ error: 'Provide title or promotedToCina' });
+  }
+  const nextTitle = hasTitle ? req.body.title.trim().slice(0, 80) : row.title;
+  const nextPromoted = hasPromoted ? (req.body.promotedToCina ? 1 : 0) : Number(row.promoted_to_cina || 0);
+  db.prepare('UPDATE character_media_vault SET title = ?, promoted_to_cina = ? WHERE id = ?').run(
+    nextTitle,
+    nextPromoted,
+    row.id
+  );
+  res.json({ ok: true, id: row.id, title: nextTitle, promotedToCina: Boolean(nextPromoted) });
+});
+
+// ---------------------------------------------------------------------------
+// CINA DIRECTOR HIERARCHICAL PROJECTS & EPISODES (Series / Music Video / Film)
+// ---------------------------------------------------------------------------
+function mapCinaProjectRow(r) {
+  return {
+    id: r.id,
+    ownerArtistId: r.owner_artist_id || null,
+    projectType: r.project_type || 'music_video',
+    title: r.title,
+    seasonNum: Number(r.season_num || 1),
+    episodeNum: Number(r.episode_num || 1),
+    episodeTitle: r.episode_title || '',
+    characterArtistId: r.character_artist_id || null,
+    status: r.status || 'draft',
+    createdAt: r.created_at,
+    updatedAt: r.updated_at
+  };
+}
+
+app.get('/api/cina/projects', (req, res) => {
+  const ownerArtistId = String(req.query.ownerArtistId || '').trim();
+  const rows = ownerArtistId
+    ? db
+        .prepare('SELECT * FROM cina_projects WHERE owner_artist_id = ? OR owner_artist_id IS NULL ORDER BY updated_at DESC LIMIT 80')
+        .all(ownerArtistId)
+    : db.prepare('SELECT * FROM cina_projects ORDER BY updated_at DESC LIMIT 80').all();
+  res.json({ ok: true, projects: rows.map(mapCinaProjectRow) });
+});
+
+app.post('/api/cina/projects', (req, res) => {
+  const title = String(req.body?.title || '').trim();
+  if (!title) return res.status(400).json({ error: 'Project title is required' });
+  const allowedTypes = new Set(['series', 'music_video', 'short_film', 'commercial', 'taks_9_16']);
+  const projectType = allowedTypes.has(String(req.body?.projectType || ''))
+    ? String(req.body.projectType)
+    : 'music_video';
+  const id = `cproj-${uuidv4().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  const ownerArtistId = req.body?.ownerArtistId ? String(req.body.ownerArtistId).trim() : null;
+  const seasonNum = Math.max(1, Number(req.body?.seasonNum || 1));
+  const episodeNum = Math.max(1, Number(req.body?.episodeNum || 1));
+  const episodeTitle = String(req.body?.episodeTitle || '').trim().slice(0, 120);
+  const characterArtistId = req.body?.characterArtistId ? String(req.body.characterArtistId).trim() : null;
+
+  db.prepare(`
+    INSERT INTO cina_projects (
+      id, owner_artist_id, project_type, title, season_num, episode_num, episode_title,
+      character_artist_id, status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)
+  `).run(
+    id,
+    ownerArtistId,
+    projectType,
+    title.slice(0, 120),
+    seasonNum,
+    episodeNum,
+    episodeTitle,
+    characterArtistId,
+    now,
+    now
+  );
+  const created = db.prepare('SELECT * FROM cina_projects WHERE id = ?').get(id);
+  res.status(201).json({ ok: true, project: mapCinaProjectRow(created) });
+});
+
+app.patch('/api/cina/projects/:id', (req, res) => {
+  const row = db.prepare('SELECT * FROM cina_projects WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Project not found' });
+  const title = typeof req.body?.title === 'string' && req.body.title.trim() ? req.body.title.trim().slice(0, 120) : row.title;
+  const seasonNum = req.body?.seasonNum !== undefined ? Math.max(1, Number(req.body.seasonNum) || 1) : row.season_num;
+  const episodeNum = req.body?.episodeNum !== undefined ? Math.max(1, Number(req.body.episodeNum) || 1) : row.episode_num;
+  const episodeTitle = typeof req.body?.episodeTitle === 'string' ? req.body.episodeTitle.trim().slice(0, 120) : row.episode_title;
+  const characterArtistId = req.body?.characterArtistId !== undefined ? (req.body.characterArtistId || null) : row.character_artist_id;
+  const status = typeof req.body?.status === 'string' && req.body.status.trim() ? req.body.status.trim() : row.status;
+  const now = new Date().toISOString();
+
+  db.prepare(`
+    UPDATE cina_projects
+    SET title = ?, season_num = ?, episode_num = ?, episode_title = ?, character_artist_id = ?, status = ?, updated_at = ?
+    WHERE id = ?
+  `).run(title, seasonNum, episodeNum, episodeTitle, characterArtistId, status, now, row.id);
+
+  const updated = db.prepare('SELECT * FROM cina_projects WHERE id = ?').get(row.id);
+  res.json({ ok: true, project: mapCinaProjectRow(updated) });
+});
+
+app.delete('/api/cina/projects/:id', (req, res) => {
+  const row = db.prepare('SELECT id FROM cina_projects WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Project not found' });
+  db.prepare('DELETE FROM cina_projects WHERE id = ?').run(row.id);
+  res.json({ ok: true, deletedId: row.id });
 });
 
 app.delete('/api/artists/:id/voice/history/:itemId', (req, res) => {

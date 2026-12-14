@@ -36,7 +36,6 @@ import type { Artist, AuthUser, DashboardData, RoyaltySplit, Track } from '../ty
 import { createArtist, fetchCreatorAnalytics, requestPayout, updateArtistBranding, uploadTrack } from '../api';
 import type { Lang } from '../i18n';
 import { StudioSeriesTaksManager } from './StudioSeriesTaksManager';
-import { StudioDirectorBrain } from './StudioDirectorBrain';
 import { CreatorFinanceSecurityHub } from './CreatorFinanceSecurityHub';
 import { CinaDirector } from './CinaDirector';
 import { CharacterLoraStudio } from './CharacterLoraStudio';
@@ -126,7 +125,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
   const [createMode, setCreateMode] = useState<'single' | 'album' | 'tak'>('single');
   const [pendingAlbumSong, setPendingAlbumSong] = useState<LibrarySongPayload | null>(null);
   const [pendingCinaSong, setPendingCinaSong] = useState<LibrarySongPayload | null>(null);
-  const [cinaSubTab, setCinaSubTab] = useState<'director' | 'character' | 'lyria'>('director');
+  const [cinaSubTab, setCinaSubTab] = useState<'character' | 'lyria' | 'director'>('character');
   const [financeProfileSubTab, setFinanceProfileSubTab] = useState<'finance' | 'profile'>('finance');
   const [studioHubSubTab, setStudioHubSubTab] = useState<'roster' | 'series'>('roster');
   const myStudio = currentUser?.artistId ? artists.find((a) => a.id === currentUser.artistId) || null : null;
@@ -1095,19 +1094,6 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              onClick={() => setCinaSubTab('director')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-2 ${
-                cinaSubTab === 'director'
-                  ? 'bg-violet-600 text-white border-violet-500'
-                  : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-600'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{ar ? 'المخرج سينا (CINA Director)' : 'CINA Director'}</span>
-              <DomTakPricePill credits={studioPrices.auto_director_batch ?? 1200} lang={lang} />
-            </button>
-            <button
-              type="button"
               onClick={() => setCinaSubTab('character')}
               className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-2 ${
                 cinaSubTab === 'character'
@@ -1132,6 +1118,19 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
               <span>{ar ? 'تأليف وتوليد الأغاني (دُم تَك)' : 'DomTak AI Music Studio'}</span>
               <DomTakPricePill credits={studioPrices.lyria_song ?? 50} lang={lang} />
             </button>
+            <button
+              type="button"
+              onClick={() => setCinaSubTab('director')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-2 ${
+                cinaSubTab === 'director'
+                  ? 'bg-violet-600 text-white border-violet-500'
+                  : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-600'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{ar ? 'المخرج سينا (CINA Director)' : 'CINA Director'}</span>
+              <DomTakPricePill credits={studioPrices.auto_director_batch ?? 1200} lang={lang} />
+            </button>
           </div>
 
           {cinaSubTab === 'director' && (
@@ -1139,10 +1138,11 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
               <CinaDirector
                 lang={lang}
                 apiBase="/api/cina-director"
+                artists={artists}
+                activeArtistId={activeStudioArtistId}
                 preloadedAudio={pendingCinaSong}
                 onConsumePreloadedAudio={() => setPendingCinaSong(null)}
               />
-              <StudioDirectorBrain lang={lang} artists={artists} />
             </div>
           )}
 

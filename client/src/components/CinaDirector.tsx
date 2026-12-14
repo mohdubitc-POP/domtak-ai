@@ -15,10 +15,29 @@ import {
   Mic,
   Square,
   Send,
-  MessageSquare
+  MessageSquare,
+  FolderOpen,
+  Plus,
+  Trash2,
+  Check,
+  UserCheck,
+  Clock,
+  ArrowRight
 } from 'lucide-react';
 import { DomTakSelect } from './DomTakSelect';
 import { CreditConfirmModal, DomTakPricePill, useDomTakPricing } from './CreditConfirmModal';
+import { DomTakConfirmModal } from './DomTakConfirmModal';
+import type { Artist } from '../types';
+import {
+  createCinaProject,
+  deleteCinaProject,
+  fetchArtistVoiceHistory,
+  fetchCinaProjects,
+  updateCinaProject,
+  type CharacterVaultItem,
+  type CinaProject,
+  type CinaProjectType
+} from '../api';
 
 interface RefAsset {
   tag: string;
@@ -41,12 +60,15 @@ interface BlueprintShot {
   ltxPrompt: string;
   imageUrl?: string;
   modalImagePath?: string;
+  approved?: boolean;
   qc?: { passed?: boolean; reason?: string; issues?: string[]; attempts?: number } | null;
 }
 
 interface CinaDirectorProps {
   lang: 'ar' | 'en';
   apiBase?: string;
+  artists?: Artist[];
+  activeArtistId?: string;
   preloadedAudio?: { id: string; title: string; audioUrl: string } | null;
   onConsumePreloadedAudio?: () => void;
 }
@@ -58,12 +80,14 @@ interface CinaDirectorProps {
 export const CinaDirector: React.FC<CinaDirectorProps> = ({
   lang,
   apiBase = '/api/cina-director',
+  artists = [],
+  activeArtistId,
   preloadedAudio = null,
   onConsumePreloadedAudio
 }) => {
   const isAr = lang === 'ar';
   const [access, setAccess] = useState<{ allowed: boolean; voiceChatAllowed?: boolean; currentTier: string; batchCostCredits: number; balanceCredits: number } | null>(null);
-  const [chatOpen, setChatOpen] = useState(true);
+  const [chatOpen, setChatOpen] = useState(false);
   const [chatMessages, setChatMessages] = useState<Array<{ role: 'user' | 'cina'; text: string; action?: string; targetShot?: number | null }>>([
     {
       role: 'cina',
@@ -85,6 +109,46 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
   const [brief, setBrief] = useState('');
   const [format, setFormat] = useState('music_video');
   const [aspectRatio, setAspectRatio] = useState('16:9');
+
+  // Hierarchical CINA Projects & Locked Character Cast
+  const [projects, setProjects] = useState<CinaProject[]>([]);
+  const [activeProjectType, setActiveProjectType] = useState<CinaProjectType>('series');
+  const [activeProjectId, setActiveProjectId] = useState<string>('');
+  const [newProjectTitle, setNewProjectTitle] = useState('');
+  const [selectedCharacterId, setSelectedCharacterId] = useState<string>('');
+  const [promotedCharItems, setPromotedCharItems] = useState<CharacterVaultItem[]>([]);
+  const [confirmDelete, setConfirmDelete] = useState<{
+    title: string;
+    message: string;
+    onConfirm: () => void;
+  } | null>(null);
+
+  const lockedCharacters = artists.filter((a) => Boolean(a.loraPath || a.voiceCapsulePath || a.voiceRefUrl));
+  const activeProject = projects.find((p) => p.id === activeProjectId) || null;
+  const activeSeriesTitle = activeProject?.projectType === 'series' ? activeProject.title : '';
+  const seriesEpisodes = activeSeriesTitle
+    ? projects
+        .filter((p) => p.projectType === 'series' && p.title === activeSeriesTitle)
+        .sort((a, b) => a.seasonNum - b.seasonNum || a.episodeNum - b.episodeNum)
+    : [];
+
+  // Group saved projects for the Projects Hub (series grouped cleanly by title)
+  const groupedHubProjects = React.useMemo(() => {
+    const out: Array<{ project: CinaProject; episodeCount: number }> = [];
+    const seenSeries = new Set<string>();
+    for (const p of projects) {
+      if (p.projectType === 'series') {
+        if (seenSeries.has(p.title)) continue;
+        seenSeries.add(p.title);
+        const eps = projects.filter((x) => x.projectType === 'series' && x.title === p.title);
+        const firstEp = [...eps].sort((a, b) => a.seasonNum - b.seasonNum || a.episodeNum - b.episodeNum)[0] || p;
+        out.push({ project: firstEp, episodeCount: eps.length });
+      } else {
+        out.push({ project: p, episodeCount: 1 });
+      }
+    }
+    return out;
+  }, [projects]);
 
   const [uploading, setUploading] = useState(false);
   const [planning, setPlanning] = useState(false);
@@ -119,7 +183,199 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
   const blueprintCost = prices.director_plan ?? 10;
   const perFrameCost = prices.flux_keyframe ?? 10;
   const regenFrameCost = prices.scene_regen ?? 5;
-  const previewFramesTotalCost = (blueprint?.shots?.length || 1) * perFrameCost;
+  const approvedShots = (blueprint?.shots || []).filter((s) => s.approved !== false);
+  const totalTimelineSec = approvedShots.reduce((acc, s) => acc + (Number(s.durationSec) || 6), 0);
+  const previewFramesTotalCost = Math.max(1, approvedShots.length) * perFrameCost;
+
+  const formatTimeSec = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${m}:${String(s).padStart(2, '0')}`;
+  };
+
+  useEffect(() => {
+    fetchCinaProjects(activeArtistId)
+      .then((list) => {
+        setProjects(list);
+      })
+      .catch(() => {});
+  }, [activeArtistId]);
+
+  useEffect(() => {
+    if (!selectedCharacterId) {
+      setPromotedCharItems([]);
+      return;
+    }
+    fetchArtistVoiceHistory(selectedCharacterId, true)
+      .then(setPromotedCharItems)
+      .catch(() => setPromotedCharItems([]));
+  }, [selectedCharacterId]);
+
+  const mapProjectTypeToFormat = (pt: CinaProjectType) => {
+    if (pt === 'series') return 'ai_series';
+    if (pt === 'taks_9_16') return 'taks_9_16';
+    if (pt === 'short_film' || pt === 'commercial') return 'short_film';
+    return 'music_video';
+  };
+
+  const handleSelectProjectType = (pt: CinaProjectType) => {
+    setActiveProjectType(pt);
+    setFormat(mapProjectTypeToFormat(pt));
+    if (pt === 'taks_9_16') setAspectRatio('9:16');
+    else setAspectRatio('16:9');
+  };
+
+  const handleOpenProject = (proj: CinaProject) => {
+    setActiveProjectId(proj.id);
+    setActiveProjectType(proj.projectType);
+    setFormat(mapProjectTypeToFormat(proj.projectType));
+    setAspectRatio(proj.projectType === 'taks_9_16' ? '9:16' : '16:9');
+    setSelectedCharacterId(proj.characterArtistId || '');
+    setMsg(null);
+    setErr(null);
+  };
+
+  const handleCreateProject = async () => {
+    const clean = newProjectTitle.trim();
+    if (!clean) return;
+    setErr(null);
+    try {
+      const created = await createCinaProject({
+        ownerArtistId: activeArtistId,
+        projectType: activeProjectType,
+        title: clean,
+        seasonNum: 1,
+        episodeNum: 1,
+        episodeTitle: activeProjectType === 'series' ? (isAr ? 'الحلقة 1' : 'Episode 1') : '',
+        characterArtistId: selectedCharacterId || null
+      });
+      setProjects((prev) => [created, ...prev]);
+      handleOpenProject(created);
+      setNewProjectTitle('');
+      setMsg(isAr ? `تم إنشاء المشروع «${created.title}» بنجاح.` : `Project "${created.title}" created.`);
+    } catch (e: any) {
+      setErr(e?.message || 'Failed to create project');
+    }
+  };
+
+  const handleAddEpisode = async () => {
+    if (!activeProject || activeProject.projectType !== 'series') return;
+    const nextEpNum = Math.max(0, ...seriesEpisodes.map((e) => e.episodeNum)) + 1;
+    setErr(null);
+    try {
+      const created = await createCinaProject({
+        ownerArtistId: activeArtistId,
+        projectType: 'series',
+        title: activeProject.title,
+        seasonNum: activeProject.seasonNum || 1,
+        episodeNum: nextEpNum,
+        episodeTitle: isAr ? `الحلقة ${nextEpNum}` : `Episode ${nextEpNum}`,
+        characterArtistId: selectedCharacterId || activeProject.characterArtistId || null
+      });
+      setProjects((prev) => [created, ...prev]);
+      setActiveProjectId(created.id);
+      setBlueprint(null);
+      setBatch(null);
+      setMsg(isAr ? `تمت إضافة الحلقة ${nextEpNum} في «${created.title}»` : `Added Episode ${nextEpNum}`);
+    } catch (e: any) {
+      setErr(e?.message || 'Failed to add episode');
+    }
+  };
+
+  const handleSelectCharacter = async (charId: string) => {
+    setSelectedCharacterId(charId);
+    if (activeProject) {
+      try {
+        const updated = await updateCinaProject(activeProject.id, { characterArtistId: charId || null });
+        setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      } catch {
+        // non-fatal
+      }
+    }
+  };
+
+  const executeDeleteProject = async (proj: CinaProject) => {
+    try {
+      await deleteCinaProject(proj.id);
+      setProjects((prev) => prev.filter((p) => p.id !== proj.id));
+      if (activeProjectId === proj.id) {
+        setActiveProjectId('');
+        setBlueprint(null);
+        setBatch(null);
+      }
+      setMsg(isAr ? `تم حذف «${proj.title}» بنجاح.` : `Deleted "${proj.title}".`);
+    } catch (e: any) {
+      setErr(e?.message || 'Delete failed');
+    }
+  };
+
+  const requestDeleteProject = (proj: CinaProject) => {
+    setConfirmDelete({
+      title: isAr ? 'تأكيد حذف المشروع' : 'Confirm Project Deletion',
+      message: isAr
+        ? `هل أنت متأكد أنك تريد حذف «${proj.title}»${proj.projectType === 'series' ? ` (حلقة ${proj.episodeNum})` : ''}؟ لا يمكن التراجع عن هذه الخطوة.`
+        : `Are you sure you want to delete "${proj.title}"? This action cannot be undone.`,
+      onConfirm: () => executeDeleteProject(proj)
+    });
+  };
+
+  const handleAttachPromotedAudio = async (item: CharacterVaultItem) => {
+    try {
+      const resp = await fetch(item.url);
+      if (!resp.ok) return;
+      const blob = await resp.blob();
+      const ext = item.url.endsWith('.mp3') ? 'mp3' : 'wav';
+      const f = new File([blob], `${item.title.replace(/\s+/g, '_')}.${ext}`, {
+        type: ext === 'mp3' ? 'audio/mpeg' : 'audio/wav'
+      });
+      await handleUploadFilesArray(
+        [f],
+        isAr ? `تم ربط المقطع «${item.title}» بالمشروع.` : `Attached "${item.title}" to this project.`
+      );
+    } catch {
+      setErr(isAr ? 'تعذّر تحميل المقطع الصوتي.' : 'Failed to load audio.');
+    }
+  };
+
+  const toggleApproveShot = (shotNumber: number) => {
+    if (!blueprint) return;
+    setBlueprint({
+      ...blueprint,
+      shots: blueprint.shots.map((s) =>
+        s.shotNumber === shotNumber ? { ...s, approved: s.approved === false ? true : false } : s
+      )
+    });
+  };
+
+  const requestDeleteSingleShot = (shotNumber: number) => {
+    setConfirmDelete({
+      title: isAr ? `حذف المشهد #${shotNumber}` : `Delete Scene #${shotNumber}`,
+      message: isAr
+        ? `هل أنت متأكد من حذف المشهد #${shotNumber} من التايم لاين؟`
+        : `Are you sure you want to delete Scene #${shotNumber}?`,
+      onConfirm: () => {
+        if (!blueprint) return;
+        const remaining = blueprint.shots
+          .filter((s) => s.shotNumber !== shotNumber)
+          .map((s, i) => ({ ...s, shotNumber: i + 1 }));
+        setBlueprint(remaining.length > 0 ? { ...blueprint, shots: remaining } : null);
+      }
+    });
+  };
+
+  const requestClearAllShots = () => {
+    setConfirmDelete({
+      title: isAr ? 'حذف جميع المشاهد' : 'Clear All Scenes',
+      message: isAr
+        ? 'هل أنت متأكد أنك تريد حذف جميع المشاهد الحالية من المشروع؟'
+        : 'Are you sure you want to remove all current scenes from this project?',
+      onConfirm: () => {
+        setBlueprint(null);
+        setBatch(null);
+        setMsg(isAr ? 'تم حذف جميع المشاهد — يمكنك بناء خطة جديدة الآن.' : 'All scenes cleared.');
+      }
+    });
+  };
 
   const authHeaders = (): Record<string, string> => {
     const token = localStorage.getItem('domtak_token');
@@ -267,7 +523,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
   };
 
   const handlePreviewFrames = async () => {
-    if (!blueprint?.shots?.length) return;
+    if (!blueprint?.shots?.length || approvedShots.length === 0) return;
     setGeneratingFrames(true);
     setErr(null);
     setMsg(null);
@@ -277,18 +533,22 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
           packId,
-          shots: blueprint.shots,
+          shots: approvedShots,
           continuityLedger: blueprint.continuityLedger || '',
           aspectRatio
         })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to generate preview frames');
-      setBlueprint({ ...blueprint, shots: data.shots });
+      const byNum = new Map<number, BlueprintShot>((data.shots || []).map((s: BlueprintShot) => [s.shotNumber, s]));
+      setBlueprint({
+        ...blueprint,
+        shots: blueprint.shots.map((s) => (byNum.has(s.shotNumber) ? { ...s, ...byNum.get(s.shotNumber)! } : s))
+      });
       setMsg(
         isAr
-          ? 'تم توليد وفحص كل صور المشاهد (مع ربط الاستمرارية)! راجع كل صورة، وإذا أعجبك الكل اضغط «اعتماد وريندر الفيديو».'
-          : 'All continuity-chained storyboard frames generated & QC-checked! Review and approve before video rendering.'
+          ? 'تم توليد صور المشاهد المعتمدة — راجعها واضغط «اعتماد وإنتاج الفيديو النهائي».'
+          : 'Approved storyboard frames generated! Review before final render.'
       );
     } catch (e: any) {
       setErr(e?.message || 'Preview frame error');
@@ -328,7 +588,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
   };
 
   const handleRenderBatch = async () => {
-    if (!blueprint?.shots?.length) return;
+    if (!blueprint?.shots?.length || approvedShots.length === 0) return;
     setErr(null);
     setMsg(null);
     try {
@@ -337,10 +597,10 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
           packId,
-          titleAr: blueprint.projectTitleAr,
-          titleEn: blueprint.projectTitleEn,
+          titleAr: activeProject ? activeProject.title : blueprint.projectTitleAr,
+          titleEn: activeProject ? activeProject.title : blueprint.projectTitleEn,
           format,
-          shots: blueprint.shots,
+          shots: approvedShots,
           aspectRatio
         })
       });
@@ -444,91 +704,359 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     ...assets.map((a) => ({ value: a.tag, label: `${a.tag} — ${a.filename}` }))
   ];
 
+  const projectTypeLabel = (pt: CinaProjectType) => {
+    const map: Record<CinaProjectType, { ar: string; en: string }> = {
+      series: { ar: 'مسلسل', en: 'Series' },
+      music_video: { ar: 'فيديو كليب', en: 'Music Video' },
+      short_film: { ar: 'فيلم قصير', en: 'Short Film' },
+      commercial: { ar: 'إعلان', en: 'Commercial' },
+      taks_9_16: { ar: 'تاك 9:16', en: 'Taks 9:16' }
+    };
+    return isAr ? map[pt]?.ar || pt : map[pt]?.en || pt;
+  };
+
   return (
-    <div dir={isAr ? 'rtl' : 'ltr'} className="space-y-6">
-      {/* Flagship CINA Director Header */}
-      <div className="rounded-3xl bg-gradient-to-r from-zinc-900 via-violet-950/50 to-fuchsia-950/40 border border-violet-500/30 p-6 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-fuchsia-600 via-violet-600 to-amber-500 flex items-center justify-center shadow-xl">
-            <Clapperboard className="w-6 h-6 text-white" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-xl font-black text-white">
-                {isAr ? 'سينا دايركتور — المخرج سينا' : 'CINA Director'}
-              </h2>
-              <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-extrabold">
-                CINA ENGINE • PRO & STUDIO
-              </span>
-            </div>
-            <p className="text-xs text-zinc-300 mt-1">
-              {isAr
-                ? 'ارفع ملف .zip (أو صور مراجع + صوت + نص المشاهد) ← المخرج سينا يربط كل مشهد بمرجعه ← إنتاج كل المشاهد بالتوازي ومونتاج نهائي عالي الدقة بكبسة زر!'
-                : 'Drop a .zip pack (or reference images + audio + script) → CINA auto-pairs every shot → parallel HD render + final studio export!'}
-            </p>
-          </div>
-        </div>
-        <div className="px-4 py-2 rounded-2xl bg-zinc-950/80 border border-zinc-800 text-xs text-zinc-300 flex items-center gap-2">
-          <span>
-            {format === 'taks_9_16'
-              ? isAr
-                ? 'تكلفة الكليب القصير / التَكّة:'
-                : 'Short Clip / Tak Cost:'
-              : format === 'ai_series'
-              ? isAr
-                ? 'تكلفة حلقة المسلسل:'
-                : 'Series Episode Cost:'
-              : isAr
-              ? 'تكلفة الفيديو الكامل:'
-              : 'Full Production Cost:'}
-          </span>
-          <DomTakPricePill
-            credits={activeBatchCost}
-            lang={lang}
-            suffixAr={format === 'ai_series' ? '/ دقيقة' : undefined}
-            suffixEn={format === 'ai_series' ? '/ min' : undefined}
-          />
-        </div>
-      </div>
-
-      {access && !access.allowed && (
-        <div className="rounded-2xl bg-amber-500/15 border border-amber-500/40 p-4 flex items-center gap-3 text-xs text-amber-200 font-bold">
-          <Lock className="w-5 h-5 text-amber-400 shrink-0" />
-          {isAr
-            ? 'خدمة «سينا دايركتور (CINA Director)» حصرية لباقات Creator Pro و Studio Label — قم بالترقية من محفظة الكريديت لتفعيل الريندر المتوازي.'
-            : 'CINA Director is exclusive to Creator Pro & Studio Label packs. Upgrade in Credits Wallet to unlock.'}
-        </div>
-      )}
-
+    <div dir={isAr ? 'rtl' : 'ltr'} className="space-y-5">
       {msg && (
-        <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold px-4 py-3 flex items-center gap-2">
+        <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-bold px-4 py-3 flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" /> {msg}
         </div>
       )}
       {err && (
-        <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-bold px-4 py-3 flex items-center gap-2">
+        <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-bold px-4 py-3 flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" /> {err}
         </div>
       )}
 
-      {/* VIP CINA CONVERSATIONAL VOICE-FIRST DIRECTOR CHAT */}
-      <div className="rounded-3xl bg-zinc-900/95 border border-fuchsia-500/30 p-5 space-y-4 shadow-xl">
+      {/* =====================================================================
+          VIEW 1: PROJECTS HUB (CLEAN ENTRY — NO STUDIO CLUTTER BEFORE PROJECT)
+         ===================================================================== */}
+      {!activeProject ? (
+        <div className="space-y-5">
+          {/* Create New Project Card */}
+          <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-6 space-y-5">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-violet-600/20 border border-violet-500/30 flex items-center justify-center">
+                <Clapperboard className="w-5 h-5 text-violet-300" />
+              </div>
+              <div>
+                <h2 className="text-base font-black text-white">
+                  {isAr ? 'إنشاء مشروع جديد في سينا' : 'Create a New CINA Project'}
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  {isAr
+                    ? 'اختر نوع المشروع واسمه والشخصية المثبّتة — وبعدها يفتح لك الاستوديو والحلقات مباشرة.'
+                    : 'Choose project type, title, and locked character — then enter the studio immediately.'}
+                </p>
+              </div>
+            </div>
+
+            {/* Project Type Selector */}
+            <div className="flex items-center gap-2 flex-wrap">
+              {(
+                [
+                  { id: 'series', ar: 'مسلسل', en: 'Series' },
+                  { id: 'music_video', ar: 'فيديو كليب', en: 'Music Video' },
+                  { id: 'short_film', ar: 'فيلم قصير', en: 'Short Film' },
+                  { id: 'commercial', ar: 'إعلان', en: 'Commercial' },
+                  { id: 'taks_9_16', ar: 'تاك 9:16', en: 'Taks 9:16' }
+                ] as Array<{ id: CinaProjectType; ar: string; en: string }>
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => handleSelectProjectType(tab.id)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    activeProjectType === tab.id
+                      ? 'bg-violet-600 text-white'
+                      : 'bg-zinc-950 text-zinc-400 hover:text-white border border-zinc-800'
+                  }`}
+                >
+                  {isAr ? tab.ar : tab.en}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div className="md:col-span-2 space-y-1.5">
+                <label className="text-[11px] font-bold text-zinc-400">
+                  {activeProjectType === 'series'
+                    ? isAr ? 'اسم المسلسل' : 'Series Name'
+                    : isAr ? 'اسم المشروع' : 'Project Name'}
+                </label>
+                <input
+                  type="text"
+                  value={newProjectTitle}
+                  onChange={(e) => setNewProjectTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleCreateProject();
+                  }}
+                  placeholder={
+                    activeProjectType === 'series'
+                      ? isAr ? 'مثال: ليالي عمّان' : 'e.g. Amman Nights'
+                      : isAr ? 'اكتب اسم المشروع هنا...' : 'Enter project title...'
+                  }
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold text-zinc-400">
+                  {isAr ? 'الشخصية المثبّتة (اختياري)' : 'Locked Character (Optional)'}
+                </label>
+                <DomTakSelect
+                  dir={isAr ? 'rtl' : 'ltr'}
+                  value={selectedCharacterId}
+                  onChange={setSelectedCharacterId}
+                  options={[
+                    { value: '', label: isAr ? 'بدون شخصية حالياً' : 'No character yet' },
+                    ...lockedCharacters.map((c) => ({
+                      value: c.id,
+                      label: `${c.name}${c.loraPath ? (isAr ? ' (وجه + صوت)' : ' (Face + Voice)') : ''}`
+                    }))
+                  ]}
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end">
+              <button
+                type="button"
+                onClick={handleCreateProject}
+                disabled={!newProjectTitle.trim()}
+                className="px-5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-black inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                {isAr ? 'إنشاء المشروع والدخول' : 'Create & Open Project'}
+              </button>
+            </div>
+          </div>
+
+          {/* Saved Projects List */}
+          <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800 p-5 space-y-3.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-black text-white flex items-center gap-2">
+                <FolderOpen className="w-4 h-4 text-zinc-400" />
+                {isAr ? `مشاريعك المحفوظة (${groupedHubProjects.length})` : `Your Projects (${groupedHubProjects.length})`}
+              </h3>
+            </div>
+
+            {groupedHubProjects.length === 0 ? (
+              <p className="text-xs text-zinc-500 py-4 text-center">
+                {isAr
+                  ? 'لا توجد مشاريع بعد — أنشئ مشروعك الأول من الأعلى لتبدأ.'
+                  : 'No projects yet — create your first project above to begin.'}
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {groupedHubProjects.map(({ project: p, episodeCount }) => {
+                  const charObj = lockedCharacters.find((c) => c.id === p.characterArtistId);
+                  return (
+                    <div
+                      key={p.id}
+                      onClick={() => handleOpenProject(p)}
+                      className="rounded-xl bg-zinc-950 hover:bg-zinc-900 border border-zinc-800 hover:border-zinc-700 p-4 flex flex-col justify-between gap-3 cursor-pointer transition"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-black text-white truncate">{p.title}</div>
+                          <div className="flex items-center gap-2 mt-1 flex-wrap text-[11px] text-zinc-400">
+                            <span className="px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800">
+                              {projectTypeLabel(p.projectType)}
+                            </span>
+                            {p.projectType === 'series' && (
+                              <span>{isAr ? `${episodeCount} حلقات` : `${episodeCount} eps`}</span>
+                            )}
+                            {charObj && (
+                              <span className="text-violet-300 font-semibold">{charObj.name}</span>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            requestDeleteProject(p);
+                          }}
+                          className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer shrink-0"
+                          title={isAr ? 'حذف المشروع' : 'Delete Project'}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="text-[11px] font-bold text-violet-300">
+                        {isAr ? 'فتح المشروع ←' : 'Open Project →'}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* =====================================================================
+           VIEW 2: INSIDE AN OPEN PROJECT (EPISODES, CAST, DIRECTOR, TIMELINE)
+           ===================================================================== */
+        <div className="space-y-5">
+          {/* Open Project Header & Episode/Cast Bar */}
+          <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveProjectId('');
+                    setBlueprint(null);
+                    setBatch(null);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold text-zinc-300 hover:text-white inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowRight className={`w-3.5 h-3.5 ${isAr ? '' : 'rotate-180'}`} />
+                  {isAr ? 'كل المشاريع' : 'All Projects'}
+                </button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-base font-black text-white">{activeProject.title}</h2>
+                  <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-300 text-[11px] font-bold">
+                    {projectTypeLabel(activeProject.projectType)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-zinc-300 flex items-center gap-2">
+                  <span>{isAr ? 'التكلفة:' : 'Cost:'}</span>
+                  <DomTakPricePill
+                    credits={activeBatchCost}
+                    lang={lang}
+                    suffixAr={format === 'ai_series' ? '/ دقيقة' : undefined}
+                    suffixEn={format === 'ai_series' ? '/ min' : undefined}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => requestDeleteProject(activeProject)}
+                  className="p-2 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-500 hover:text-rose-400 hover:border-rose-500/30 cursor-pointer"
+                  title={isAr ? 'حذف المشروع' : 'Delete Project'}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Series Episodes Strip */}
+            {activeProject.projectType === 'series' && (
+              <div className="pt-2.5 border-t border-zinc-800 flex items-center gap-2 flex-wrap">
+                <span className="text-[11px] font-bold text-zinc-400">
+                  {isAr ? `الموسم ${activeProject.seasonNum}:` : `Season ${activeProject.seasonNum}:`}
+                </span>
+                {seriesEpisodes.map((ep) => (
+                  <button
+                    key={ep.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveProjectId(ep.id);
+                      setBlueprint(null);
+                      setBatch(null);
+                    }}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                      ep.id === activeProject.id
+                        ? 'bg-zinc-100 text-zinc-950'
+                        : 'bg-zinc-950 text-zinc-400 hover:text-white border border-zinc-800'
+                    }`}
+                  >
+                    {isAr ? `حلقة ${ep.episodeNum}` : `Ep ${ep.episodeNum}`}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={handleAddEpisode}
+                  className="px-3 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {isAr ? 'حلقة جديدة' : 'New Episode'}
+                </button>
+              </div>
+            )}
+
+            {/* Locked Character & Promoted Clips Row */}
+            <div className="pt-2.5 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 w-full sm:w-auto sm:min-w-[260px]">
+                <UserCheck className="w-4 h-4 text-zinc-400 shrink-0" />
+                <span className="text-[11px] font-bold text-zinc-400 shrink-0">
+                  {isAr ? 'الشخصية:' : 'Character:'}
+                </span>
+                <div className="flex-1">
+                  <DomTakSelect
+                    dir={isAr ? 'rtl' : 'ltr'}
+                    value={selectedCharacterId}
+                    onChange={handleSelectCharacter}
+                    options={[
+                      { value: '', label: isAr ? 'بدون شخصية مربوطة' : 'No character attached' },
+                      ...lockedCharacters.map((c) => ({
+                        value: c.id,
+                        label: `${c.name}${c.loraPath ? (isAr ? ' (وجه + صوت)' : ' (Face + Voice)') : ''}`
+                      }))
+                    ]}
+                  />
+                </div>
+              </div>
+
+              {selectedCharacterId && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  {promotedCharItems.length > 0 ? (
+                    <>
+                      <span className="text-[11px] text-zinc-400">
+                        {isAr ? 'مقاطع مُرحّلة:' : 'Promoted clips:'}
+                      </span>
+                      {promotedCharItems.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => item.kind === 'audio' && handleAttachPromotedAudio(item)}
+                          className="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {item.kind === 'audio' ? <Music className="w-3 h-3 text-violet-400" /> : <Film className="w-3 h-3 text-violet-400" />}
+                          <span>{item.title}</span>
+                        </button>
+                      ))}
+                    </>
+                  ) : (
+                    <span className="text-[11px] text-zinc-500">
+                      {isAr
+                        ? 'تجارب الشخصية معزولة — لن تظهر هنا إلا المقاطع المُرحّلة لسينا.'
+                        : 'Character tests stay isolated unless promoted to CINA.'}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {access && !access.allowed && (
+            <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-4 flex items-center gap-3 text-xs text-amber-200 font-bold">
+              <Lock className="w-5 h-5 text-amber-400 shrink-0" />
+              {isAr
+                ? 'خدمة «سينا دايركتور» حصرية لباقات Creator Pro و Studio Label.'
+                : 'CINA Director is exclusive to Creator Pro & Studio Label packs.'}
+            </div>
+          )}
+
+      {/* CINA CONVERSATIONAL VOICE-FIRST DIRECTOR CHAT */}
+      <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5 space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-fuchsia-600 to-cyan-500 flex items-center justify-center">
-              <MessageSquare className="w-4 h-4 text-white" />
+            <div className="w-8 h-8 rounded-xl bg-zinc-800 border border-zinc-700 flex items-center justify-center">
+              <MessageSquare className="w-4 h-4 text-violet-300" />
             </div>
             <div>
               <h3 className="text-sm font-black text-white flex items-center gap-2">
-                {isAr ? 'تحدث مع المخرج سينا (صوت أو نص — كل اللهجات)' : 'Talk to CINA Director (Voice & Text)'}
-                <span className="px-2 py-0.5 rounded-full bg-fuchsia-500/20 border border-fuchsia-500/40 text-fuchsia-300 text-[10px] font-extrabold">
-                  VIP VOICE STUDIO
-                </span>
+                {isAr ? 'تحدث مع المخرج سينا (صوت أو نص)' : 'Talk to CINA Director (Voice & Text)'}
               </h3>
               <p className="text-[11px] text-zinc-400">
                 {isAr
-                  ? 'سجّل ملاحظتك الصوتية بأي لهجة عربية أو إنجليزية — سينا يكتب السكريبت، يغيّر الأزياء، وينتقد ويعيد أي لقطة مباشرة.'
-                  : 'Speak naturally in any Arabic dialect or English — CINA writes scripts, updates wardrobes, and critiques/re-rolls any shot live.'}
+                  ? 'سجّل ملاحظتك الصوتية أو اكتبها — سينا يكتب السكريبت ويعدّل أي مشهد مباشرة.'
+                  : 'Speak or type naturally — CINA writes scripts and refines any shot live.'}
               </p>
             </div>
           </div>
@@ -604,7 +1132,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                   <button
                     type="button"
                     onClick={toggleVoiceRecording}
@@ -773,25 +1301,34 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
+                onClick={requestClearAllShots}
+                disabled={generatingFrames || batch?.status === 'running'}
+                className="px-3.5 py-2.5 rounded-xl bg-zinc-950 hover:bg-rose-500/10 border border-zinc-800 hover:border-rose-500/30 text-zinc-300 hover:text-rose-300 font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isAr ? 'حذف كل المشاهد' : 'Clear All Scenes'}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() =>
                   setPendingAction({
                     title: isAr
-                      ? `توليد صور المعاينة (${blueprint.shots.length} مشاهد)`
-                      : `Generate Storyboard Frames (${blueprint.shots.length} shots)`,
+                      ? `توليد صور المعاينة (${approvedShots.length} مشاهد معتمدة)`
+                      : `Generate Storyboard Frames (${approvedShots.length} approved shots)`,
                     cost: previewFramesTotalCost,
                     run: () => {
                       handlePreviewFrames().then(() => refreshPricing());
                     }
                   })
                 }
-                disabled={generatingFrames || batch?.status === 'running'}
-                className="px-4 py-3 rounded-2xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-white font-extrabold text-xs flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                disabled={generatingFrames || batch?.status === 'running' || approvedShots.length === 0}
+                className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-white font-bold text-xs flex items-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {generatingFrames ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4 text-violet-400" />}
                 <span>
                   {isAr
-                    ? '3) توليد ومعاينة صور المشاهد أولاً'
-                    : '3) Preview & Approve Storyboard Frames'}
+                    ? `معاينة الصور (${approvedShots.length})`
+                    : `Preview Frames (${approvedShots.length})`}
                 </span>
                 <DomTakPricePill credits={previewFramesTotalCost} lang={lang} />
               </button>
@@ -800,22 +1337,22 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                 onClick={() =>
                   setPendingAction({
                     title: isAr
-                      ? `اعتماد الصور وإنتاج الفيديو النهائي (${blueprint.shots.length} مشاهد)`
-                      : `Approve & Produce Final Video (${blueprint.shots.length} shots)`,
+                      ? `اعتماد وإنتاج الفيديو النهائي (${approvedShots.length} مشاهد)`
+                      : `Approve & Produce Final Video (${approvedShots.length} shots)`,
                     cost: activeBatchCost,
                     run: () => {
                       handleRenderBatch().then(() => refreshPricing());
                     }
                   })
                 }
-                disabled={batch?.status === 'running' || generatingFrames || (access !== null && !access.allowed)}
-                className="px-5 py-3 rounded-2xl bg-violet-600 hover:bg-violet-500 text-white font-black text-xs flex items-center gap-2 shadow-lg cursor-pointer disabled:opacity-50"
+                disabled={batch?.status === 'running' || generatingFrames || approvedShots.length === 0 || (access !== null && !access.allowed)}
+                className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs flex items-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {batch?.status === 'running' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
                 <span>
                   {isAr
-                    ? `4) اعتماد الصور وإنتاج الـ ${blueprint.shots.length} مشاهد + الفيديو النهائي`
-                    : `4) Approve & Produce ${blueprint.shots.length} Shots + Final Video`}
+                    ? `إنتاج ${approvedShots.length} مشاهد + الفيديو النهائي`
+                    : `Produce ${approvedShots.length} Shots + Final Video`}
                 </span>
                 <DomTakPricePill credits={activeBatchCost} lang={lang} />
               </button>
@@ -825,31 +1362,47 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {blueprint.shots.map((sh, idx) => {
               const liveShot = batch?.shots?.find((b: any) => b.shotNumber === sh.shotNumber);
+              const isApproved = sh.approved !== false;
               return (
-                <div key={sh.shotNumber} className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 space-y-2.5 text-xs">
+                <div
+                  key={sh.shotNumber}
+                  className={`rounded-2xl bg-zinc-950 border p-4 space-y-2.5 text-xs transition ${
+                    isApproved ? 'border-zinc-800' : 'border-zinc-800/60 opacity-55'
+                  }`}
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="px-2 py-0.5 rounded-md bg-violet-600 text-white font-extrabold">Shot #{sh.shotNumber}</span>
+                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                      <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-100 font-bold">#{sh.shotNumber}</span>
                       <span className="font-bold text-white">{sh.cameraLabelAr}</span>
                     </div>
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 font-bold">
-                         {sh.audioStartSec ?? idx * sh.durationSec}s–{(sh.audioStartSec ?? idx * sh.durationSec) + sh.durationSec}s
+                      <span className="px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400 font-semibold">
+                        {sh.durationSec}s
                       </span>
-                      <span className={`px-2 py-0.5 rounded-md font-bold text-[10px] border ${sh.cutMode === 'continue_seamless' ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-fuchsia-500/15 border-fuchsia-500/30 text-fuchsia-300'}`}>
-                        {sh.cutMode === 'continue_seamless'
-                          ? (isAr ? ' استمرار سلس' : ' Seamless')
-                          : (isAr ? ' قطع زاوية' : ' New Angle')}
-                      </span>
-                      {sh.isLipSync && (
-                        <span className="px-2 py-0.5 rounded-md bg-zinc-800 border border-zinc-700 text-zinc-200 font-bold text-[10px]">
-                          {isAr ? 'تزامن الشفاه' : 'Vocal Sync'}
-                        </span>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => toggleApproveShot(sh.shotNumber)}
+                        className={`px-2 py-0.5 rounded-md font-bold text-[10px] inline-flex items-center gap-1 border cursor-pointer transition ${
+                          isApproved
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                            : 'bg-zinc-900 border-zinc-700 text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        <Check className="w-3 h-3" />
+                        {isApproved ? (isAr ? 'معتمد' : 'Approved') : (isAr ? 'مستبعد' : 'Excluded')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => requestDeleteSingleShot(sh.shotNumber)}
+                        className="p-1 rounded-md text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                        title={isAr ? 'حذف هذا المشهد' : 'Delete scene'}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                     <ImageIcon className="w-4 h-4 text-fuchsia-400 shrink-0" />
                     <DomTakSelect
                       dir={isAr ? 'rtl' : 'ltr'}
@@ -947,6 +1500,68 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
               );
             })}
           </div>
+
+          {/* SMART FINAL TIMELINE STRIP (APPROVED SCENES IN ORDER) */}
+          <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 space-y-3">
+            <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
+              <div className="flex items-center gap-2 font-bold text-zinc-200">
+                <Clock className="w-4 h-4 text-violet-400" />
+                <span>
+                  {isAr
+                    ? `التايم لاين النهائي (${approvedShots.length} من ${blueprint.shots.length} مشاهد معتمدة)`
+                    : `Final Timeline (${approvedShots.length} of ${blueprint.shots.length} approved scenes)`}
+                </span>
+              </div>
+              <span className="text-[11px] font-mono text-zinc-400">
+                {isAr ? `المدة الإجمالية: ${formatTimeSec(totalTimelineSec)}` : `Total: ${formatTimeSec(totalTimelineSec)}`}
+              </span>
+            </div>
+
+            {approvedShots.length === 0 ? (
+              <div className="text-[11px] text-zinc-500 py-2">
+                {isAr ? 'لا توجد مشاهد معتمدة في التايم لاين حالياً.' : 'No approved scenes in the timeline.'}
+              </div>
+            ) : (
+              <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
+                {(() => {
+                  let cursor = 0;
+                  return approvedShots.map((sh) => {
+                    const start = cursor;
+                    const dur = Number(sh.durationSec) || 6;
+                    cursor += dur;
+                    const liveShot = batch?.shots?.find((b: any) => b.shotNumber === sh.shotNumber);
+                    return (
+                      <div
+                        key={sh.shotNumber}
+                        className="min-w-[140px] max-w-[180px] shrink-0 rounded-xl bg-zinc-900 border border-zinc-800 p-2.5 flex flex-col justify-between gap-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-bold text-white truncate">#{sh.shotNumber} {sh.cameraLabelAr}</span>
+                          <button
+                            type="button"
+                            onClick={() => toggleApproveShot(sh.shotNumber)}
+                            className="text-zinc-500 hover:text-rose-400 cursor-pointer shrink-0"
+                            title={isAr ? 'استبعاد من التايم لاين' : 'Remove from timeline'}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                        {sh.imageUrl && (
+                          <img src={sh.imageUrl} alt={`#${sh.shotNumber}`} className="w-full h-14 object-cover rounded-md bg-black" />
+                        )}
+                        <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400">
+                          <span>{formatTimeSec(start)} – {formatTimeSec(start + dur)}</span>
+                          <span className={liveShot?.videoUrl ? 'text-emerald-400' : sh.imageUrl ? 'text-violet-300' : 'text-zinc-500'}>
+                            {liveShot?.videoUrl ? '✓ HD' : sh.imageUrl ? '✓ Frame' : `${dur}s`}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1006,6 +1621,22 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           </div>
         </div>
       )}
+        </div>
+      )}
+
+      <DomTakConfirmModal
+        open={Boolean(confirmDelete)}
+        lang={lang}
+        title={confirmDelete?.title || ''}
+        message={confirmDelete?.message || ''}
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={() => {
+          const fn = confirmDelete?.onConfirm;
+          setConfirmDelete(null);
+          fn?.();
+        }}
+      />
+
       <CreditConfirmModal
         lang={lang}
         open={Boolean(pendingAction)}
