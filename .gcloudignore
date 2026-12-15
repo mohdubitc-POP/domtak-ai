@@ -14,7 +14,6 @@ server/data/*.db-wal
 server/data/*.db-shm
 server/data/.domtak_local_master_key
 server/data/*.json
-docs/
 modal/
 **/__pycache__/
 *.pyc
