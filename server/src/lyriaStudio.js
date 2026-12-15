@@ -5,6 +5,17 @@ import { v4 as uuidv4 } from 'uuid';
 import { db } from './db.js';
 import { MODAL_ENGINE_URL } from './modalBridge.js';
 import { getDecryptedSecret } from './secretsSettings.js';
+import { uploadToEdgeStorage } from './storage.js';
+
+async function persistMediaToCloud(localFilePath, objectKey, fallbackUrl) {
+  try {
+    const cloudUrl = await uploadToEdgeStorage(localFilePath, objectKey);
+    return cloudUrl || fallbackUrl;
+  } catch (err) {
+    console.warn('[LyriaStudio] Cloud media upload fallback to local:', err?.message);
+    return fallbackUrl;
+  }
+}
 
 const GCP_PROJECT = process.env.GCP_PROJECT_ID || 'ubitcbro-domtak';
 const GCP_LOCATION = 'us-central1';
@@ -570,8 +581,9 @@ async function generateAutoCoverArt({
             const imagesDir = path.join(uploadsRoot, 'images');
             fs.mkdirSync(imagesDir, { recursive: true });
             const filename = `cover-${id}.jpg`;
-            fs.writeFileSync(path.join(imagesDir, filename), Buffer.from(await dl.arrayBuffer()));
-            return `/uploads/images/${filename}`;
+            const localCoverPath = path.join(imagesDir, filename);
+            fs.writeFileSync(localCoverPath, Buffer.from(await dl.arrayBuffer()));
+            return await persistMediaToCloud(localCoverPath, `uploads/images/${filename}`, `/uploads/images/${filename}`);
           }
         }
       } catch (falErr) {
@@ -617,8 +629,9 @@ async function generateAutoCoverArt({
     const imagesDir = path.join(uploadsRoot, 'images');
     fs.mkdirSync(imagesDir, { recursive: true });
     const filename = `cover-${id}.png`;
-    fs.writeFileSync(path.join(imagesDir, filename), Buffer.from(await resp.arrayBuffer()));
-    return `/uploads/images/${filename}`;
+    const localCoverPath = path.join(imagesDir, filename);
+    fs.writeFileSync(localCoverPath, Buffer.from(await resp.arrayBuffer()));
+    return await persistMediaToCloud(localCoverPath, `uploads/images/${filename}`, `/uploads/images/${filename}`);
   } catch (err) {
     console.warn('[LyriaStudio] Modal FLUX parallel cover art skipped:', err?.message);
     return null;
@@ -858,8 +871,9 @@ export async function generateLyria3Song({
     fs.mkdirSync(audioDir, { recursive: true });
     const ext = songResult.mimeType.includes('mp3') || songResult.mimeType.includes('mpeg') ? 'mp3' : 'wav';
     const filename = `${id}.${ext}`;
-    fs.writeFileSync(path.join(audioDir, filename), Buffer.from(songResult.b64, 'base64'));
-    const audioUrl = `/uploads/audio/${filename}`;
+    const localAudioPath = path.join(audioDir, filename);
+    fs.writeFileSync(localAudioPath, Buffer.from(songResult.b64, 'base64'));
+    const audioUrl = await persistMediaToCloud(localAudioPath, `uploads/audio/${filename}`, `/uploads/audio/${filename}`);
 
     db.prepare(`UPDATE lyria_song_generations SET status = 'completed', audio_url = ?, cover_url = ? WHERE id = ?`).run(
       audioUrl,

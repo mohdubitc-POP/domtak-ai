@@ -4,6 +4,17 @@ import { execSync } from 'child_process';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from './db.js';
 import { getDecryptedSecret } from './secretsSettings.js';
+import { uploadToEdgeStorage } from './storage.js';
+
+async function persistCinaAudioToCloud(localFilePath, objectKey, fallbackUrl) {
+  try {
+    const cloudUrl = await uploadToEdgeStorage(localFilePath, objectKey);
+    return cloudUrl || fallbackUrl;
+  } catch (err) {
+    console.warn('[CinaAudio] Cloud upload fallback to local:', err?.message);
+    return fallbackUrl;
+  }
+}
 
 const GCP_PROJECT = process.env.GCP_PROJECT_ID || 'ubitcbro-domtak';
 
@@ -197,7 +208,7 @@ export async function generateCinaScore({
   fs.writeFileSync(localPath, Buffer.from(audioBase64, 'base64'));
 
   const actualDuration = probeDurationSec(localPath, Number(durationSec) || 30);
-  const audioUrl = `/uploads/cina-audio/${filename}`;
+  const audioUrl = await persistCinaAudioToCloud(localPath, `uploads/cina-audio/${filename}`, `/uploads/cina-audio/${filename}`);
   const finalTitle = String(title || '').trim() || (scope === 'scene' && shotNumber ? `موسيقى المشهد #${shotNumber}` : `موسيقى تصويرية — ${mood || 'سينمائية'}`);
   const now = new Date().toISOString();
 
@@ -316,7 +327,7 @@ export async function generateCinaSfx({
   fs.writeFileSync(localPath, audioBuffer);
 
   const actualDuration = probeDurationSec(localPath, clampedDur);
-  const audioUrl = `/uploads/cina-audio/${filename}`;
+  const audioUrl = await persistCinaAudioToCloud(localPath, `uploads/cina-audio/${filename}`, `/uploads/cina-audio/${filename}`);
   const finalTitle = String(title || '').trim() || cleanPrompt.slice(0, 42);
   const now = new Date().toISOString();
 
@@ -367,6 +378,14 @@ export function saveUploadedCinaAudioAsset({
 
   const actualDuration = probeDurationSec(localPath, 5);
   const audioUrl = `/uploads/cina-audio/${filename}`;
+  // Mirror uploaded audio to Cloudflare R2 / GCS in background so it survives Cloud Run restarts
+  uploadToEdgeStorage(localPath, `uploads/cina-audio/${filename}`)
+    .then((cloudUrl) => {
+      if (cloudUrl) {
+        db.prepare('UPDATE studio_audio_assets SET audio_url = ? WHERE id = ?').run(cloudUrl, id);
+      }
+    })
+    .catch(() => {});
   const baseTitle = path.basename(file.originalname || filename, ext).replace(/[_-]+/g, ' ').trim();
   const finalTitle = String(title || '').trim() || baseTitle || (assetType === 'score' ? 'موسيقى تصويرية مرفوعة' : 'مؤثر صوتي مرفوع');
   const now = new Date().toISOString();
