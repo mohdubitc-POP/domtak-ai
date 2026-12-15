@@ -6,6 +6,8 @@ client/dist
 .env
 server/data/.domtak_local_master_key
 server/data/*.json
+server/data/*.db*
+server/uploads/
 **/__pycache__
 *.pyc
 *.log
