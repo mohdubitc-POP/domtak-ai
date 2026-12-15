@@ -1,4 +1,4 @@
-# Cloud Run deploy ignore list (overrides .gitignore so server/data/domtak.db & server/uploads/ ARE bundled!)
+# Cloud Run deploy ignore list (production DB lives in Cloud SQL PostgreSQL & media in GCS ubitcbro-domtak-media)
 .git/
 .gitignore
 node_modules/
@@ -8,10 +8,14 @@ client/dist/
 .env
 .env.local
 .env.*.local
-server/data/.domtak_local_master_key
-server/data/*.json
+server/uploads/
+server/data/*.db
 server/data/*.db-wal
 server/data/*.db-shm
+server/data/.domtak_local_master_key
+server/data/*.json
+docs/
+modal/
 **/__pycache__/
 *.pyc
 .DS_Store
