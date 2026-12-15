@@ -399,7 +399,27 @@ export function createCinaDirectorRouter({
         fsMod.writeFileSync(tmpPdf, req.file.buffer);
         fsMod.mkdirSync(tmpImgDir, { recursive: true });
         try {
-          const pyCode = `
+          let usedPoppler = false;
+          try {
+            // Fast 6MB poppler-utils path (Cloud Run production & Linux)
+            extractedText = cpMod.execFileSync('pdftotext', ['-layout', tmpPdf, '-'], {
+              encoding: 'utf8',
+              maxBuffer: 10 * 1024 * 1024
+            }).trim();
+            cpMod.execFileSync('pdfimages', ['-png', tmpPdf, pathMod.join(tmpImgDir, 'img')], { stdio: 'ignore' });
+            const popImgs = fsMod.readdirSync(tmpImgDir).filter((f) => /\.(png|jpe?g|ppm)$/i.test(f)).sort().slice(0, 12);
+            popImgs.forEach((f, i) => {
+              const p = pathMod.join(tmpImgDir, f);
+              if (fsMod.existsSync(p)) registerExtractedImage(fsMod.readFileSync(p), pathMod.extname(f).slice(1) || 'png', i + 1);
+            });
+            usedPoppler = true;
+          } catch {
+            usedPoppler = false;
+          }
+
+          if (!usedPoppler) {
+            // Fallback: PyMuPDF (`fitz`) on macOS local dev
+            const pyCode = `
 import sys, os, json, fitz
 doc = fitz.open(sys.argv[1])
 out_dir = sys.argv[2]
@@ -428,17 +448,18 @@ for pno, page in enumerate(doc):
       pass
 print(json.dumps({"text": "\\n\\n".join(texts), "images": imgs}, ensure_ascii=False))
 `;
-          const rawOut = cpMod.execFileSync('python3', ['-c', pyCode, tmpPdf, tmpImgDir], {
-            encoding: 'utf8',
-            maxBuffer: 10 * 1024 * 1024
-          });
-          const parsed = JSON.parse(rawOut);
-          extractedText = String(parsed.text || '').trim();
-          (parsed.images || []).forEach((im, i) => {
-            if (fsMod.existsSync(im.path)) {
-              registerExtractedImage(fsMod.readFileSync(im.path), im.ext, i + 1);
-            }
-          });
+            const rawOut = cpMod.execFileSync('python3', ['-c', pyCode, tmpPdf, tmpImgDir], {
+              encoding: 'utf8',
+              maxBuffer: 10 * 1024 * 1024
+            });
+            const parsed = JSON.parse(rawOut);
+            extractedText = String(parsed.text || '').trim();
+            (parsed.images || []).forEach((im, i) => {
+              if (fsMod.existsSync(im.path)) {
+                registerExtractedImage(fsMod.readFileSync(im.path), im.ext, i + 1);
+              }
+            });
+          }
         } finally {
           try { fsMod.unlinkSync(tmpPdf); } catch {}
           try { fsMod.rmSync(tmpImgDir, { recursive: true, force: true }); } catch {}

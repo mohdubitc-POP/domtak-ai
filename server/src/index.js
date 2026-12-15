@@ -12,7 +12,7 @@ import { db, rawDb, mapArtistRow, mapTrackRow } from './db.js';
 import { generateHlsAbrPackage, transcodeAndPublishHlsToEdge } from './hls.js';
 import { signJwt, verifyJwt } from './jwt.js';
 import { aiModerateSubmission, aiTriageTakedown, computeFileSha256 } from './aiAutomation.js';
-import { createSignedUploadUrl, getStorageStatus, uploadToEdgeStorage } from './storage.js';
+import { createSignedUploadUrl, getStorageStatus, streamGcsUploadFallback, uploadToEdgeStorage } from './storage.js';
 import { bootstrapPostgresSchema, flushPostgresWrites, getPostgresStatus } from './postgres.js';
 import { decideAdForListener } from './adEngine.js';
 import { compileDomTakPrompts, dispatchToModalEngine, getMediaEngineStatus } from './mediaEngine.js';
@@ -138,6 +138,7 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), (req,
 
 app.use(express.json());
 app.use('/uploads', express.static(UPLOADS_DIR));
+app.use('/uploads', streamGcsUploadFallback);
 
 // Embedded Stripe Elements PaymentIntent API (Publishable + Secret Key — works with or without Webhook!)
 app.get('/api/stripe/config', (_req, res) => {

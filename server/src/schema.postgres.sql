@@ -749,3 +749,56 @@ CREATE TABLE IF NOT EXISTS cina_chat_messages (
   attachments_json TEXT,
   created_at TEXT NOT NULL
 );
+
+-- =========================================================================
+-- Idempotent Schema Parity Migrations (Matches SQLite ALTER TABLE columns)
+-- =========================================================================
+ALTER TABLE artists ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+ALTER TABLE artists ADD COLUMN IF NOT EXISTS banner_url TEXT;
+ALTER TABLE artists ADD COLUMN IF NOT EXISTS creator_category TEXT NOT NULL DEFAULT 'singer';
+ALTER TABLE artists ADD COLUMN IF NOT EXISTS social_links_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE artists ADD COLUMN IF NOT EXISTS lora_path TEXT;
+ALTER TABLE artists ADD COLUMN IF NOT EXISTS trailer_url TEXT;
+ALTER TABLE artists ADD COLUMN IF NOT EXISTS vocal_signature_prompt TEXT NOT NULL DEFAULT '';
+ALTER TABLE artists ADD COLUMN IF NOT EXISTS voice_ref_url TEXT;
+ALTER TABLE artists ADD COLUMN IF NOT EXISTS voice_ref_modal_path TEXT;
+ALTER TABLE artists ADD COLUMN IF NOT EXISTS voice_dialect TEXT;
+ALTER TABLE artists ADD COLUMN IF NOT EXISTS voice_engine TEXT;
+ALTER TABLE artists ADD COLUMN IF NOT EXISTS voice_capsule_path TEXT;
+
+ALTER TABLE cina_projects ADD COLUMN IF NOT EXISTS blueprint_json TEXT;
+
+ALTER TABLE tracks ADD COLUMN IF NOT EXISTS identifai_asset_id TEXT;
+ALTER TABLE tracks ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
+ALTER TABLE tracks ADD COLUMN IF NOT EXISTS hashtags TEXT NOT NULL DEFAULT '';
+ALTER TABLE tracks ADD COLUMN IF NOT EXISTS lyrics TEXT NOT NULL DEFAULT '';
+ALTER TABLE tracks ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'public';
+ALTER TABLE tracks ADD COLUMN IF NOT EXISTS scheduled_at TEXT;
+ALTER TABLE tracks ADD COLUMN IF NOT EXISTS comments_enabled INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE tracks ADD COLUMN IF NOT EXISTS is_made_for_kids INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tracks ADD COLUMN IF NOT EXISTS album_id TEXT;
+ALTER TABLE tracks ADD COLUMN IF NOT EXISTS track_number INTEGER NOT NULL DEFAULT 1;
+
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS parent_id TEXT;
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS is_pinned INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS is_creator_reply INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS is_hidden INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS track_isrc TEXT NOT NULL DEFAULT '';
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS whitelist_tiktok TEXT NOT NULL DEFAULT '';
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS whitelist_instagram TEXT NOT NULL DEFAULT '';
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS whitelist_facebook TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE ad_campaigns ADD COLUMN IF NOT EXISTS advertiser_id TEXT;
+
+ALTER TABLE kyc_verifications ADD COLUMN IF NOT EXISTS entity_type TEXT NOT NULL DEFAULT 'creator';
+ALTER TABLE kyc_verifications ADD COLUMN IF NOT EXISTS company_legal_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE kyc_verifications ADD COLUMN IF NOT EXISTS company_domain TEXT NOT NULL DEFAULT '';
+ALTER TABLE kyc_verifications ADD COLUMN IF NOT EXISTS corporate_email TEXT NOT NULL DEFAULT '';
+ALTER TABLE kyc_verifications ADD COLUMN IF NOT EXISTS commercial_reg_number TEXT NOT NULL DEFAULT '';
+ALTER TABLE kyc_verifications ADD COLUMN IF NOT EXISTS tax_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE kyc_verifications ADD COLUMN IF NOT EXISTS isrc_prefix TEXT NOT NULL DEFAULT '';
+ALTER TABLE kyc_verifications ADD COLUMN IF NOT EXISTS representative_role TEXT NOT NULL DEFAULT '';
+ALTER TABLE kyc_verifications ADD COLUMN IF NOT EXISTS verified_email TEXT NOT NULL DEFAULT '';
+ALTER TABLE kyc_verifications ADD COLUMN IF NOT EXISTS two_fa_method TEXT NOT NULL DEFAULT '';
+ALTER TABLE kyc_verifications ADD COLUMN IF NOT EXISTS two_fa_phone TEXT NOT NULL DEFAULT '';

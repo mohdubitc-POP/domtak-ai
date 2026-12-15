@@ -265,3 +265,62 @@ export function getStorageStatus() {
     gcsBucket: process.env.GCS_BUCKET_NAME || null
   };
 }
+
+/**
+ * Express middleware mounted right after `app.use('/uploads', express.static(UPLOADS_DIR))`.
+ * On Cloud Run (ephemeral disk), if a requested `/uploads/<path>` file is not on local disk,
+ * transparently streams it from `gs://<GCS_BUCKET_NAME>/uploads/<path>` with HTTP Range support
+ * so audio/video scrubbing and cover images work identically on localhost and GCP.
+ */
+export async function streamGcsUploadFallback(req, res, next) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  const bucketName = String(process.env.GCS_BUCKET_NAME || '').trim();
+  if (!bucketName) return next();
+
+  const relPath = decodeURIComponent(String(req.path || '')).replace(/^\/+/, '');
+  if (!relPath || relPath.includes('..')) return next();
+
+  const objectKey = `uploads/${relPath}`;
+  try {
+    const file = getGcsClient().bucket(bucketName).file(objectKey);
+    const [exists] = await file.exists();
+    if (!exists) return next();
+
+    const [meta] = await file.getMetadata();
+    const totalSize = Number(meta?.size || 0);
+    const contentType = meta?.contentType || guessContentType(relPath);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', edgeCacheControlForKey(objectKey));
+
+    if (req.method === 'HEAD') {
+      if (totalSize > 0) res.setHeader('Content-Length', String(totalSize));
+      return res.status(200).end();
+    }
+
+    const rangeHeader = req.headers.range;
+    if (rangeHeader && totalSize > 0) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader).trim());
+      if (m) {
+        const start = m[1] ? Number(m[1]) : 0;
+        const end = m[2] ? Math.min(Number(m[2]), totalSize - 1) : totalSize - 1;
+        if (start >= 0 && start <= end && end < totalSize) {
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+          res.setHeader('Content-Length', String(end - start + 1));
+          const stream = file.createReadStream({ start, end });
+          stream.on('error', () => { if (!res.headersSent) res.status(500).end(); });
+          return stream.pipe(res);
+        }
+      }
+    }
+
+    if (totalSize > 0) res.setHeader('Content-Length', String(totalSize));
+    const stream = file.createReadStream();
+    stream.on('error', () => { if (!res.headersSent) res.status(500).end(); });
+    return stream.pipe(res);
+  } catch (err) {
+    console.warn('[GCS /uploads fallback warning]:', err?.message || err);
+    return next();
+  }
+}
