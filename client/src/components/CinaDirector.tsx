@@ -1542,6 +1542,9 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    try {
+                      sessionStorage.removeItem('domtak_cina_open_project_id');
+                    } catch {}
                     setActiveProjectId('');
                     setBlueprint(null);
                     setBatch(null);

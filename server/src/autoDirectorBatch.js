@@ -524,6 +524,25 @@ function resolveLockedCharacterContext(characterArtistId) {
   }
 }
 
+/**
+ * Rule #1 (Calm Closed-Mouth First Frame):
+ * Strips "singing / open mouth / mid-song" from the STILL Start Keyframe (`fluxPrompt` ONLY)
+ * so Frame 0 starts naturally calm with lips gently closed — never gaping open waiting to speak.
+ * Does NOT touch `ltxPrompt` or the audio lip-sync pipeline!
+ */
+function enforceCalmClosedMouthStartFrame(fluxPrompt = '') {
+  let clean = String(fluxPrompt || '').trim();
+  if (!clean) return clean;
+  clean = clean
+    .replace(/\b(?:passionately\s+|expressively\s+|emotionally\s+)?(?:singing|mid-song|open\s+mouth|mouth\s+open|mouth\s+wide\s+open|shouting|belting)\b/gi, 'poised calmly')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!/lips\s+gently\s+closed/i.test(clean)) {
+    clean = `${clean.replace(/[.,;\s]+$/, '')}, with lips gently closed in a calm natural expression.`;
+  }
+  return clean;
+}
+
 function injectCharacterTrigger(prompt, triggerWord) {
   const clean = String(prompt || '').trim();
   if (!triggerWord) return clean;
@@ -612,7 +631,7 @@ export async function generateCinaStoryboardFrames({
     const kf = await generateCheckedKeyframe({
       projectId: previewId,
       sceneNum: Number(s.shotNumber || idx + 1),
-      fluxPrompt: injectCharacterTrigger(s.fluxPrompt || s.ltxPrompt, charCtx?.triggerWord),
+      fluxPrompt: enforceCalmClosedMouthStartFrame(injectCharacterTrigger(s.fluxPrompt || s.ltxPrompt, charCtx?.triggerWord)),
       ltxPrompt: injectCharacterTrigger(s.ltxPrompt || s.fluxPrompt, charCtx?.triggerWord),
       continuityLedger,
       aspectRatio,
@@ -858,13 +877,15 @@ export function startAutoDirectorBatch({
           const effectiveImage2 = preApprovedModalPath
             ? null
             : (landmarkModalPath || prevVisualModalPath || null);
-          const lockedFluxPrompt = injectCharacterTrigger(
-            charCtx?.refModalPath
-              ? landmarkModalPath
-                ? `the exact single person from image 1 alone in frame, with the exact iconic landmark architecture from image 2 clearly visible in the background, ${s.fluxPrompt || s.ltxPrompt}`
-                : `the exact single person from image 1 alone in frame, ${s.fluxPrompt || s.ltxPrompt}`
-              : (s.fluxPrompt || s.ltxPrompt),
-            charCtx?.triggerWord
+          const lockedFluxPrompt = enforceCalmClosedMouthStartFrame(
+            injectCharacterTrigger(
+              charCtx?.refModalPath
+                ? landmarkModalPath
+                  ? `the exact single person from image 1 alone in frame, with the exact iconic landmark architecture from image 2 clearly visible in the background, ${s.fluxPrompt || s.ltxPrompt}`
+                  : `the exact single person from image 1 alone in frame, ${s.fluxPrompt || s.ltxPrompt}`
+                : (s.fluxPrompt || s.ltxPrompt),
+              charCtx?.triggerWord
+            )
           );
           const lockedLtxPrompt = injectCharacterTrigger(
             !effectiveAudioPath
