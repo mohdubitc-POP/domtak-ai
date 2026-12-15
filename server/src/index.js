@@ -68,10 +68,12 @@ import {
 } from './visualizerStudio.js';
 import {
   deleteLyriaGeneration,
+  deleteLyriaGenerationCover,
   deleteLyriaStylePreset,
   generateLyria3Song,
   listLyriaGenerations,
   listLyriaStyles,
+  regenerateLyriaGenerationCover,
   saveLyriaStylePreset,
   updateLyriaStylePreset,
   updateLyriaGeneration
@@ -949,6 +951,27 @@ app.delete('/api/lyria/generations/:id', requireAuth, (req, res) => {
   res.json(deleteLyriaGeneration(req.params.id, UPLOADS_DIR));
 });
 
+app.delete('/api/lyria/generations/:id/cover', requireAuth, (req, res) => {
+  try {
+    const generation = deleteLyriaGenerationCover(req.params.id, UPLOADS_DIR);
+    res.json({ ok: true, generation });
+  } catch (err) {
+    res.status(404).json({ error: err?.message || 'Generated song not found' });
+  }
+});
+
+app.post('/api/lyria/generations/:id/cover/regenerate', requireAuth, async (req, res) => {
+  try {
+    const generation = await regenerateLyriaGenerationCover(req.params.id, {
+      customPrompt: req.body?.customPrompt || '',
+      uploadsRoot: UPLOADS_DIR
+    });
+    res.json({ ok: true, generation });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'تعذّر إعادة توليد الغلاف' });
+  }
+});
+
 // Abu Huroof (أبو الحروف) — 100% Pure Offline Arabic Phonetic Engine (ZERO Gemini, ZERO external deps)
 app.post('/api/lyria/abu-huroof', async (req, res) => {
   const lyrics = String(req.body?.lyrics || '');
@@ -1109,6 +1132,325 @@ app.post('/api/lyria/generate', requireAuth, async (req, res) => {
 // Smart Cover & Beat-Synced Equalizer Visualizer Studio (Creator All-in-One)
 app.get('/api/studio/cover-styles', (_req, res) => {
   res.json(getStudioCoverCatalogPayload());
+});
+
+// Unified Visual & Reference Studio (Scene @ref + Covers + Smart Arabic Typography Split)
+app.post('/api/studio/visual-reference', requireAuth, async (req, res) => {
+  const rawPrompt = String(req.body?.prompt || '').trim();
+  const aspectRatio = ['16:9', '9:16', '1:1'].includes(String(req.body?.aspectRatio))
+    ? String(req.body.aspectRatio)
+    : '16:9';
+  const purpose = String(req.body?.purpose || 'scene_ref');
+  if (!rawPrompt) {
+    return res.status(400).json({ error: 'يرجى كتابة وصف الصورة أو المشهد المطلوب.' });
+  }
+
+  try {
+    // 1. Smart Text Brain: splits user prompt into clean textless visualPrompt (for FLUX) + optional Arabic textOverlay JSON
+    let visualPrompt = `${rawPrompt}. Clean cinematic editorial composition, high detail, strictly no text, no letters, no Arabic script, no watermarks.`;
+    let textOverlay = null;
+
+    try {
+      let token = process.env.VERTEX_ACCESS_TOKEN || '';
+      if (!token) {
+        try {
+          const metaRes = await fetch(
+            'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
+            { headers: { 'Metadata-Flavor': 'Google' }, signal: AbortSignal.timeout(1200) }
+          );
+          if (metaRes.ok) {
+            const md = await metaRes.json();
+            if (md?.access_token) token = md.access_token;
+          }
+        } catch {}
+      }
+      if (!token) {
+        const { execSync } = await import('child_process');
+        token = execSync('gcloud auth print-access-token', { encoding: 'utf8' }).trim();
+      }
+      const gcpProject = process.env.GCP_PROJECT_ID || 'ubitcbro-domtak';
+      const geminiModel = process.env.VERTEX_GEMINI_FLASH_MODEL || 'gemini-3.8-flash';
+      const sys = [
+        'You are a Visual & Reference Art Director for an Arabic & Global film/music studio.',
+        'Read the user prompt (Arabic or English).',
+        '1. Build "visualPrompt": a rich, vivid English image generation prompt for FLUX (60-90 words). STRICTLY NO TEXT, NO LETTERS, NO ARABIC SCRIPT, NO WATERMARKS. If the user asked to write text on the image, leave clean calm negative space in the requested position (top/center/bottom) for programmatic typography overlay.',
+        '2. ONLY IF the user explicitly asked to write words/title/phrase on the image, fill "textOverlay": {"text":"exact phrase in original language","font":"diwani|ruqaa|kufi|amiri|tajawal","color":"#HEXCOLOR","position":"top|center|bottom"}. Otherwise set "textOverlay": null.',
+        'Return strict JSON only: {"visualPrompt":"...","textOverlay":null|{...}}'
+      ].join('\n');
+
+      const gRes = await fetch(
+        `https://aiplatform.googleapis.com/v1/projects/${gcpProject}/locations/global/publishers/google/models/${geminiModel}:generateContent`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: `${sys}\n\nPurpose: ${purpose}\nAspect Ratio: ${aspectRatio}\nUser Request: ${rawPrompt}` }] }],
+            generationConfig: { responseMimeType: 'application/json', temperature: 0.4 }
+          }),
+          signal: AbortSignal.timeout(8000)
+        }
+      );
+      if (gRes.ok) {
+        const gData = await gRes.json().catch(() => ({}));
+        const parsed = JSON.parse(gData?.candidates?.[0]?.content?.parts?.[0]?.text || '{}');
+        if (parsed?.visualPrompt && String(parsed.visualPrompt).trim().length > 15) {
+          visualPrompt = `${String(parsed.visualPrompt).trim()} Strictly no text, no letters, no Arabic script, no typography, no watermarks.`;
+        }
+        if (parsed?.textOverlay?.text) {
+          textOverlay = {
+            text: String(parsed.textOverlay.text).trim(),
+            font: ['diwani', 'ruqaa', 'kufi', 'amiri', 'tajawal'].includes(parsed.textOverlay.font)
+              ? parsed.textOverlay.font
+              : 'tajawal',
+            color: /^#[0-9a-fA-F]{3,8}$/.test(String(parsed.textOverlay.color || ''))
+              ? String(parsed.textOverlay.color)
+              : '#FACC15',
+            position: ['top', 'center', 'bottom'].includes(parsed.textOverlay.position)
+              ? parsed.textOverlay.position
+              : 'center'
+          };
+        }
+      }
+    } catch (aiErr) {
+      console.warn('[VisualRef] Prompt splitter fallback:', aiErr?.message);
+    }
+
+    const id = `vref-${uuidv4().slice(0, 8)}`;
+    let imageUrl = null;
+    let engineUsed = 'fal';
+
+    // 2. Primary: fal.ai FLUX Schnell (~2s, $0.003)
+    const falKey = String(process.env.FAL_API_KEY || getDecryptedSecret('FAL_API_KEY') || '').trim();
+    const falSize =
+      aspectRatio === '16:9' ? 'landscape_16_9' : aspectRatio === '9:16' ? 'portrait_16_9' : 'square_hd';
+    if (falKey) {
+      try {
+        const falRes = await fetch('https://fal.run/fal-ai/flux/schnell', {
+          method: 'POST',
+          headers: { Authorization: `Key ${falKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: visualPrompt,
+            image_size: falSize,
+            num_inference_steps: 4,
+            num_images: 1
+          }),
+          signal: AbortSignal.timeout(25000)
+        });
+        const falData = await falRes.json().catch(() => ({}));
+        const falUrl = falData?.images?.[0]?.url || '';
+        if (falRes.ok && falUrl) {
+          const dl = await fetch(falUrl);
+          if (dl.ok) {
+            const fname = `${id}.jpg`;
+            fs.writeFileSync(path.join(IMAGES_DIR, fname), Buffer.from(await dl.arrayBuffer()));
+            imageUrl = `/uploads/images/${fname}`;
+          }
+        }
+      } catch (e) {
+        console.warn('[VisualRef] fal.ai fallback to Modal:', e?.message);
+      }
+    }
+
+    // 3. Automatic Fallback: Our own Modal FLUX.1-dev engine
+    if (!imageUrl) {
+      engineUsed = 'modal';
+      const w = aspectRatio === '16:9' ? 1280 : aspectRatio === '9:16' ? 720 : 1024;
+      const h = aspectRatio === '16:9' ? 720 : aspectRatio === '9:16' ? 1280 : 1024;
+      const headers = { 'Content-Type': 'application/json' };
+      if (process.env.MODAL_ENGINE_API_KEY) headers['x-domtak-key'] = process.env.MODAL_ENGINE_API_KEY;
+      const subRes = await fetch(`${MODAL_ENGINE_URL}/image`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ prompt: visualPrompt, width: w, height: h, jobId: id })
+      });
+      const sub = await subRes.json().catch(() => ({}));
+      if (!subRes.ok || !sub?.modalCallId) {
+        throw new Error('تعذّر توليد الصورة حالياً.');
+      }
+      let outPath = null;
+      for (let i = 0; i < 45; i += 1) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const stRes = await fetch(`${MODAL_ENGINE_URL}/jobs/${encodeURIComponent(sub.modalCallId)}`, { headers });
+        const st = await stRes.json().catch(() => ({}));
+        if (st?.status === 'completed' && st?.result?.outputPath) {
+          outPath = st.result.outputPath;
+          break;
+        }
+        if (st?.status === 'failed') throw new Error(st?.error || 'Image generation failed');
+      }
+      if (!outPath) throw new Error('Image generation timed out');
+      const rel = String(outPath).replace(/^\/domtak_out\//, '');
+      const dl = await fetch(`${MODAL_ENGINE_URL}/files/${rel}`, { headers });
+      const fname = `${id}.png`;
+      fs.writeFileSync(path.join(IMAGES_DIR, fname), Buffer.from(await dl.arrayBuffer()));
+      imageUrl = `/uploads/images/${fname}`;
+    }
+
+    const createdAt = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const defaultTitle = rawPrompt.slice(0, 48) || `صورة مرجع ${id.slice(-4)}`;
+    const uid = req.authUser?.id || 'demo-creator';
+    db.prepare(`
+      INSERT INTO studio_visual_assets (
+        id, owner_user_id, title, image_url, aspect_ratio, prompt, text_overlay_json, pinned, expires_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+    `).run(
+      id,
+      uid,
+      defaultTitle,
+      imageUrl,
+      aspectRatio,
+      rawPrompt,
+      textOverlay ? JSON.stringify(textOverlay) : null,
+      expiresAt,
+      createdAt
+    );
+
+    return res.json({
+      ok: true,
+      id,
+      title: defaultTitle,
+      imageUrl,
+      aspectRatio,
+      purpose,
+      visualPrompt,
+      textOverlay,
+      pinned: false,
+      expiresAt,
+      engineUsed,
+      createdAt
+    });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Failed to generate visual reference' });
+  }
+});
+
+// List, Rename/Pin, and Delete Studio Visual & Reference Assets (with automatic 30-day expired draft cleanup)
+app.get('/api/studio/visual-references', (req, res) => {
+  try {
+    const nowIso = new Date().toISOString();
+    db.prepare('DELETE FROM studio_visual_assets WHERE pinned = 0 AND expires_at IS NOT NULL AND expires_at < ?').run(nowIso);
+  } catch {}
+  const rows = db
+    .prepare('SELECT * FROM studio_visual_assets ORDER BY pinned DESC, created_at DESC LIMIT 60')
+    .all();
+  res.json({
+    ok: true,
+    items: rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      imageUrl: r.image_url,
+      aspectRatio: r.aspect_ratio || '16:9',
+      prompt: r.prompt || '',
+      textOverlay: r.text_overlay_json ? (() => { try { return JSON.parse(r.text_overlay_json); } catch { return null; } })() : null,
+      pinned: Boolean(r.pinned),
+      expiresAt: r.expires_at || null,
+      createdAt: r.created_at
+    }))
+  });
+});
+
+// Direct User Photo Upload into Visual & Reference Library (supports multiple images, 30-day retention unless pinned)
+const visualRefUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
+app.post('/api/studio/visual-references/upload', requireAuth, visualRefUpload.array('images', 15), (req, res) => {
+  const files = req.files || [];
+  if (!files.length) return res.status(400).json({ error: 'يرجى اختيار صورة واحدة على الأقل للرفع.' });
+  const uid = req.authUser?.id || 'demo-creator';
+  const createdAt = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const inserted = [];
+
+  for (const f of files) {
+    if (!f?.buffer) continue;
+    const ext = (path.extname(f.originalname || '.png') || '.png').replace(/[^.a-zA-Z0-9]/g, '').toLowerCase() || '.png';
+    const id = `vref-${uuidv4().slice(0, 8)}`;
+    const fname = `${id}${ext}`;
+    fs.writeFileSync(path.join(IMAGES_DIR, fname), f.buffer);
+    const imageUrl = `/uploads/images/${fname}`;
+    const title = path.basename(f.originalname || fname, path.extname(f.originalname || fname)).slice(0, 60) || `مرجع ${id.slice(-4)}`;
+    db.prepare(`
+      INSERT INTO studio_visual_assets (
+        id, owner_user_id, title, image_url, aspect_ratio, prompt, text_overlay_json, pinned, expires_at, created_at
+      ) VALUES (?, ?, ?, ?, '16:9', '', NULL, 0, ?, ?)
+    `).run(id, uid, title, imageUrl, expiresAt, createdAt);
+    inserted.push({ id, title, imageUrl, aspectRatio: '16:9', prompt: '', textOverlay: null, pinned: false, expiresAt, createdAt });
+  }
+  res.status(201).json({ ok: true, items: inserted });
+});
+
+app.patch('/api/studio/visual-references/:id', requireAuth, (req, res) => {
+  const row = db.prepare('SELECT * FROM studio_visual_assets WHERE id = ?').get(String(req.params.id));
+  if (!row) return res.status(404).json({ error: 'Visual asset not found' });
+  const nextTitle = typeof req.body?.title === 'string' && req.body.title.trim() ? req.body.title.trim().slice(0, 80) : row.title;
+  const nextPinned = typeof req.body?.pinned === 'boolean' ? (req.body.pinned ? 1 : 0) : Number(row.pinned || 0);
+  db.prepare('UPDATE studio_visual_assets SET title = ?, pinned = ? WHERE id = ?').run(nextTitle, nextPinned, row.id);
+  res.json({ ok: true, id: row.id, title: nextTitle, pinned: Boolean(nextPinned) });
+});
+
+app.delete('/api/studio/visual-references/:id', requireAuth, (req, res) => {
+  const row = db.prepare('SELECT * FROM studio_visual_assets WHERE id = ?').get(String(req.params.id));
+  if (!row) return res.status(404).json({ error: 'Visual asset not found' });
+  db.prepare('DELETE FROM studio_visual_assets WHERE id = ?').run(row.id);
+  try {
+    const cleanRel = String(row.image_url || '').replace(/^\/uploads\//, '').replace(/^\/+/, '');
+    const fp = path.join(UPLOADS_DIR, cleanRel);
+    if (cleanRel.startsWith('images/') && fs.existsSync(fp)) fs.unlinkSync(fp);
+  } catch {}
+  res.json({ ok: true, deletedId: row.id });
+});
+
+// CINA Brain Text-Only Motion Prompt Enhancer (for Manual Shot Builder — zero images/audio sent!)
+app.post('/api/cina-director/enhance-prompt', requireAuth, async (req, res) => {
+  const raw = String(req.body?.prompt || '').trim();
+  if (!raw) return res.status(400).json({ error: 'اكتب فكرة المشهد أولاً.' });
+  try {
+    let token = process.env.VERTEX_ACCESS_TOKEN || '';
+    if (!token) {
+      try {
+        const metaRes = await fetch(
+          'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
+          { headers: { 'Metadata-Flavor': 'Google' }, signal: AbortSignal.timeout(1200) }
+        );
+        if (metaRes.ok) {
+          const md = await metaRes.json();
+          if (md?.access_token) token = md.access_token;
+        }
+      } catch {}
+    }
+    if (!token) {
+      const { execSync } = await import('child_process');
+      token = execSync('gcloud auth print-access-token', { encoding: 'utf8' }).trim();
+    }
+    const gcpProject = process.env.GCP_PROJECT_ID || 'ubitcbro-domtak';
+    const geminiModel = process.env.VERTEX_GEMINI_FLASH_MODEL || 'gemini-3.8-flash';
+    const gRes = await fetch(
+      `https://aiplatform.googleapis.com/v1/projects/${gcpProject}/locations/global/publishers/google/models/${geminiModel}:generateContent`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `You are CINA Director's cinematographer. Rewrite the creator's rough scene idea (Arabic or English) into ONE crisp, cinematic English video motion prompt (45-70 words) describing camera movement, lighting, framing, subject motion, and atmosphere. Positive visual description only, no explanations, plain text.\n\nScene Idea: ${raw}`
+                }
+              ]
+            }
+          ],
+          generationConfig: { temperature: 0.6, maxOutputTokens: 160 }
+        }),
+        signal: AbortSignal.timeout(8000)
+      }
+    );
+    const gData = await gRes.json().catch(() => ({}));
+    const enhanced = String(gData?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+    if (!gRes.ok || !enhanced) throw new Error('Prompt enhancement unavailable');
+    res.json({ ok: true, enhancedPrompt: enhanced });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Failed to enhance prompt' });
+  }
 });
 
 app.post('/api/studio/generate-cover', requireAuth, async (req, res) => {
@@ -6594,6 +6936,12 @@ app.patch('/api/artists/:id/voice/history/:itemId', (req, res) => {
 // CINA DIRECTOR HIERARCHICAL PROJECTS & EPISODES (Series / Music Video / Film)
 // ---------------------------------------------------------------------------
 function mapCinaProjectRow(r) {
+  let blueprint = null;
+  try {
+    blueprint = r.blueprint_json ? JSON.parse(r.blueprint_json) : null;
+  } catch {
+    blueprint = null;
+  }
   return {
     id: r.id,
     ownerArtistId: r.owner_artist_id || null,
@@ -6604,6 +6952,7 @@ function mapCinaProjectRow(r) {
     episodeTitle: r.episode_title || '',
     characterArtistId: r.character_artist_id || null,
     status: r.status || 'draft',
+    blueprint,
     createdAt: r.created_at,
     updatedAt: r.updated_at
   };
@@ -6664,22 +7013,35 @@ app.patch('/api/cina/projects/:id', (req, res) => {
   const episodeTitle = typeof req.body?.episodeTitle === 'string' ? req.body.episodeTitle.trim().slice(0, 120) : row.episode_title;
   const characterArtistId = req.body?.characterArtistId !== undefined ? (req.body.characterArtistId || null) : row.character_artist_id;
   const status = typeof req.body?.status === 'string' && req.body.status.trim() ? req.body.status.trim() : row.status;
+  const blueprintJson =
+    req.body?.blueprint !== undefined
+      ? req.body.blueprint
+        ? JSON.stringify(req.body.blueprint)
+        : null
+      : row.blueprint_json;
   const now = new Date().toISOString();
 
   db.prepare(`
     UPDATE cina_projects
-    SET title = ?, season_num = ?, episode_num = ?, episode_title = ?, character_artist_id = ?, status = ?, updated_at = ?
+    SET title = ?, season_num = ?, episode_num = ?, episode_title = ?, character_artist_id = ?, status = ?, blueprint_json = ?, updated_at = ?
     WHERE id = ?
-  `).run(title, seasonNum, episodeNum, episodeTitle, characterArtistId, status, now, row.id);
+  `).run(title, seasonNum, episodeNum, episodeTitle, characterArtistId, status, blueprintJson, now, row.id);
 
   const updated = db.prepare('SELECT * FROM cina_projects WHERE id = ?').get(row.id);
   res.json({ ok: true, project: mapCinaProjectRow(updated) });
 });
 
 app.delete('/api/cina/projects/:id', (req, res) => {
-  const row = db.prepare('SELECT id FROM cina_projects WHERE id = ?').get(req.params.id);
+  const row = db.prepare('SELECT id, title FROM cina_projects WHERE id = ?').get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Project not found' });
   db.prepare('DELETE FROM cina_projects WHERE id = ?').run(row.id);
+  try {
+    db.prepare('DELETE FROM cina_batches WHERE title_ar = ? OR title_en = ?').run(row.title, row.title);
+    db.prepare('DELETE FROM studio_audio_assets WHERE project_id = ?').run(row.id);
+    db.prepare('DELETE FROM cina_chat_messages WHERE project_id = ?').run(row.id);
+  } catch {
+    // non-fatal cleanup
+  }
   res.json({ ok: true, deletedId: row.id });
 });
 

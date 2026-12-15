@@ -4,7 +4,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from './db.js';
-import { planAutoDirectorBatchWithGemini } from './vertexBrain.js';
+import { callVertexGemini, planAutoDirectorBatchWithGemini } from './vertexBrain.js';
 import { MODAL_ENGINE_URL, generateCheckedKeyframe, getRenderJob, startSceneRenderJob, uploadAssetToModal } from './modalBridge.js';
 import { uploadToEdgeStorage } from './storage.js';
 import { transcodeAndPublishHlsToEdge } from './hls.js';
@@ -84,6 +84,28 @@ function persistBatch(batch) {
     );
   } catch (err) {
     console.warn('[CINA] Failed to persist batch to DB:', err?.message);
+  }
+}
+
+/**
+ * Measures mean volume (dB) of a sliced Lead Vocal WAV using offline FFmpeg `volumedetect` (~50ms).
+ * Returns true if actual lead singing/speech is present (mean_volume > -38 dB), false if instrumental silence.
+ */
+async function hasActiveVocalsInWav(wavPath) {
+  if (!wavPath || !fs.existsSync(wavPath)) return false;
+  try {
+    const { stderr } = await execFileAsync('ffmpeg', [
+      '-i', wavPath,
+      '-af', 'volumedetect',
+      '-f', 'null',
+      '-'
+    ]);
+    const m = String(stderr || '').match(/mean_volume:\s*([-\d.]+)\s*dB/i);
+    if (!m) return true;
+    const meanDb = parseFloat(m[1]);
+    return Number.isFinite(meanDb) && meanDb > -38;
+  } catch {
+    return true;
   }
 }
 
@@ -189,6 +211,111 @@ export async function ingestAutoDirectorPack({ files = [], uploadsDir, userId = 
   };
 }
 
+/**
+ * Attaches split Vocals (for ultra-accurate lip-sync) and/or Instrumental (for final HD video master)
+ * to an existing or newly created CINA pack. When both stems are present, automatically mixes them
+ * offline via FFmpeg into a clean master_mix.wav for the final stitch!
+ */
+export async function attachCinaAudioStems({
+  packId = null,
+  vocalsFile = null,
+  instrumentalFile = null,
+  uploadsDir,
+  userId = 'demo-creator'
+}) {
+  let pack = packId ? getAutoDirectorPack(packId) : null;
+  if (!pack) {
+    const newPackId = `pack-${uuidv4().slice(0, 8)}`;
+    const packDir = path.join(uploadsDir, 'autodirector', newPackId);
+    fs.mkdirSync(packDir, { recursive: true });
+    pack = {
+      packId: newPackId,
+      userId,
+      packDir,
+      assets: [],
+      audioAsset: null,
+      promptsText: '',
+      createdAt: new Date().toISOString()
+    };
+  }
+  fs.mkdirSync(pack.packDir, { recursive: true });
+
+  const prev = pack.audioAsset || {};
+  let vocalsLocalPath = prev.vocalsLocalPath || null;
+  let vocalsPublicUrl = prev.vocalsPublicUrl || null;
+  let vocalsFilename = prev.vocalsFilename || null;
+  let instrumentalLocalPath = prev.instrumentalLocalPath || null;
+  let instrumentalPublicUrl = prev.instrumentalPublicUrl || null;
+  let instrumentalFilename = prev.instrumentalFilename || null;
+
+  if (vocalsFile?.buffer) {
+    const ext = (path.extname(vocalsFile.originalname || '.wav') || '.wav').toLowerCase();
+    const fname = `stem_vocals_${Date.now()}${ext}`;
+    const dest = path.join(pack.packDir, fname);
+    fs.writeFileSync(dest, vocalsFile.buffer);
+    vocalsLocalPath = dest;
+    vocalsPublicUrl = `/uploads/autodirector/${pack.packId}/${fname}`;
+    vocalsFilename = vocalsFile.originalname || fname;
+  }
+
+  if (instrumentalFile?.buffer) {
+    const ext = (path.extname(instrumentalFile.originalname || '.wav') || '.wav').toLowerCase();
+    const fname = `stem_instrumental_${Date.now()}${ext}`;
+    const dest = path.join(pack.packDir, fname);
+    fs.writeFileSync(dest, instrumentalFile.buffer);
+    instrumentalLocalPath = dest;
+    instrumentalPublicUrl = `/uploads/autodirector/${pack.packId}/${fname}`;
+    instrumentalFilename = instrumentalFile.originalname || fname;
+  }
+
+  let masterLocalPath = prev.localPath || vocalsLocalPath || instrumentalLocalPath;
+  let masterPublicUrl = prev.publicUrl || vocalsPublicUrl || instrumentalPublicUrl;
+  let masterFilename = prev.filename || vocalsFilename || instrumentalFilename;
+
+  if (vocalsLocalPath && instrumentalLocalPath && fs.existsSync(vocalsLocalPath) && fs.existsSync(instrumentalLocalPath)) {
+    const mixName = `master_mix_${Date.now()}.wav`;
+    const mixDest = path.join(pack.packDir, mixName);
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-i', vocalsLocalPath,
+      '-i', instrumentalLocalPath,
+      '-filter_complex', 'amix=inputs=2:duration=longest:dropout_transition=0:normalize=0',
+      '-ar', '48000',
+      '-ac', '2',
+      mixDest
+    ]);
+    masterLocalPath = mixDest;
+    masterPublicUrl = `/uploads/autodirector/${pack.packId}/${mixName}`;
+    masterFilename = `Master Mix (${vocalsFilename} + ${instrumentalFilename})`;
+  }
+
+  pack.audioAsset = {
+    filename: masterFilename,
+    publicUrl: masterPublicUrl,
+    localPath: masterLocalPath,
+    vocalsFilename,
+    vocalsPublicUrl,
+    vocalsLocalPath,
+    instrumentalFilename,
+    instrumentalPublicUrl,
+    instrumentalLocalPath
+  };
+  autoPacks.set(pack.packId, pack);
+  persistPack(pack);
+
+  return {
+    packId: pack.packId,
+    audioAsset: {
+      filename: masterFilename,
+      publicUrl: masterPublicUrl,
+      vocalsFilename,
+      vocalsPublicUrl,
+      instrumentalFilename,
+      instrumentalPublicUrl
+    }
+  };
+}
+
 export function getAutoDirectorPack(packId) {
   if (!packId) return null;
   if (autoPacks.has(packId)) return autoPacks.get(packId);
@@ -262,10 +389,21 @@ export async function generateAutoDirectorBlueprint({
   aspectRatio = '16:9',
   promptsText = '',
   customRulesPath = '',
-  customRulesText = ''
+  customRulesText = '',
+  characterArtistId = null
 }) {
   const pack = packId ? getAutoDirectorPack(packId) : null;
-  const assets = pack?.assets || [];
+  const charCtx = resolveLockedCharacterContext(characterArtistId);
+  const assets = [...(pack?.assets || [])];
+  // Universal Locked-Character Awareness: if ANY locked character is selected and no manual ref image was uploaded,
+  // expose `@ref_1` to CINA's brain so it knows to preserve the exact locked character face & outfit from image 1!
+  if (charCtx?.refModalPath && assets.length === 0) {
+    assets.push({
+      tag: '@ref_1',
+      filename: 'Locked Solo Character Portrait — preserve the exact single performer, exact gender, exact face, hair, and outfit verbatim from image 1 (solo subject alone in frame)',
+      publicUrl: `/api/modal/files/${String(charCtx.refModalPath).replace(/^\/domtak_out\//, '')}`
+    });
+  }
   const combinedPrompts = promptsText || pack?.promptsText || '';
 
   let mergedCustomRules = String(customRulesText || '').trim();
@@ -354,7 +492,10 @@ export async function generateAutoDirectorBlueprint({
 function resolveLockedCharacterContext(characterArtistId) {
   if (!characterArtistId) return null;
   try {
-    const artist = db.prepare('SELECT id, name, lora_path, voice_capsule_path, voice_ref_modal_path FROM artists WHERE id = ?').get(String(characterArtistId));
+    // Support comma-separated multi-cast IDs by resolving the primary locked character
+    const primaryId = String(characterArtistId).split(',').map((s) => s.trim()).filter(Boolean)[0];
+    if (!primaryId) return null;
+    const artist = db.prepare('SELECT id, name, lora_path, voice_capsule_path, voice_ref_modal_path FROM artists WHERE id = ?').get(primaryId);
     if (!artist) return null;
     const latestJob = db
       .prepare('SELECT trigger_token, angle_sheet_json FROM character_lora_jobs WHERE artist_id = ? ORDER BY updated_at DESC LIMIT 1')
@@ -388,6 +529,60 @@ function injectCharacterTrigger(prompt, triggerWord) {
   if (!triggerWord) return clean;
   if (clean.toLowerCase().includes(triggerWord.toLowerCase())) return clean;
   return `${triggerWord}, ${clean}`;
+}
+
+/**
+ * Universal Real-Landmark Reference Resolver ($0.00):
+ * Detects if the shots/brief mention a real iconic landmark (e.g. Kingdom Centre Riyadh, Burj Khalifa, Petra, Pyramids, Eiffel Tower...),
+ * fetches its official Wikipedia lead photo once, and uploads it to Modal as `image 2` so FLUX.2-klein renders the REAL landmark!
+ */
+async function resolveLandmarkModalPath(combinedText = '', uploadsDir) {
+  const clean = String(combinedText || '').trim();
+  if (!clean) return null;
+  try {
+    const res = await callVertexGemini({
+      model: process.env.VERTEX_GEMINI_FLASH_MODEL || 'gemini-3.8-flash',
+      location: 'global',
+      systemInstruction:
+        'If this film brief/prompt explicitly requests a specific real-world famous architectural landmark or monument (e.g. Kingdom Centre in Riyadh, Burj Khalifa, Petra, Great Pyramid of Giza, Eiffel Tower, Burj Al Arab, Al-Faisaliah Center), return ONLY its exact English Wikipedia article title (with underscores, e.g. "Kingdom_Centre", "Burj_Khalifa", "Petra"). If no specific real landmark is requested, return "NONE". Return plain text only.',
+      parts: [{ text: clean.slice(0, 1200) }],
+      responseMimeType: 'text/plain',
+      temperature: 0.0,
+      thinkingBudget: 0
+    });
+    const wikiTitle = String(res || '').trim().replace(/^["'`]|["'`]$/g, '').replace(/\s+/g, '_');
+    if (!wikiTitle || wikiTitle.toUpperCase() === 'NONE' || wikiTitle.length > 80) return null;
+
+    const summaryResp = await fetch(
+      `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(wikiTitle)}`,
+      { headers: { 'User-Agent': 'DomTakStudio/1.0 (https://domtak.ai)' }, signal: AbortSignal.timeout(8000) }
+    );
+    if (!summaryResp.ok) return null;
+    const summary = await summaryResp.json().catch(() => ({}));
+    const imgUrl = summary?.originalimage?.source || summary?.thumbnail?.source || '';
+    if (!imgUrl) return null;
+
+    const imgResp = await fetch(imgUrl, {
+      headers: { 'User-Agent': 'DomTakStudio/1.0 (https://domtak.ai)' },
+      signal: AbortSignal.timeout(12000)
+    });
+    if (!imgResp.ok) return null;
+    const buf = Buffer.from(await imgResp.arrayBuffer());
+    if (buf.length < 4096) return null;
+
+    const lmDir = path.join(uploadsDir, 'landmarks');
+    fs.mkdirSync(lmDir, { recursive: true });
+    const safeName = `${wikiTitle.replace(/[^a-zA-Z0-9_-]/g, '_')}.jpg`;
+    const localPath = path.join(lmDir, safeName);
+    fs.writeFileSync(localPath, buf);
+
+    const up = await uploadAssetToModal({ localFilePath: localPath, filename: safeName });
+    console.log(`[CINA] Auto-resolved real landmark reference (${wikiTitle}) -> ${up.path}`);
+    return up.path || null;
+  } catch (err) {
+    console.warn('[CINA] Landmark auto-ref skipped:', err?.message);
+    return null;
+  }
 }
 
 export async function generateCinaStoryboardFrames({
@@ -484,6 +679,7 @@ export async function regenerateSingleCinaFrame({
  */
 export function startAutoDirectorBatch({
   packId,
+  projectId = null,
   userId = 'demo-creator',
   titleAr = '',
   titleEn = '',
@@ -491,6 +687,7 @@ export function startAutoDirectorBatch({
   shots = [],
   aspectRatio = '16:9',
   characterArtistId = null,
+  scoreAudioId = null,
   uploadsDir,
   onBatchFailed
 }) {
@@ -562,34 +759,50 @@ export function startAutoDirectorBatch({
 
       const hasAudio = Boolean(pack?.audioAsset?.localPath && fs.existsSync(pack.audioAsset.localPath));
 
-      // 1) Prepare exact per-shot WAV slices (works for MP3, M4A, WAV — zero lip-sync drift!)
+      // 1) Prepare exact per-shot WAV slices + Offline FFmpeg Lead-Vocal Energy Detection!
+      //    When the creator uploaded separated Lead Vocals (`vocalsLocalPath`), ALWAYS slice from Lead Vocals
+      //    and measure dB energy per shot so lip-sync is 100% deterministic (ZERO chorus bleeding, ZERO foreign songs!).
+      const hasSeparatedVocals = Boolean(pack?.audioAsset?.vocalsLocalPath && fs.existsSync(pack.audioAsset.vocalsLocalPath));
       const slicedAudioPaths = [];
+      const shotHasActiveVocal = [];
       for (let idx = 0; idx < normalizedShots.length; idx += 1) {
         const s = normalizedShots[idx];
         let shotWavPath = null;
+        let activeVocal = Boolean(s.isLipSync);
         if (hasAudio) {
           const outWav = path.join(outDir, `shot_${s.shotNumber}_audio.wav`);
           try {
+            const lipSyncSource = hasSeparatedVocals ? pack.audioAsset.vocalsLocalPath : pack.audioAsset.localPath;
             shotWavPath = await sliceAudioForShot({
-              audioPath: pack.audioAsset.localPath,
+              audioPath: lipSyncSource,
               startSec: s.audioStartSec,
               durationSec: s.durationSec,
               outPath: outWav,
-              normalizeForLipSync: Boolean(s.isLipSync)
+              normalizeForLipSync: true
             });
+            if (hasSeparatedVocals && shotWavPath) {
+              activeVocal = await hasActiveVocalsInWav(shotWavPath);
+              s.isLipSync = activeVocal;
+              if (batch.shots[idx]) batch.shots[idx].isLipSync = activeVocal;
+            }
           } catch (sliceErr) {
             console.warn(`[CINA] Audio slice failed for shot #${s.shotNumber}:`, sliceErr?.message);
           }
         }
         slicedAudioPaths.push(shotWavPath);
+        shotHasActiveVocal.push(activeVocal);
       }
+
+      // 1b) Auto-resolve real-world landmark photo (`image 2`) if shots mention an iconic monument (e.g. Kingdom Tower Riyadh)
+      const combinedShotText = `${titleAr || ''} ${titleEn || ''} ${normalizedShots.map((s) => `${s.cameraLabelAr || ''} ${s.fluxPrompt || ''}`).join(' ')}`;
+      const landmarkModalPath = await resolveLandmarkModalPath(combinedShotText, uploadsDir);
 
       // 2) Group shots into continuous chains:
       //    - Every `new_angle` starts a chain that runs IN PARALLEL with other chains.
       //    - Any `continue_seamless` waits for its predecessor, extracts its exact last frame via FFmpeg,
       //      uploads it to Modal, and continues pixel-for-pixel with ZERO jump-cut!
       batch.stage = 'rendering_shots';
-      batch.stageLabelAr = `جاري إخراج وتوليد ${normalizedShots.length} مشاهد على Modal H100 (مع تواصل الفريمات وقفل الصوت)...`;
+      batch.stageLabelAr = `جاري إخراج وتصوير ${normalizedShots.length} مشاهد متزامنة مع الصوت...`;
       batch.progress = 14;
       persistBatch(batch);
 
@@ -618,7 +831,7 @@ export function startAutoDirectorBatch({
           const doneCount = batch.shots.filter((x) => x.status === 'completed').length;
           const totalPct = batch.shots.reduce((acc, x) => acc + (x.progress || 0), 0);
           batch.progress = Math.min(88, Math.round(totalPct / Math.max(1, batch.shots.length)));
-          batch.stageLabelAr = `تم إنجاز ${doneCount} / ${batch.shots.length} مشاهد على Modal H100...`;
+          batch.stageLabelAr = `تم إنجاز ${doneCount} / ${batch.shots.length} مشاهد...`;
           persistBatch(batch);
 
           if (j.status === 'completed' || j.status === 'failed') return j;
@@ -633,19 +846,46 @@ export function startAutoDirectorBatch({
           // Prefer client-approved Stage-3 keyframe if present (zero surprises!), or chained last-frame!
           const preApprovedModalPath = chainedModalImagePath || s.modalImagePath || null;
           const prevVisualModalPath = idx > 0 ? (normalizedShots[idx - 1]?.modalImagePath || null) : null;
+          const isMusicFormat = format === 'music_video' || format === 'live_concert';
+          const isRealVocalShot = Boolean(shotHasActiveVocal[idx]);
+          // Deterministic Lip-Sync Rule:
+          // - If separated Lead Vocals are active in this shot (mean_volume > -38 dB), send ONLY the Lead Vocal WAV slice!
+          // - If separated Lead Vocals are silent in this shot (instrumental break), send NO vocal audio & lock lips closed!
+          // - If no separated vocals were uploaded in a music_video, send the song slice so LTX never hallucinates foreign songs.
+          const effectiveAudioPath = hasSeparatedVocals
+            ? (isRealVocalShot ? (slicedAudioPaths[idx] || null) : null)
+            : ((s.isLipSync || isMusicFormat) && slicedAudioPaths[idx] ? slicedAudioPaths[idx] : null);
+          const effectiveImage2 = preApprovedModalPath
+            ? null
+            : (landmarkModalPath || prevVisualModalPath || null);
+          const lockedFluxPrompt = injectCharacterTrigger(
+            charCtx?.refModalPath
+              ? landmarkModalPath
+                ? `the exact single person from image 1 alone in frame, with the exact iconic landmark architecture from image 2 clearly visible in the background, ${s.fluxPrompt || s.ltxPrompt}`
+                : `the exact single person from image 1 alone in frame, ${s.fluxPrompt || s.ltxPrompt}`
+              : (s.fluxPrompt || s.ltxPrompt),
+            charCtx?.triggerWord
+          );
+          const lockedLtxPrompt = injectCharacterTrigger(
+            !effectiveAudioPath
+              ? `${s.ltxPrompt || s.fluxPrompt}. Silent atmospheric cinematic shot with lips gently closed, calm breathing, zero speech, zero singing.`
+              : (s.ltxPrompt || s.fluxPrompt),
+            charCtx?.triggerWord
+          );
           const job = startSceneRenderJob({
             projectId: batchId,
             sceneNum: s.shotNumber,
             mode: 'video',
-            fluxPrompt: injectCharacterTrigger(s.fluxPrompt || s.ltxPrompt, charCtx?.triggerWord),
-            endFluxPrompt: s.isLipSync ? '' : injectCharacterTrigger(s.endFluxPrompt || '', charCtx?.triggerWord),
-            ltxPrompt: injectCharacterTrigger(s.ltxPrompt || s.fluxPrompt, charCtx?.triggerWord),
+            fluxPrompt: lockedFluxPrompt,
+            endFluxPrompt: effectiveAudioPath ? '' : injectCharacterTrigger(s.endFluxPrompt || '', charCtx?.triggerWord),
+            ltxPrompt: lockedLtxPrompt,
             aspectRatio,
             durationSeconds: s.durationSec,
             refImageLocalPath: preApprovedModalPath ? null : (refAsset?.localPath || null),
-            prevShotModalImagePath: preApprovedModalPath ? null : (prevVisualModalPath || charCtx?.refModalPath || null),
+            existingRefModalPath: preApprovedModalPath ? null : (refAsset?.localPath ? null : (charCtx?.refModalPath || null)),
+            prevShotModalImagePath: effectiveImage2,
             existingModalImagePath: preApprovedModalPath,
-            audioLocalPath: s.isLipSync ? (slicedAudioPaths[idx] || null) : null,
+            audioLocalPath: effectiveAudioPath,
             loraPath: charCtx?.loraPath || null,
             loraStrength: 0.65
           });
@@ -745,16 +985,113 @@ export function startAutoDirectorBatch({
         rawMaster
       ]);
 
-      if (hasAudio) {
+      // 3-Track Cinema Audio Mixer (Track 1: Main Song/Vocals + Track 2: Film/Series Soundtrack + Track 3: Per-Shot SFX)
+      const audioInputs = []; // { path, delayMs, volume, loop }
+      const mainAudioPath = hasAudio && pack?.audioAsset?.localPath && fs.existsSync(pack.audioAsset.localPath)
+        ? pack.audioAsset.localPath
+        : null;
+      if (mainAudioPath) {
+        audioInputs.push({ path: mainAudioPath, delayMs: 0, volume: 1.0, loop: false });
+      }
+
+      // Resolve project-level Soundtrack (Score) if selected or attached to projectId
+      let scoreRow = null;
+      try {
+        if (scoreAudioId) {
+          scoreRow = db.prepare('SELECT * FROM studio_audio_assets WHERE id = ?').get(String(scoreAudioId));
+        } else if (projectId) {
+          scoreRow = db
+            .prepare("SELECT * FROM studio_audio_assets WHERE project_id = ? AND asset_type = 'score' AND scope = 'project' ORDER BY pinned DESC, created_at DESC LIMIT 1")
+            .get(String(projectId));
+        }
+      } catch {
+        // non-fatal
+      }
+      if (scoreRow?.local_path && fs.existsSync(scoreRow.local_path)) {
+        const scoreVol = mainAudioPath ? Math.min(0.35, Number(scoreRow.volume ?? 0.32)) : Math.max(0.25, Number(scoreRow.volume ?? 0.75));
+        audioInputs.push({ path: scoreRow.local_path, delayMs: 0, volume: scoreVol, loop: true });
+      }
+
+      // Resolve per-shot SFX & scene-level scores (from shot.sfxCues OR DB studio_audio_assets for this project)
+      let dbSceneAudio = [];
+      try {
+        if (projectId) {
+          dbSceneAudio = db
+            .prepare("SELECT * FROM studio_audio_assets WHERE project_id = ? AND shot_number IS NOT NULL")
+            .all(String(projectId));
+        }
+      } catch {
+        // non-fatal
+      }
+      let shotStartCursorSec = 0;
+      const seenSfxPaths = new Set();
+      for (const sh of completedShots) {
+        const inlineCues = Array.isArray(sh.sfxCues) ? sh.sfxCues : [];
+        for (const cue of inlineCues) {
+          const lp = cue?.localPath || (cue?.audioUrl ? path.join(uploadsDir, String(cue.audioUrl).replace(/^\/uploads\//, '')) : '');
+          if (lp && fs.existsSync(lp)) {
+            const delayMs = Math.max(0, Math.round((shotStartCursorSec + Number(cue.startOffsetSec || 0)) * 1000));
+            const key = `${lp}@${delayMs}`;
+            if (!seenSfxPaths.has(key)) {
+              seenSfxPaths.add(key);
+              audioInputs.push({ path: lp, delayMs, volume: Math.max(0.1, Math.min(1.5, Number(cue.volume ?? 0.85))), loop: false });
+            }
+          }
+        }
+        const matchedDb = dbSceneAudio.filter((r) => Number(r.shot_number) === Number(sh.shotNumber));
+        for (const r of matchedDb) {
+          if (r.local_path && fs.existsSync(r.local_path)) {
+            const delayMs = Math.max(0, Math.round((shotStartCursorSec + Number(r.start_offset_sec || 0)) * 1000));
+            const key = `${r.local_path}@${delayMs}`;
+            if (!seenSfxPaths.has(key)) {
+              seenSfxPaths.add(key);
+              audioInputs.push({ path: r.local_path, delayMs, volume: Math.max(0.1, Math.min(1.5, Number(r.volume ?? 0.85))), loop: false });
+            }
+          }
+        }
+        shotStartCursorSec += Math.max(2, Number(sh.durationSec || 6));
+      }
+
+      if (audioInputs.length === 1 && audioInputs[0].delayMs === 0 && !audioInputs[0].loop && audioInputs[0].volume === 1.0) {
         await execFileAsync('ffmpeg', [
           '-y',
           '-i', rawMaster,
-          '-i', pack.audioAsset.localPath,
+          '-i', audioInputs[0].path,
           '-map', '0:v:0', '-map', '1:a:0',
           '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
           '-shortest',
           finalMaster
         ]);
+      } else if (audioInputs.length >= 1) {
+        const ffArgs = ['-y', '-i', rawMaster];
+        const filterParts = [];
+        const mixLabels = [];
+        audioInputs.forEach((inp, idx) => {
+          if (inp.loop) ffArgs.push('-stream_loop', '-1');
+          ffArgs.push('-i', inp.path);
+          const inIdx = idx + 1;
+          const label = `a${idx}`;
+          const chain = [];
+          if (inp.delayMs > 0) chain.push(`adelay=${inp.delayMs}|${inp.delayMs}`);
+          chain.push(`volume=${inp.volume.toFixed(2)}`);
+          filterParts.push(`[${inIdx}:a]${chain.join(',')}[${label}]`);
+          mixLabels.push(`[${label}]`);
+        });
+        if (mixLabels.length === 1) {
+          filterParts.push(`${mixLabels[0]}anull[aout]`);
+        } else {
+          filterParts.push(`${mixLabels.join('')}amix=inputs=${mixLabels.length}:duration=longest:dropout_transition=2:normalize=0[aout]`);
+        }
+        ffArgs.push(
+          '-filter_complex', filterParts.join(';'),
+          '-map', '0:v:0',
+          '-map', '[aout]',
+          '-c:v', 'copy',
+          '-c:a', 'aac', '-b:a', '192k',
+          '-shortest',
+          finalMaster
+        );
+        await execFileAsync('ffmpeg', ffArgs);
       } else {
         fs.renameSync(rawMaster, finalMaster);
       }

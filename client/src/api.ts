@@ -622,6 +622,7 @@ export interface CinaProject {
   episodeTitle: string;
   characterArtistId?: string | null;
   status: string;
+  blueprint?: any;
   createdAt: string;
   updatedAt: string;
 }

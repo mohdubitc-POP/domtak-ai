@@ -28,6 +28,7 @@ import {
   Edit3,
   Disc3,
   Music2,
+  ImagePlus,
   Flame,
   Wand2,
   Bell
@@ -38,6 +39,7 @@ import type { Lang } from '../i18n';
 import { StudioSeriesTaksManager } from './StudioSeriesTaksManager';
 import { CreatorFinanceSecurityHub } from './CreatorFinanceSecurityHub';
 import { CinaDirector } from './CinaDirector';
+import { VisualReferenceStudio } from './VisualReferenceStudio';
 import { CharacterLoraStudio } from './CharacterLoraStudio';
 import { StudioContentCommentsHub } from './StudioContentCommentsHub';
 import { StudioTeamBrandingHub } from './StudioTeamBrandingHub';
@@ -125,7 +127,8 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
   const [createMode, setCreateMode] = useState<'single' | 'album' | 'tak'>('single');
   const [pendingAlbumSong, setPendingAlbumSong] = useState<LibrarySongPayload | null>(null);
   const [pendingCinaSong, setPendingCinaSong] = useState<LibrarySongPayload | null>(null);
-  const [cinaSubTab, setCinaSubTab] = useState<'character' | 'lyria' | 'director'>('character');
+  const [cinaSubTab, setCinaSubTab] = useState<'character' | 'lyria' | 'visuals' | 'director'>('character');
+  const [pendingCinaRefFile, setPendingCinaRefFile] = useState<{ file: File; label: string } | null>(null);
   const [financeProfileSubTab, setFinanceProfileSubTab] = useState<'finance' | 'profile'>('finance');
   const [studioHubSubTab, setStudioHubSubTab] = useState<'roster' | 'series'>('roster');
   const myStudio = currentUser?.artistId ? artists.find((a) => a.id === currentUser.artistId) || null : null;
@@ -1120,6 +1123,18 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setCinaSubTab('visuals')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-2 ${
+                cinaSubTab === 'visuals'
+                  ? 'bg-violet-600 text-white border-violet-500'
+                  : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-600'
+              }`}
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span>{ar ? 'الصور والمراجع' : 'Images & References'}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setCinaSubTab('director')}
               className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-2 ${
                 cinaSubTab === 'director'
@@ -1133,6 +1148,17 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
             </button>
           </div>
 
+          {cinaSubTab === 'visuals' && (
+            <VisualReferenceStudio
+              lang={lang}
+              onSendRefToCina={(file, label) => {
+                setPendingCinaRefFile({ file, label });
+                setCinaSubTab('director');
+                setStudioTab('cina');
+              }}
+            />
+          )}
+
           {cinaSubTab === 'director' && (
             <div className="space-y-6">
               <CinaDirector
@@ -1142,6 +1168,8 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
                 activeArtistId={activeStudioArtistId}
                 preloadedAudio={pendingCinaSong}
                 onConsumePreloadedAudio={() => setPendingCinaSong(null)}
+                preloadedRefFile={pendingCinaRefFile}
+                onConsumePreloadedRefFile={() => setPendingCinaRefFile(null)}
               />
             </div>
           )}

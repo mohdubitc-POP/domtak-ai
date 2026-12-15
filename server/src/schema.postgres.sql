@@ -701,3 +701,51 @@ CREATE TABLE IF NOT EXISTS lyria_song_generations (
   error_message TEXT,
   created_at TEXT NOT NULL
 );
+
+-- 47. Studio Visual & Reference Assets Vault (30-Day Draft Auto-Expiry Unless Pinned)
+CREATE TABLE IF NOT EXISTS studio_visual_assets (
+  id TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL DEFAULT 'demo-creator',
+  title TEXT NOT NULL,
+  image_url TEXT NOT NULL,
+  aspect_ratio TEXT NOT NULL DEFAULT '16:9',
+  prompt TEXT NOT NULL DEFAULT '',
+  text_overlay_json TEXT,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+-- 48. CINA Cinema Audio Assets Vault (Film/Series/Scene Soundtracks & Foley SFX)
+CREATE TABLE IF NOT EXISTS studio_audio_assets (
+  id TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL DEFAULT 'demo-creator',
+  project_id TEXT,
+  asset_type TEXT NOT NULL DEFAULT 'sfx',
+  scope TEXT NOT NULL DEFAULT 'scene',
+  shot_number INTEGER,
+  title TEXT NOT NULL,
+  prompt TEXT NOT NULL DEFAULT '',
+  mood TEXT NOT NULL DEFAULT '',
+  audio_url TEXT NOT NULL,
+  local_path TEXT,
+  duration_sec REAL NOT NULL DEFAULT 5,
+  start_offset_sec REAL NOT NULL DEFAULT 0,
+  volume REAL NOT NULL DEFAULT 0.8,
+  engine TEXT NOT NULL DEFAULT 'fal-sfx',
+  pinned INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+-- 49. Unified CINA Conversational Workspace Chat History
+CREATE TABLE IF NOT EXISTS cina_chat_messages (
+  id TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL DEFAULT 'demo-creator',
+  project_id TEXT,
+  role TEXT NOT NULL,
+  text TEXT NOT NULL,
+  voice_url TEXT,
+  actions_json TEXT,
+  attachments_json TEXT,
+  created_at TEXT NOT NULL
+);

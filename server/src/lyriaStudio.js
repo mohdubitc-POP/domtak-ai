@@ -448,36 +448,42 @@ async function buildSmartCoverPrompt({
   mood,
   instruments = [],
   lyrics = '',
-  stylePrompt = ''
+  stylePrompt = '',
+  customCoverBrief = ''
 }) {
   // Smart Creative Art Director (text-only ~0.8s, ~$0.0002) -> designs a unique visual concept
   // matching the exact lyrics, humor/emotion, genre, instruments & chosen art medium (illustration, pop-art, oil painting, 3D, or photography)
   // while strictly forbidding text/letters and real human faces!
   try {
     const token = await getVertexToken();
-    const geminiModel = process.env.VERTEX_GEMINI_FLASH_MODEL || 'gemini-3.8-flash';
     const artDirectorInstruction = [
-      'You are an award-winning Music Album Cover Art Director for an Arabic & Global music platform.',
-      'Given the song title, genre, mood, instruments, style direction, and lyrics (Arabic or English), design ONE vivid, original, gallery-worthy 1:1 square album cover visual prompt in English for FLUX.',
-      'Smart Art Direction Rules:',
-      '1. Pick the BEST artistic medium for the song genre & vibe (e.g., bold stylized pop-art / graphic illustration for playful Egyptian Shaabi or comedy; rich painterly oil/fine-art for Classic Tarab; sleek minimalist 3D sculpture/neon art for Trap/Deep House; atmospheric fine-art photography for emotional ballads or Khaliji).',
-      '2. Draw directly from concrete visual metaphors in the song lyrics and title (e.g. chili pepper, playful stylized cat, crescent moon, rain, vintage lantern, oud, desert dune, etc.) so every cover feels uniquely made for THAT exact song — never generic!',
-      '3. STRICTLY FORBIDDEN: NO text, NO letters, NO Arabic script, NO words, NO typography, NO logos, NO watermarks, and NO photorealistic human faces or real people.',
-      '4. Keep the composition clean, balanced, iconic, and uncluttered — looks stunning both as a small thumbnail and full-size.',
-      'Return ONLY the final English image generation prompt (60-95 words), plain text, no quotes or markdown.'
+      'You are an award-winning conceptual Music Album Cover Art Director (like ECM Records, Warp, and modern editorial fine art).',
+      'Given the song title, genre, mood, and lyrics (Arabic or English), invent ONE striking, poetic, museum-grade 1:1 square album cover visual concept in English for FLUX.',
+      'Strict Creative Rules:',
+      '1. Focus 100% on the STORY, EMOTION, PLACE, and METAPHORS of the lyrics (e.g., moonlit ocean tide at midnight, misty desert horizon at blue hour, rain-streaked glass with warm city bokeh, floating silk in golden light, dramatic minimalist surreal sculpture, bold pop-art object, nostalgic empty balcony at dawn).',
+      '2. NEVER draw musical instruments (no guitars, no lutes, no drums, no microphones) unless the user explicitly requested a specific instrument in a custom visual brief.',
+      '3. Vary the artistic medium creatively to fit the song (painterly oil canvas, analog 35mm fine-art photography, bold geometric graphic illustration, surrealist 3D minimalism, or moody architectural cinema).',
+      '4. STRICTLY FORBIDDEN: NO text, NO letters, NO Arabic script, NO words, NO typography, NO logos, NO watermarks, and NO photorealistic human faces.',
+      'Return ONLY the final English image prompt (60-90 words), plain text, no quotes or markdown.'
     ].join('\n');
 
-    const songContext = [
-      `Title: ${title || 'Untitled'}`,
-      `Genre: ${genre || 'Arabic Pop'}`,
-      `Mood: ${mood || 'Emotional'}`,
-      instruments.length ? `Instruments: ${instruments.join(', ')}` : '',
-      stylePrompt ? `Musical Style: ${stylePrompt.slice(0, 240)}` : '',
-      lyrics ? `Lyrics:\n${String(lyrics).slice(0, 700)}` : ''
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const cleanCustom = String(customCoverBrief || '').trim();
+    const songContext = cleanCustom
+      ? [
+          `CREATOR'S EXPLICIT COVER VISION (FOLLOW THIS CLOSELY — translate/expand into vivid English FLUX art, strictly NO text/letters): ${cleanCustom}`,
+          `Song Title: ${title || 'Untitled'}`
+        ].join('\n')
+      : [
+          `Song Title: ${title || 'Untitled'}`,
+          `Genre: ${genre || 'Arabic Music'}`,
+          `Emotional Mood: ${mood || 'Atmospheric'}`,
+          lyrics ? `Song Lyrics (draw your visual metaphor from these words):\n${String(lyrics).slice(0, 750)}` : '',
+          !lyrics && stylePrompt ? `Visual Vibe: ${stylePrompt.slice(0, 180)}` : ''
+        ]
+          .filter(Boolean)
+          .join('\n');
 
+    const geminiModel = process.env.VERTEX_GEMINI_FLASH_MODEL || 'gemini-3.8-flash';
     const gRes = await fetch(
       `https://aiplatform.googleapis.com/v1/projects/${GCP_PROJECT}/locations/global/publishers/google/models/${geminiModel}:generateContent`,
       {
@@ -488,25 +494,32 @@ async function buildSmartCoverPrompt({
         },
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: `${artDirectorInstruction}\n\n${songContext}` }] }],
-          generationConfig: { temperature: 0.75, maxOutputTokens: 220 }
+          generationConfig: {
+            temperature: 0.8,
+            maxOutputTokens: 260,
+            thinkingConfig: { thinkingBudget: 0 }
+          }
         }),
-        signal: AbortSignal.timeout(8000)
+        signal: AbortSignal.timeout(12000)
       }
     );
     if (gRes.ok) {
       const gData = await gRes.json().catch(() => ({}));
       const crafted = String(gData?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim().replace(/^["']|["']$/g, '');
       if (crafted.length > 30) {
+        console.log('[CoverArtPrompt]', crafted);
         return `${crafted} Strictly no text, no letters, no Arabic script, no typography, no watermarks, no photorealistic human faces.`;
       }
+    } else {
+      console.warn('[LyriaStudio] Cover art director HTTP:', gRes.status);
     }
   } catch (err) {
     console.warn('[LyriaStudio] Smart cover art director fallback:', err?.message);
   }
 
-  // Clean minimalist symbolic fallback if text director is unavailable
-  const inst = instruments.length ? instruments[0] : 'handcrafted wooden Arabic oud';
-  return `Minimalist fine-art album cover artwork featuring a symbolic ${inst} with atmospheric lighting matching a ${mood || 'moody'} ${genre || 'Arabic'} musical atmosphere. Clean editorial composition, rich color palette, strictly no text, no letters, no Arabic script, no watermarks, no humans.`;
+  // Dynamic fallback derived from the actual song title/style/mood (NEVER hardcoded to an oud!)
+  const themeHint = String(stylePrompt || title || mood || genre || 'atmospheric midnight').slice(0, 140);
+  return `Gallery-worthy fine-art album cover artwork visually symbolizing "${themeHint}" with rich cinematic lighting, evocative atmospheric scenery, and bold artistic color palette. Clean iconic composition, strictly no text, no letters, no Arabic script, no watermarks, no humans.`;
 }
 
 async function generateAutoCoverArt({
@@ -517,6 +530,7 @@ async function generateAutoCoverArt({
   instruments = [],
   lyrics = '',
   stylePrompt = '',
+  customCoverBrief = '',
   uploadsRoot
 }) {
   try {
@@ -526,7 +540,8 @@ async function generateAutoCoverArt({
       mood,
       instruments,
       lyrics,
-      stylePrompt
+      stylePrompt,
+      customCoverBrief
     });
 
     // 1. Primary (while FAL_API_KEY has credits): fal.ai FLUX Schnell (~2.1s, $0.003, zero cold start)
@@ -614,6 +629,32 @@ async function generateAutoCoverArt({
  * Compiles a Lyria 3 Pro / Lyria 3 Clip prompt following Google Gemini Lyria 3 global structure
  * (Genre + Mood + Tempo/BPM + Vocal Profile + Instruments + Style Direction + Optional Structured Lyrics).
  */
+/**
+ * Sanitizes Arabic instrumental stage directions written inside parentheses `(...)`
+ * so Lyria 3 NEVER sings "(عزف منفرد...)" or "(موسيقى...)" out loud as lyrics!
+ */
+function sanitizeLyriaLyrics(rawLyrics = '') {
+  const lines = String(rawLyrics || '').split('\n');
+  const stageCueRegex = /^\s*\([^)]*(?:عزف|صولو|موسيق|إيقاع|ايقاع|خاتمة|مقدمة|فاصل|ساكس|عود|ناي|كمان|جيتار|بيانو|دربكة|يتلاشى|منفرد)[^)]*\)\s*$/;
+  const arSectionMap = [
+    [/^\s*\[?\s*(?:خاتمة\s+موسيقية|أوترو|اوترو)[^\]]*\]?\s*$/i, '[Instrumental Outro: expressive instruments fading out gently, no vocals]'],
+    [/^\s*\[?\s*(?:مقدمة\s+موسيقية|إنترو|انترو)[^\]]*\]?\s*$/i, '[Instrumental Intro: no vocals]'],
+    [/^\s*\[?\s*(?:فاصل\s+موسيقي|موسيقى)[^\]]*\]?\s*$/i, '[Instrumental Interlude: no vocals]']
+  ];
+  return lines
+    .map((line) => {
+      if (stageCueRegex.test(line)) {
+        return '[Instrumental Solo: expressive melody fading smoothly, no vocals]';
+      }
+      for (const [rx, rep] of arSectionMap) {
+        if (rx.test(line)) return rep;
+      }
+      return line;
+    })
+    .join('\n')
+    .trim();
+}
+
 export function compileLyria3Prompt({
   genre,
   mood,
@@ -626,10 +667,11 @@ export function compileLyria3Prompt({
   lyrics = '',
   freePromptMode = false
 }) {
+  const safeLyrics = sanitizeLyriaLyrics(lyrics);
   if (freePromptMode && String(stylePrompt || '').trim()) {
     const pure = String(stylePrompt).trim();
-    return !instrumentalOnly && String(lyrics || '').trim()
-      ? `${pure}\n\nLyrics:\n${String(lyrics).trim()}`
+    return !instrumentalOnly && safeLyrics
+      ? `${pure}\n\nLyrics:\n${safeLyrics}`
       : pure;
   }
   const vocalMap = {
@@ -653,7 +695,7 @@ export function compileLyria3Prompt({
     instruments.length ? `Instruments: ${instruments.join(', ')}.` : '',
     vocalLine,
     stylePrompt ? `Production Style: ${stylePrompt.trim()}` : '',
-    !instrumentalOnly && lyrics.trim() ? `\nLyrics:\n${lyrics.trim()}` : ''
+    !instrumentalOnly && safeLyrics ? `\nLyrics:\n${safeLyrics}` : ''
   ].filter(Boolean);
   return parts.join(' ');
 }
@@ -679,6 +721,7 @@ export async function generateLyria3Song({
   lyrics = '',
   negativePrompt = '',
   freePromptMode = false,
+  coverPrompt = '',
   uploadsRoot
 }) {
   const cleanModel = ['lyria-3-pro-preview', 'lyria-3-clip-preview', 'lyria-002'].includes(modelId)
@@ -800,6 +843,7 @@ export async function generateLyria3Song({
       instruments,
       lyrics,
       stylePrompt,
+      customCoverBrief: String(coverPrompt || '').trim(),
       uploadsRoot
     });
 
@@ -839,4 +883,71 @@ export async function generateLyria3Song({
     db.prepare(`UPDATE lyria_song_generations SET status = 'failed', error_message = ? WHERE id = ?`).run(msg, id);
     throw err;
   }
+}
+
+function mapGenerationRow(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    artistId: r.artist_id,
+    artistName: r.artist_name,
+    title: r.title,
+    modelId: r.model_id,
+    stylePresetId: r.style_preset_id,
+    promptCompiled: r.prompt_compiled,
+    lyrics: r.lyrics || '',
+    negativePrompt: r.negative_prompt || '',
+    instrumentalOnly: Boolean(r.instrumental_only),
+    durationSec: r.duration_sec,
+    audioUrl: r.audio_url || null,
+    coverUrl: r.cover_url || null,
+    status: r.status,
+    vaultState: r.vault_state || 'draft',
+    pinned: Boolean(r.pinned),
+    expiresAt: r.expires_at || null,
+    errorMessage: r.error_message || null,
+    createdAt: r.created_at
+  };
+}
+
+export function deleteLyriaGenerationCover(id, uploadsRoot) {
+  const row = db.prepare('SELECT * FROM lyria_song_generations WHERE id = ?').get(String(id));
+  if (!row) throw new Error('Generated song not found');
+  if (row.cover_url && uploadsRoot) {
+    const rel = String(row.cover_url).replace(/^\/uploads\//, '');
+    const full = path.join(uploadsRoot, rel);
+    if (fs.existsSync(full)) {
+      try { fs.unlinkSync(full); } catch {}
+    }
+  }
+  db.prepare('UPDATE lyria_song_generations SET cover_url = NULL WHERE id = ?').run(String(id));
+  return mapGenerationRow(db.prepare('SELECT * FROM lyria_song_generations WHERE id = ?').get(String(id)));
+}
+
+export async function regenerateLyriaGenerationCover(id, { customPrompt = '', uploadsRoot } = {}) {
+  const row = db.prepare('SELECT * FROM lyria_song_generations WHERE id = ?').get(String(id));
+  if (!row) throw new Error('Generated song not found');
+  // Remove old cover file cleanly if present
+  if (row.cover_url && uploadsRoot) {
+    const rel = String(row.cover_url).replace(/^\/uploads\//, '');
+    const full = path.join(uploadsRoot, rel);
+    if (fs.existsSync(full)) {
+      try { fs.unlinkSync(full); } catch {}
+    }
+  }
+  const freshId = `${row.id}-${Date.now().toString(36).slice(-4)}`;
+  const newCoverUrl = await generateAutoCoverArt({
+    id: freshId,
+    title: row.title || '',
+    genre: '',
+    mood: '',
+    instruments: [],
+    lyrics: row.lyrics || '',
+    stylePrompt: row.prompt_compiled || '',
+    customCoverBrief: String(customPrompt || '').trim(),
+    uploadsRoot
+  });
+  if (!newCoverUrl) throw new Error('تعذّر توليد غلاف جديد حالياً، جرّب مرة أخرى.');
+  db.prepare('UPDATE lyria_song_generations SET cover_url = ? WHERE id = ?').run(newCoverUrl, String(id));
+  return mapGenerationRow(db.prepare('SELECT * FROM lyria_song_generations WHERE id = ?').get(String(id)));
 }

@@ -22,11 +22,16 @@ import {
   Check,
   UserCheck,
   Clock,
-  ArrowRight
+  ArrowRight,
+  Volume2,
+  AudioLines
 } from 'lucide-react';
 import { DomTakSelect } from './DomTakSelect';
 import { CreditConfirmModal, DomTakPricePill, useDomTakPricing } from './CreditConfirmModal';
 import { DomTakConfirmModal } from './DomTakConfirmModal';
+import { CinaChatWorkspace } from './CinaChatWorkspace';
+import { DomTakAudioPlayer } from './DomTakMediaPlayer';
+import { isNativeSpeechSupported, startInstantVoiceDictation, type LiveSpeechController } from '../utils/instantVoiceInput';
 import type { Artist } from '../types';
 import {
   createCinaProject,
@@ -45,6 +50,36 @@ interface RefAsset {
   publicUrl: string;
 }
 
+interface SfxCueItem {
+  id?: string;
+  titleAr: string;
+  prompt: string;
+  startOffsetSec?: number;
+  durationSec?: number;
+  volume?: number;
+  audioUrl?: string;
+  localPath?: string;
+}
+
+interface StudioAudioAsset {
+  id: string;
+  projectId: string | null;
+  assetType: 'score' | 'sfx';
+  scope: 'project' | 'scene';
+  shotNumber: number | null;
+  title: string;
+  prompt: string;
+  mood: string;
+  audioUrl: string;
+  localPath?: string | null;
+  durationSec: number;
+  startOffsetSec: number;
+  volume: number;
+  engine: string;
+  pinned: boolean;
+  createdAt: string;
+}
+
 interface BlueprintShot {
   shotNumber: number;
   refTag: string;
@@ -55,6 +90,7 @@ interface BlueprintShot {
   audioStartSec?: number;
   durationSec: number;
   dialogueOrLyrics?: string;
+  sfxCues?: SfxCueItem[];
   fluxPrompt: string;
   endFluxPrompt?: string;
   ltxPrompt: string;
@@ -71,6 +107,8 @@ interface CinaDirectorProps {
   activeArtistId?: string;
   preloadedAudio?: { id: string; title: string; audioUrl: string } | null;
   onConsumePreloadedAudio?: () => void;
+  preloadedRefFile?: { file: File; label: string } | null;
+  onConsumePreloadedRefFile?: () => void;
 }
 
 /**
@@ -83,7 +121,9 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
   artists = [],
   activeArtistId,
   preloadedAudio = null,
-  onConsumePreloadedAudio
+  onConsumePreloadedAudio,
+  preloadedRefFile = null,
+  onConsumePreloadedRefFile
 }) => {
   const isAr = lang === 'ar';
   const [access, setAccess] = useState<{ allowed: boolean; voiceChatAllowed?: boolean; currentTier: string; batchCostCredits: number; balanceCredits: number } | null>(null);
@@ -100,11 +140,27 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
   const [chatSending, setChatSending] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
+  const [briefRecording, setBriefRecording] = useState(false);
+  const [briefTranscribing, setBriefTranscribing] = useState(false);
+  const [briefRecSec, setBriefRecSec] = useState(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const briefRecRef = useRef<MediaRecorder | null>(null);
+  const briefLiveRecRef = useRef<LiveSpeechController | null>(null);
+  const briefBaseTextRef = useRef<string>('');
+  const briefChunksRef = useRef<Blob[]>([]);
+  const briefTimerRef = useRef<number | null>(null);
   const [packId, setPackId] = useState<string | null>(null);
   const [assets, setAssets] = useState<RefAsset[]>([]);
-  const [audioAsset, setAudioAsset] = useState<{ filename: string; publicUrl: string } | null>(null);
+  const [audioAsset, setAudioAsset] = useState<{
+    filename: string;
+    publicUrl: string;
+    vocalsFilename?: string | null;
+    vocalsPublicUrl?: string | null;
+    instrumentalFilename?: string | null;
+    instrumentalPublicUrl?: string | null;
+  } | null>(null);
+  const [uploadingStems, setUploadingStems] = useState(false);
   const [promptsText, setPromptsText] = useState('');
   const [brief, setBrief] = useState('');
   const [format, setFormat] = useState('music_video');
@@ -115,8 +171,29 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
   const [activeProjectType, setActiveProjectType] = useState<CinaProjectType>('series');
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [newProjectTitle, setNewProjectTitle] = useState('');
-  const [selectedCharacterId, setSelectedCharacterId] = useState<string>('');
+  const [selectedCharacterIds, setSelectedCharacterIds] = useState<string[]>([]);
+  const selectedCharacterId = selectedCharacterIds[0] || '';
   const [promotedCharItems, setPromotedCharItems] = useState<CharacterVaultItem[]>([]);
+
+  const parseCastIds = (raw?: string | null): string[] =>
+    String(raw || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const toggleCastMember = async (charId: string) => {
+    const next = selectedCharacterIds.includes(charId)
+      ? selectedCharacterIds.filter((x) => x !== charId)
+      : [...selectedCharacterIds, charId];
+    setSelectedCharacterIds(next);
+    if (activeProject) {
+      try {
+        const joined = next.length > 0 ? next.join(',') : null;
+        const updated = await updateCinaProject(activeProject.id, { characterArtistId: joined });
+        setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      } catch {}
+    }
+  };
   const [confirmDelete, setConfirmDelete] = useState<{
     title: string;
     message: string;
@@ -151,6 +228,8 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
   }, [projects]);
 
   const [uploading, setUploading] = useState(false);
+  const [directorMode, setDirectorMode] = useState<'auto' | 'manual' | 'chat'>('auto');
+  const [enhancingShotNum, setEnhancingShotNum] = useState<number | null>(null);
   const [planning, setPlanning] = useState(false);
   const [generatingFrames, setGeneratingFrames] = useState(false);
   const [rerollingShotNum, setRerollingShotNum] = useState<number | null>(null);
@@ -159,8 +238,24 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     projectTitleEn: string;
     directorSummaryAr: string;
     continuityLedger?: string;
+    soundtrack?: { titleAr?: string; mood?: string; bpm?: number; prompt?: string };
     shots: BlueprintShot[];
   } | null>(null);
+
+  // Cinema Soundtrack (Score) & Sound Effects (SFX) Studio state
+  const [audioAssets, setAudioAssets] = useState<StudioAudioAsset[]>([]);
+  const [selectedScoreId, setSelectedScoreId] = useState<string | null>(null);
+  const [scorePanelOpen, setScorePanelOpen] = useState(false);
+  const [scoreScope, setScoreScope] = useState<'project' | 'scene'>('project');
+  const [scoreMood, setScoreMood] = useState('دراما سينمائية');
+  const [scoreBpm, setScoreBpm] = useState(86);
+  const [scorePrompt, setScorePrompt] = useState('');
+  const [generatingScore, setGeneratingScore] = useState(false);
+  const [sfxDrawerShotNum, setSfxDrawerShotNum] = useState<number | null>(null);
+  const [sfxPromptInput, setSfxPromptInput] = useState('');
+  const [sfxOffsetInput, setSfxOffsetInput] = useState('0');
+  const [sfxDurationInput, setSfxDurationInput] = useState('4');
+  const [generatingSfxKey, setGeneratingSfxKey] = useState<string | null>(null);
 
   const [batch, setBatch] = useState<any>(null);
   const [historyBatches, setHistoryBatches] = useState<any[]>([]);
@@ -197,6 +292,28 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     fetchCinaProjects(activeArtistId)
       .then((list) => {
         setProjects(list);
+        try {
+          const savedOpenId = sessionStorage.getItem('domtak_cina_open_project_id');
+          if (savedOpenId && !activeProjectId) {
+            const match = list.find((p) => p.id === savedOpenId);
+            if (match) {
+              setActiveProjectId(match.id);
+              setActiveProjectType(match.projectType);
+              setFormat(mapProjectTypeToFormat(match.projectType));
+              setAspectRatio(match.projectType === 'taks_9_16' ? '9:16' : '16:9');
+              setSelectedCharacterIds(parseCastIds(match.characterArtistId));
+              if (match.blueprint && Array.isArray(match.blueprint?.shots) && match.blueprint.shots.length > 0) {
+                setBlueprint(match.blueprint);
+              }
+              if (typeof match.blueprint?.brief === 'string') {
+                setBrief(match.blueprint.brief);
+              }
+              if (match.blueprint?.packId) {
+                hydratePackById(match.blueprint.packId);
+              }
+            }
+          }
+        } catch {}
       })
       .catch(() => {});
   }, [activeArtistId]);
@@ -225,15 +342,95 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     else setAspectRatio('16:9');
   };
 
+  const hydratePackById = async (pid: string | null | undefined) => {
+    if (!pid) return;
+    try {
+      const r = await fetch(`${apiBase}/pack/${encodeURIComponent(pid)}`, { headers: authHeaders() });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d?.ok) {
+        setPackId(d.packId);
+        if (Array.isArray(d.assets)) setAssets(d.assets);
+        if (d.audioAsset) setAudioAsset(d.audioAsset);
+        if (d.promptsText) setPromptsText(d.promptsText);
+      }
+    } catch {}
+  };
+
   const handleOpenProject = (proj: CinaProject) => {
     setActiveProjectId(proj.id);
+    try {
+      sessionStorage.setItem('domtak_cina_open_project_id', proj.id);
+    } catch {}
     setActiveProjectType(proj.projectType);
     setFormat(mapProjectTypeToFormat(proj.projectType));
     setAspectRatio(proj.projectType === 'taks_9_16' ? '9:16' : '16:9');
-    setSelectedCharacterId(proj.characterArtistId || '');
+    const cast = parseCastIds(proj.characterArtistId);
+    setSelectedCharacterIds(cast);
+    const savedBp = proj.blueprint && typeof proj.blueprint === 'object' ? proj.blueprint : null;
+    const savedShots = Array.isArray(savedBp?.shots) && savedBp.shots.length > 0 ? savedBp : null;
+    const matchingBatch = historyBatches.find((b) => b.titleAr === proj.title || b.titleEn === proj.title) || null;
+    if (savedShots) {
+      setBlueprint(savedShots);
+    } else if (matchingBatch && Array.isArray(matchingBatch.shots) && matchingBatch.shots.length > 0) {
+      setBlueprint({
+        projectTitleAr: matchingBatch.titleAr || proj.title,
+        projectTitleEn: matchingBatch.titleEn || proj.title,
+        directorSummaryAr: '',
+        shots: matchingBatch.shots.map((s: any, i: number) => ({
+          shotNumber: Number(s.shotNumber || i + 1),
+          refTag: s.refTag || '@ref_1',
+          cutMode: s.cutMode === 'continue_seamless' ? 'continue_seamless' : 'new_angle',
+          isLipSync: Boolean(s.isLipSync),
+          cameraLabelAr: s.cameraLabelAr || `مشهد #${i + 1}`,
+          durationSec: Number(s.durationSec || 6),
+          fluxPrompt: s.fluxPrompt || '',
+          ltxPrompt: s.ltxPrompt || '',
+          imageUrl: s.imageUrl || undefined,
+          approved: true
+        }))
+      });
+    } else {
+      setBlueprint(null);
+    }
+    setBatch(matchingBatch);
+    const savedPackId = savedBp?.packId || matchingBatch?.packId || null;
+    setPackId(savedPackId);
+    setAssets([]);
+    setAudioAsset(null);
+    setBrief(typeof savedBp?.brief === 'string' ? savedBp.brief : '');
+    if (savedPackId) {
+      hydratePackById(savedPackId);
+    }
+    try {
+      localStorage.removeItem('domtak_cina_active_batch_id');
+    } catch {}
     setMsg(null);
     setErr(null);
   };
+
+  // Auto-persist project workspace (shots + uploaded packId/audio + brief) to DB so NOTHING is ever lost!
+  useEffect(() => {
+    if (!activeProjectId) return;
+    if (!blueprint && !packId && !brief.trim()) return;
+    const t = window.setTimeout(() => {
+      const payload = {
+        ...(blueprint || {
+          projectTitleAr: activeProject?.title || '',
+          projectTitleEn: activeProject?.title || '',
+          directorSummaryAr: '',
+          shots: []
+        }),
+        packId: packId || null,
+        brief: brief || ''
+      };
+      updateCinaProject(activeProjectId, { blueprint: payload } as any)
+        .then((updated) => {
+          setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        })
+        .catch(() => {});
+    }, 700);
+    return () => window.clearTimeout(t);
+  }, [activeProjectId, blueprint, packId, brief]);
 
   const handleCreateProject = async () => {
     const clean = newProjectTitle.trim();
@@ -247,7 +444,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
         seasonNum: 1,
         episodeNum: 1,
         episodeTitle: activeProjectType === 'series' ? (isAr ? 'الحلقة 1' : 'Episode 1') : '',
-        characterArtistId: selectedCharacterId || null
+        characterArtistId: selectedCharacterIds.length > 0 ? selectedCharacterIds.join(',') : null
       });
       setProjects((prev) => [created, ...prev]);
       handleOpenProject(created);
@@ -270,7 +467,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
         seasonNum: activeProject.seasonNum || 1,
         episodeNum: nextEpNum,
         episodeTitle: isAr ? `الحلقة ${nextEpNum}` : `Episode ${nextEpNum}`,
-        characterArtistId: selectedCharacterId || activeProject.characterArtistId || null
+        characterArtistId: selectedCharacterIds.length > 0 ? selectedCharacterIds.join(',') : activeProject.characterArtistId || null
       });
       setProjects((prev) => [created, ...prev]);
       setActiveProjectId(created.id);
@@ -282,22 +479,17 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     }
   };
 
-  const handleSelectCharacter = async (charId: string) => {
-    setSelectedCharacterId(charId);
-    if (activeProject) {
-      try {
-        const updated = await updateCinaProject(activeProject.id, { characterArtistId: charId || null });
-        setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-      } catch {
-        // non-fatal
-      }
-    }
-  };
 
   const executeDeleteProject = async (proj: CinaProject) => {
     try {
       await deleteCinaProject(proj.id);
       setProjects((prev) => prev.filter((p) => p.id !== proj.id));
+      setHistoryBatches((prev) => prev.filter((b) => b.titleAr !== proj.title && b.titleEn !== proj.title));
+      try {
+        if (sessionStorage.getItem('domtak_cina_open_project_id') === proj.id) {
+          sessionStorage.removeItem('domtak_cina_open_project_id');
+        }
+      } catch {}
       if (activeProjectId === proj.id) {
         setActiveProjectId('');
         setBlueprint(null);
@@ -377,6 +569,119 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     });
   };
 
+  const handleAddManualShot = () => {
+    const existing = blueprint?.shots || [];
+    const nextNum = existing.length + 1;
+    const prevEndSec = existing.reduce((acc, s) => acc + (Number(s.durationSec) || 6), 0);
+    const newShot: BlueprintShot = {
+      shotNumber: nextNum,
+      refTag: assets[0]?.tag || '',
+      cutMode: nextNum === 1 ? 'new_angle' : 'new_angle',
+      isLipSync: format === 'music_video' || format === 'live_concert',
+      cameraLabelAr: isAr ? `مشهد يدوي #${nextNum}` : `Manual Shot #${nextNum}`,
+      audioStartSec: prevEndSec,
+      durationSec: 6,
+      fluxPrompt: '',
+      endFluxPrompt: '',
+      ltxPrompt: '',
+      approved: true
+    };
+    setBlueprint({
+      projectTitleAr: activeProject?.title || blueprint?.projectTitleAr || (isAr ? 'مشروع سينا' : 'CINA Project'),
+      projectTitleEn: activeProject?.title || blueprint?.projectTitleEn || 'CINA Project',
+      directorSummaryAr: blueprint?.directorSummaryAr || (isAr ? 'توزيع المشاهد بالوضع اليدوي الحر.' : 'Manual shot-by-shot timeline.'),
+      continuityLedger: blueprint?.continuityLedger || '',
+      shots: [...existing, newShot]
+    });
+  };
+
+  const handleExtendShot = (idx: number) => {
+    if (!blueprint?.shots?.[idx]) return;
+    const base = blueprint.shots[idx];
+    const extended: BlueprintShot = {
+      shotNumber: idx + 2,
+      refTag: base.refTag || '',
+      cutMode: 'continue_seamless',
+      isLipSync: base.isLipSync,
+      cameraLabelAr: isAr ? `تمديد سلس لـ #${base.shotNumber}` : `Extend #${base.shotNumber}`,
+      audioStartSec: (base.audioStartSec ?? 0) + (Number(base.durationSec) || 6),
+      durationSec: base.durationSec || 6,
+      fluxPrompt: base.endFluxPrompt || base.fluxPrompt || '',
+      endFluxPrompt: '',
+      ltxPrompt: base.ltxPrompt || base.fluxPrompt || '',
+      approved: true
+    };
+    const next = [...blueprint.shots];
+    next.splice(idx + 1, 0, extended);
+    const renumbered = next.map((s, i) => ({ ...s, shotNumber: i + 1 }));
+    setBlueprint({ ...blueprint, shots: renumbered });
+    setMsg(isAr ? `تمت إضافة تمديد سلس (Extend) بعد المشهد #${base.shotNumber}!` : `Added seamless extend after Shot #${base.shotNumber}!`);
+  };
+
+  const handleUploadSingleShotRef = async (idx: number, file: File | null) => {
+    if (!file || !blueprint?.shots?.[idx]) return;
+    setUploading(true);
+    setErr(null);
+    try {
+      const fd = new FormData();
+      fd.append('files', file);
+      const res = await fetch(`${apiBase}/ingest`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: fd
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Upload failed');
+      const newAssets: RefAsset[] = data.assets || [];
+      if (data.packId && !packId) setPackId(data.packId);
+      if (newAssets.length > 0) {
+        setAssets((prev) => {
+          const merged = [...prev];
+          for (const a of newAssets) {
+            if (!merged.some((x) => x.publicUrl === a.publicUrl)) merged.push(a);
+          }
+          return merged;
+        });
+        const next = [...blueprint.shots];
+        next[idx] = { ...next[idx], refTag: newAssets[0].tag };
+        setBlueprint({ ...blueprint, shots: next });
+        setMsg(isAr ? `تم رفع صورة المرجع وربطها مباشرة بالمشهد #${idx + 1}!` : `Uploaded and linked reference image to Shot #${idx + 1}!`);
+      }
+    } catch (e: any) {
+      setErr(e?.message || 'Upload error');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleEnhanceShotPrompt = async (idx: number) => {
+    const sh = blueprint?.shots?.[idx];
+    if (!sh) return;
+    const raw = (sh.fluxPrompt || sh.ltxPrompt || '').trim();
+    if (!raw) {
+      setErr(isAr ? 'اكتب فكرة المشهد أولاً ليحسّنها عقل سينا.' : 'Write a brief scene idea first.');
+      return;
+    }
+    setEnhancingShotNum(sh.shotNumber);
+    setErr(null);
+    try {
+      const res = await fetch(`${apiBase}/enhance-prompt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ prompt: raw })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Enhance failed');
+      const next = [...blueprint!.shots];
+      next[idx] = { ...sh, fluxPrompt: data.enhancedPrompt, ltxPrompt: data.enhancedPrompt };
+      setBlueprint({ ...blueprint!, shots: next });
+    } catch (e: any) {
+      setErr(e?.message || 'Prompt enhance error');
+    } finally {
+      setEnhancingShotNum(null);
+    }
+  };
+
   const authHeaders = (): Record<string, string> => {
     const token = localStorage.getItem('domtak_token');
     return token ? { Authorization: `Bearer ${token}` } : {};
@@ -419,10 +724,9 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
       .then((d) => {
         if (d?.ok && Array.isArray(d.batches)) {
           setHistoryBatches(d.batches);
-          const savedId = (() => { try { return localStorage.getItem('domtak_cina_active_batch_id'); } catch { return null; } })();
-          const active = d.batches.find((b: any) => b.status === 'running') || (savedId ? d.batches.find((b: any) => b.id === savedId) : null);
-          if (active?.id) {
-            resumeBatchPolling(active.id);
+          const runningBatch = d.batches.find((b: any) => b.status === 'running');
+          if (runningBatch?.id) {
+            resumeBatchPolling(runningBatch.id);
           }
         }
       })
@@ -466,6 +770,40 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     await handleUploadFilesArray(Array.from(fileList));
   };
 
+  const handleUploadStem = async (kind: 'vocals' | 'instrumental', file: File | null) => {
+    if (!file) return;
+    setUploadingStems(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const fd = new FormData();
+      if (packId) fd.append('packId', packId);
+      fd.append(kind, file);
+      const res = await fetch(`${apiBase}/ingest-stems`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: fd
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Stem upload failed');
+      setPackId(data.packId);
+      setAudioAsset(data.audioAsset || null);
+      setMsg(
+        kind === 'vocals'
+          ? isAr
+            ? `تم رفع ملف الغناء الصافي «${file.name}» — سيُستخدم لتزامن الشفاه بدقة 100%!`
+            : `Uploaded pure vocals stem "${file.name}" for ultra-accurate lip-sync!`
+          : isAr
+          ? `تم رفع ملف الموسيقى «${file.name}» — سيُدمج تلقائياً في الصوت النهائي للفيديو!`
+          : `Uploaded instrumental stem "${file.name}" for final HD video mix!`
+      );
+    } catch (e: any) {
+      setErr(e?.message || 'Stem upload failed');
+    } finally {
+      setUploadingStems(false);
+    }
+  };
+
   useEffect(() => {
     if (!preloadedAudio?.audioUrl) return;
     (async () => {
@@ -497,6 +835,120 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     })();
   }, [preloadedAudio?.id]);
 
+  useEffect(() => {
+    if (!preloadedRefFile?.file) return;
+    (async () => {
+      try {
+        await handleUploadFilesArray(
+          [preloadedRefFile.file],
+          isAr
+            ? `تمت إضافة صورة المرجع «${preloadedRefFile.label || 'مرجع'}» مباشرة في حزمة سينا (@ref)!`
+            : `Added reference image "${preloadedRefFile.label || 'ref'}" directly to CINA Asset Dock!`
+        );
+      } finally {
+        onConsumePreloadedRefFile?.();
+      }
+    })();
+  }, [preloadedRefFile?.file]);
+
+  const toggleBriefVoiceRecording = async () => {
+    if (briefRecording) {
+      if (briefLiveRecRef.current) {
+        briefLiveRecRef.current.stop();
+        briefLiveRecRef.current = null;
+      } else {
+        briefRecRef.current?.stop();
+      }
+      setBriefRecording(false);
+      if (briefTimerRef.current) {
+        window.clearInterval(briefTimerRef.current);
+        briefTimerRef.current = null;
+      }
+      return;
+    }
+    setErr(null);
+
+    // 1) Primary: Instant $0.00 Live Native Speech-to-Text (0.0s latency, zero Vertex calls!)
+    if (isNativeSpeechSupported()) {
+      briefBaseTextRef.current = brief.trim();
+      setBriefRecSec(0);
+      briefTimerRef.current = window.setInterval(() => setBriefRecSec((s) => s + 1), 1000);
+      const ctrl = startInstantVoiceDictation({
+        lang,
+        onInterim: (liveTxt) => {
+          const base = briefBaseTextRef.current;
+          setBrief(base ? `${base} ${liveTxt}`.trim() : liveTxt);
+        },
+        onEnd: () => {
+          briefLiveRecRef.current = null;
+          setBriefRecording(false);
+          if (briefTimerRef.current) {
+            window.clearInterval(briefTimerRef.current);
+            briefTimerRef.current = null;
+          }
+        },
+        onError: (eMsg) => {
+          setErr(eMsg);
+        }
+      });
+      if (ctrl) {
+        briefLiveRecRef.current = ctrl;
+        setBriefRecording(true);
+        return;
+      }
+    }
+
+    // 2) Fallback only if browser has no native SpeechRecognition
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let rec: MediaRecorder;
+      try {
+        rec = new MediaRecorder(stream, { audioBitsPerSecond: 32000 });
+      } catch {
+        rec = new MediaRecorder(stream);
+      }
+      briefChunksRef.current = [];
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) briefChunksRef.current.push(ev.data);
+      };
+      rec.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const cleanType = (rec.mimeType || 'audio/webm').split(';')[0] || 'audio/webm';
+        const ext = cleanType.includes('mp4') ? 'm4a' : cleanType.includes('ogg') ? 'ogg' : 'webm';
+        const blob = new Blob(briefChunksRef.current, { type: cleanType });
+        if (blob.size < 400) return;
+        setBriefTranscribing(true);
+        try {
+          const fd = new FormData();
+          fd.append('audio', blob, `brief.${ext}`);
+          const res = await fetch(`${apiBase}/transcribe`, {
+            method: 'POST',
+            headers: authHeaders(),
+            body: fd
+          });
+          const data = await res.json().catch(() => ({}));
+          const spoken = String(data?.transcript || data?.text || '').trim();
+          if (res.ok && spoken) {
+            setBrief((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
+          } else {
+            setErr(data.error || (isAr ? 'تعذّر تحويل الصوت إلى نص.' : 'Could not transcribe voice.'));
+          }
+        } catch (e: any) {
+          setErr(e?.message || 'Transcription error');
+        } finally {
+          setBriefTranscribing(false);
+        }
+      };
+      briefRecRef.current = rec;
+      setBriefRecSec(0);
+      briefTimerRef.current = window.setInterval(() => setBriefRecSec((s) => s + 1), 1000);
+      rec.start();
+      setBriefRecording(true);
+    } catch {
+      setErr(isAr ? 'يرجى السماح بصلاحية الميكروفون للتحدث.' : 'Please allow microphone access.');
+    }
+  };
+
   const handleBuildBlueprint = async () => {
     setPlanning(true);
     setErr(null);
@@ -505,7 +957,14 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
       const res = await fetch(`${apiBase}/blueprint`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ packId, brief, format, aspectRatio, promptsText })
+        body: JSON.stringify({
+          packId,
+          brief,
+          format,
+          aspectRatio,
+          promptsText,
+          characterArtistId: selectedCharacterIds.length > 0 ? selectedCharacterIds.join(',') : null
+        })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Blueprint failed');
@@ -536,7 +995,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           shots: approvedShots,
           continuityLedger: blueprint.continuityLedger || '',
           aspectRatio,
-          characterArtistId: selectedCharacterId || null
+          characterArtistId: selectedCharacterIds.length > 0 ? selectedCharacterIds.join(',') : null
         })
       });
       const data = await res.json();
@@ -574,7 +1033,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           prevShotModalImagePath: prevModal,
           continuityLedger: blueprint.continuityLedger || '',
           aspectRatio,
-          characterArtistId: selectedCharacterId || null
+          characterArtistId: selectedCharacterIds.length > 0 ? selectedCharacterIds.join(',') : null
         })
       });
       const data = await res.json();
@@ -589,6 +1048,164 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     }
   };
 
+  const loadAudioAssets = async (projId: string | null) => {
+    try {
+      const qs = projId ? `?projectId=${encodeURIComponent(projId)}` : '';
+      const res = await fetch(`${apiBase}/audio-assets${qs}`, { headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.items)) {
+        setAudioAssets(data.items);
+        const defaultScore = data.items.find((a: StudioAudioAsset) => a.assetType === 'score' && a.scope === 'project');
+        if (defaultScore && !selectedScoreId) setSelectedScoreId(defaultScore.id);
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    loadAudioAssets(activeProjectId || null);
+  }, [activeProjectId, apiBase]);
+
+  const handleGenerateScore = async (override?: { prompt?: string; mood?: string; bpm?: number; title?: string; scope?: 'project' | 'scene'; shotNumber?: number | null }) => {
+    const p = String(override?.prompt ?? scorePrompt).trim();
+    if (!p) {
+      setErr(isAr ? 'اكتب وصف الموسيقى التصويرية المطلوبة أولاً.' : 'Describe the soundtrack you want first.');
+      return;
+    }
+    setGeneratingScore(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await fetch(`${apiBase}/generate-score`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          projectId: activeProjectId || null,
+          scope: override?.scope || scoreScope,
+          shotNumber: override?.shotNumber ?? null,
+          title: override?.title || '',
+          prompt: p,
+          mood: override?.mood || scoreMood,
+          bpm: override?.bpm || scoreBpm,
+          durationSec: (override?.scope || scoreScope) === 'scene' ? 25 : 60
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Score generation failed');
+      if (data.asset) {
+        setAudioAssets((prev) => [data.asset, ...prev]);
+        if (data.asset.scope === 'project') setSelectedScoreId(data.asset.id);
+        setScorePrompt('');
+        setMsg(isAr ? `تم توليد الموسيقى التصويرية وحفظها للمشروع: «${data.asset.title}»` : `Soundtrack generated & saved: "${data.asset.title}"`);
+      }
+    } catch (e: any) {
+      setErr(e?.message || 'Score generation error');
+    } finally {
+      setGeneratingScore(false);
+    }
+  };
+
+  const handleGenerateShotSfx = async ({
+    shotNumber,
+    prompt,
+    title = '',
+    startOffsetSec = 0,
+    durationSec = 4,
+    volume = 0.85,
+    keyTag
+  }: {
+    shotNumber: number;
+    prompt: string;
+    title?: string;
+    startOffsetSec?: number;
+    durationSec?: number;
+    volume?: number;
+    keyTag: string;
+  }) => {
+    const clean = String(prompt || '').trim();
+    if (!clean) {
+      setErr(isAr ? 'اكتب وصف المؤثر الصوتي (مثلاً: صوت مطر ورعد، صرير باب، خطوات...)' : 'Describe the sound effect first.');
+      return;
+    }
+    setGeneratingSfxKey(keyTag);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await fetch(`${apiBase}/generate-sfx`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          projectId: activeProjectId || null,
+          shotNumber,
+          title,
+          prompt: clean,
+          startOffsetSec,
+          durationSec,
+          volume
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'SFX generation failed');
+      if (data.asset) {
+        setAudioAssets((prev) => [data.asset, ...prev]);
+        setSfxPromptInput('');
+        setSfxDrawerShotNum(null);
+        setMsg(isAr ? `تم توليد المؤثر الصوتي وربطه بالمشهد #${shotNumber} عند الثانية ${startOffsetSec}s` : `SFX generated & attached to Shot #${shotNumber} at ${startOffsetSec}s`);
+      }
+    } catch (e: any) {
+      setErr(e?.message || 'SFX generation error');
+    } finally {
+      setGeneratingSfxKey(null);
+    }
+  };
+
+  const handleUploadAudioAsset = async (assetType: 'score' | 'sfx', file: File | null, shotNumber: number | null = null) => {
+    if (!file) return;
+    setErr(null);
+    setMsg(null);
+    try {
+      const fd = new FormData();
+      fd.append('audio', file);
+      fd.append('assetType', assetType);
+      fd.append('scope', assetType === 'score' && shotNumber === null ? 'project' : 'scene');
+      if (activeProjectId) fd.append('projectId', activeProjectId);
+      if (shotNumber !== null) fd.append('shotNumber', String(shotNumber));
+      const res = await fetch(`${apiBase}/audio-assets/upload`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: fd
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Audio upload failed');
+      if (data.asset) {
+        setAudioAssets((prev) => [data.asset, ...prev]);
+        if (assetType === 'score' && shotNumber === null) setSelectedScoreId(data.asset.id);
+        setMsg(isAr ? `تم رفع الملف الصوتي وحفظه: «${data.asset.title}»` : `Audio uploaded: "${data.asset.title}"`);
+      }
+    } catch (e: any) {
+      setErr(e?.message || 'Audio upload error');
+    }
+  };
+
+  const requestDeleteAudioAsset = (asset: StudioAudioAsset) => {
+    setConfirmDelete({
+      title: isAr ? 'حذف الملف الصوتي؟' : 'Delete Audio Asset?',
+      message: isAr ? `هل أنت متأكد من حذف «${asset.title}» نهائياً؟` : `Permanently delete "${asset.title}"?`,
+      onConfirm: async () => {
+        setConfirmDelete(null);
+        try {
+          const res = await fetch(`${apiBase}/audio-assets/${encodeURIComponent(asset.id)}`, {
+            method: 'DELETE',
+            headers: authHeaders()
+          });
+          if (res.ok) {
+            setAudioAssets((prev) => prev.filter((a) => a.id !== asset.id));
+            if (selectedScoreId === asset.id) setSelectedScoreId(null);
+          }
+        } catch {}
+      }
+    });
+  };
+
   const handleRenderBatch = async () => {
     if (!blueprint?.shots?.length || approvedShots.length === 0) return;
     setErr(null);
@@ -599,12 +1216,14 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
           packId,
+          projectId: activeProjectId || null,
+          scoreAudioId: selectedScoreId || null,
           titleAr: activeProject ? activeProject.title : blueprint.projectTitleAr,
           titleEn: activeProject ? activeProject.title : blueprint.projectTitleEn,
           format,
           shots: approvedShots,
           aspectRatio,
-          characterArtistId: selectedCharacterId || null
+          characterArtistId: selectedCharacterIds.length > 0 ? selectedCharacterIds.join(',') : null
         })
       });
       const data = await res.json();
@@ -805,20 +1424,34 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
 
               <div className="space-y-1.5">
                 <label className="text-[11px] font-bold text-zinc-400">
-                  {isAr ? 'الشخصية المثبّتة (اختياري)' : 'Locked Character (Optional)'}
+                  {isAr ? `الشخصيات المثبّتة في المشروع (${selectedCharacterIds.length} محدد)` : `Cast Characters (${selectedCharacterIds.length} selected)`}
                 </label>
-                <DomTakSelect
-                  dir={isAr ? 'rtl' : 'ltr'}
-                  value={selectedCharacterId}
-                  onChange={setSelectedCharacterId}
-                  options={[
-                    { value: '', label: isAr ? 'بدون شخصية حالياً' : 'No character yet' },
-                    ...lockedCharacters.map((c) => ({
-                      value: c.id,
-                      label: `${c.name}${c.loraPath ? (isAr ? ' (وجه + صوت)' : ' (Face + Voice)') : ''}`
-                    }))
-                  ]}
-                />
+                {lockedCharacters.length === 0 ? (
+                  <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 text-[11px] text-zinc-500">
+                    {isAr ? 'لا توجد شخصيات مثبّتة بعد' : 'No locked characters yet'}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5 rounded-xl bg-zinc-950 border border-zinc-800 p-2 min-h-[40px]">
+                    {lockedCharacters.map((c) => {
+                      const checked = selectedCharacterIds.includes(c.id);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => toggleCastMember(c.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 border cursor-pointer transition ${
+                            checked
+                              ? 'bg-violet-600/25 border-violet-500 text-white'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          {checked && <Check className="w-3 h-3 text-violet-300" />}
+                          <span>{c.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -982,27 +1615,31 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
               </div>
             )}
 
-            {/* Locked Character & Promoted Clips Row */}
+            {/* Multi-Character Cast Selection & Promoted Clips Row */}
             <div className="pt-2.5 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 w-full sm:w-auto sm:min-w-[260px]">
+              <div className="flex items-center gap-2 flex-wrap">
                 <UserCheck className="w-4 h-4 text-zinc-400 shrink-0" />
                 <span className="text-[11px] font-bold text-zinc-400 shrink-0">
-                  {isAr ? 'الشخصية:' : 'Character:'}
+                  {isAr ? `طاقم الشخصيات (${selectedCharacterIds.length}):` : `Cast (${selectedCharacterIds.length}):`}
                 </span>
-                <div className="flex-1">
-                  <DomTakSelect
-                    dir={isAr ? 'rtl' : 'ltr'}
-                    value={selectedCharacterId}
-                    onChange={handleSelectCharacter}
-                    options={[
-                      { value: '', label: isAr ? 'بدون شخصية مربوطة' : 'No character attached' },
-                      ...lockedCharacters.map((c) => ({
-                        value: c.id,
-                        label: `${c.name}${c.loraPath ? (isAr ? ' (وجه + صوت)' : ' (Face + Voice)') : ''}`
-                      }))
-                    ]}
-                  />
-                </div>
+                {lockedCharacters.map((c) => {
+                  const checked = selectedCharacterIds.includes(c.id);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => toggleCastMember(c.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 border cursor-pointer transition ${
+                        checked
+                          ? 'bg-violet-600/25 border-violet-500 text-white'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {checked && <Check className="w-3 h-3 text-violet-300" />}
+                      <span>{c.name}</span>
+                    </button>
+                  );
+                })}
               </div>
 
               {selectedCharacterId && (
@@ -1045,6 +1682,76 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
             </div>
           )}
 
+          {/* Clean Mode Switch: Auto Director (CINA) vs Manual Shot Builder (Runway/Kling style) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-zinc-900 border border-zinc-800 p-2.5">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setDirectorMode('auto')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  directorMode === 'auto'
+                    ? 'bg-violet-600 text-white'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                {isAr ? 'المخرج الذكي (سينا)' : 'Auto Director (CINA)'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDirectorMode('manual')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  directorMode === 'manual'
+                    ? 'bg-violet-600 text-white'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                {isAr ? 'الوضع اليدوي الحر (مشهد بمشهد)' : 'Manual Shot Builder'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDirectorMode('chat')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition inline-flex items-center gap-1.5 cursor-pointer ${
+                  directorMode === 'chat'
+                    ? 'bg-violet-600 text-white'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>{isAr ? 'تشات سينا (صوت ونص)' : 'CINA Chat (Voice & Text)'}</span>
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              {directorMode === 'manual' && (
+                <button
+                  type="button"
+                  onClick={handleAddManualShot}
+                  className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 text-violet-400" />
+                  {isAr ? 'إضافة مشهد جديد للتايم لاين' : 'Add New Scene'}
+                </button>
+              )}
+              <span className="text-[11px] text-zinc-500 px-1 hidden sm:inline">
+                {directorMode === 'chat'
+                  ? isAr ? 'احكي مع سينا بالصوت أو النص داخل هذا المشروع — كل شيء ينحفظ مباشرة.' : 'Talk to CINA inside this project — everything syncs live.'
+                  : directorMode === 'manual'
+                    ? isAr ? 'ابنِ كل مشهد بنفسك (بداية + نهاية + مرجع) مع مساعدة عقل سينا بالبرومبت.' : 'Build each scene manually with Start/End frames & optional CINA prompt polish.'
+                    : isAr ? 'سينا يخطط كل المشاهد والزوايا تلقائياً من فكرتك.' : 'CINA plans all shots automatically from your brief.'}
+              </span>
+            </div>
+          </div>
+
+          {directorMode === 'chat' ? (
+            <CinaChatWorkspace
+              lang={lang}
+              apiBase={apiBase}
+              projectId={activeProject.id}
+              projectTitle={activeProject.title}
+              onBlueprintUpdated={(bp) => setBlueprint(bp)}
+              onOpenDirectorGrid={() => setDirectorMode('manual')}
+            />
+          ) : (
+            <>
       {/* CINA CONVERSATIONAL VOICE-FIRST DIRECTOR CHAT */}
       <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5 space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-3">
@@ -1189,17 +1896,39 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
             <span className="w-6 h-6 rounded-full bg-violet-600 text-white text-xs flex items-center justify-center">1</span>
             {isAr ? 'ارفع ملف .ZIP أو صور المراجع والصوت (CINA Asset Dock)' : 'Upload .ZIP Pack or Reference Images & Audio'}
           </h3>
-          <label className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:opacity-95 text-white text-xs font-extrabold flex items-center gap-2 cursor-pointer">
-            {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-            {isAr ? 'رفع .ZIP أو عدة ملفات' : 'Upload .ZIP or Files'}
-            <input
-              type="file"
-              multiple
-              accept=".zip,image/*,audio/*,.txt,.md,.csv,.json"
-              className="hidden"
-              onChange={(e) => handleUploadPack(e.target.files)}
-            />
-          </label>
+          <div className="flex items-center gap-2 flex-wrap">
+            <label className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+              {uploadingStems ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mic className="w-3.5 h-3.5 text-violet-400" />}
+              {isAr ? 'رفع الغناء الصافي (Vocals)' : 'Upload Vocals'}
+              <input
+                type="file"
+                accept="audio/*,.wav,.mp3,.m4a"
+                className="hidden"
+                onChange={(e) => handleUploadStem('vocals', e.target.files?.[0] || null)}
+              />
+            </label>
+            <label className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+              {uploadingStems ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Music className="w-3.5 h-3.5 text-violet-400" />}
+              {isAr ? 'رفع الموسيقى (Instrumental)' : 'Upload Instrumental'}
+              <input
+                type="file"
+                accept="audio/*,.wav,.mp3,.m4a"
+                className="hidden"
+                onChange={(e) => handleUploadStem('instrumental', e.target.files?.[0] || null)}
+              />
+            </label>
+            <label className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+              {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+              {isAr ? 'رفع .ZIP أو صور مراجع' : 'Upload .ZIP or Refs'}
+              <input
+                type="file"
+                multiple
+                accept=".zip,image/*,audio/*,.txt,.md,.csv,.json"
+                className="hidden"
+                onChange={(e) => handleUploadPack(e.target.files)}
+              />
+            </label>
+          </div>
         </div>
 
         {assets.length > 0 && (
@@ -1217,23 +1946,74 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
         )}
 
         {audioAsset && (
-          <div className="rounded-xl bg-zinc-950 border border-cyan-500/30 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
-            <span className="text-cyan-300 font-bold flex items-center gap-2">
-              <Music className="w-4 h-4" /> {audioAsset.filename}
-            </span>
-            <audio src={audioAsset.publicUrl} controls className="h-8 max-w-xs" />
+          <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-zinc-200 font-bold flex items-center gap-2">
+                <Music className="w-4 h-4 text-violet-400" /> {audioAsset.filename}
+              </span>
+              <audio src={audioAsset.publicUrl} controls controlsList="nodownload" className="h-8 max-w-xs" />
+            </div>
+            {(audioAsset.vocalsFilename || audioAsset.instrumentalFilename) && (
+              <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-zinc-800/80 text-[11px] text-zinc-400">
+                {audioAsset.vocalsFilename && (
+                  <span className="px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-emerald-300 font-semibold">
+                    ✓ {isAr ? 'غناء صافي (Lip-Sync):' : 'Vocals:'} {audioAsset.vocalsFilename}
+                  </span>
+                )}
+                {audioAsset.instrumentalFilename && (
+                  <span className="px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-violet-300 font-semibold">
+                    ✓ {isAr ? 'موسيقى (Master Mix):' : 'Instrumental:'} {audioAsset.instrumentalFilename}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         )}
 
+        {directorMode === 'auto' && (
+        <>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
           <div className="md:col-span-2">
-            <label className="block text-zinc-400 mb-1">
-              {isAr ? 'فكرة العمل أو تعليماتك للمخرج سينا (عربي أو إنجليزي)' : 'Production Brief for CINA Director'}
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="block text-zinc-400">
+                {isAr ? 'فكرة العمل أو تعليماتك للمخرج سينا (عربي أو إنجليزي)' : 'Production Brief for CINA Director'}
+              </label>
+              <button
+                type="button"
+                disabled={briefTranscribing}
+                onClick={toggleBriefVoiceRecording}
+                className={`px-2.5 py-0.5 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 border transition cursor-pointer disabled:opacity-40 ${
+                  briefRecording
+                    ? 'bg-rose-600 border-rose-500 text-white animate-pulse'
+                    : 'bg-zinc-950 hover:bg-violet-600/20 border-zinc-700 text-violet-300'
+                }`}
+                title={briefRecording ? (isAr ? 'إيقاف التسجيل' : 'Stop recording') : (isAr ? 'سجّل فكرة العمل بالصوت' : 'Dictate brief by voice')}
+              >
+                {briefTranscribing ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : briefRecording ? (
+                  <>
+                    <Square className="w-2.5 h-2.5" />
+                    <span className="font-mono">0:{String(briefRecSec).padStart(2, '0')}</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-3 h-3" />
+                    <span>{isAr ? 'احكي الفكرة بالصوت' : 'Voice Brief'}</span>
+                  </>
+                )}
+              </button>
+            </div>
             <input
               value={brief}
               onChange={(e) => setBrief(e.target.value)}
-              placeholder={isAr ? 'مثال: فيديو كليب سينمائي يجمع @ref_1 على المسرح مع @ref_2...' : 'e.g. Cinematic music video combining @ref_1 and @ref_2...'}
+              placeholder={
+                briefRecording
+                  ? isAr ? 'جاري تسجيل فكرتك... اضغط إيقاف عند الانتهاء' : 'Recording your idea... tap stop when done'
+                  : briefTranscribing
+                    ? isAr ? 'جاري تحويل صوتك لنص...' : 'Transcribing voice...'
+                    : isAr ? 'مثال: فيديو كليب سينمائي يجمع @ref_1 على المسرح مع @ref_2...' : 'e.g. Cinematic music video combining @ref_1 and @ref_2...'
+              }
               className="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3.5 py-2.5 text-white"
             />
           </div>
@@ -1266,6 +2046,23 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           </div>
         </div>
 
+        {lockedCharacters.length > 0 && selectedCharacterIds.length === 0 && (
+          <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap text-xs text-amber-200">
+            <span>
+              {isAr
+                ? 'تنبيه: لم تختر شخصية مثبّتة لهذا المشروع بعد — اختر الشخصية لتثبيت وجهها في كل المشاهد.'
+                : 'Reminder: No locked character selected yet — select one to lock face consistency across all shots.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => toggleCastMember(lockedCharacters[0].id)}
+              className="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 font-bold text-[11px] cursor-pointer"
+            >
+              {isAr ? `تفعيل ${lockedCharacters[0].name}` : `Enable ${lockedCharacters[0].name}`}
+            </button>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={() =>
@@ -1284,6 +2081,8 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           <span>{isAr ? 'بناء خطة المشاهد مع المخرج سينا' : 'Generate CINA Director Blueprint'}</span>
           <DomTakPricePill credits={blueprintCost} lang={lang} />
         </button>
+        </>
+        )}
       </div>
 
       {/* STEP 2: VISUAL SHOT BLUEPRINT GRID */}
@@ -1362,6 +2161,187 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
             </div>
           </div>
 
+          {/* CINEMA SOUNDTRACK & SFX STUDIO BAR (WORKS IN BOTH MANUAL & AUTO CINA MODE) */}
+          <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setScorePanelOpen((v) => !v)}
+                className="flex items-center gap-2 text-xs font-bold text-white cursor-pointer"
+              >
+                <AudioLines className="w-4 h-4 text-violet-400" />
+                <span>
+                  {isAr
+                    ? 'الموسيقى التصويرية والمؤثرات الصوتية (للمشروع أو المشاهد)'
+                    : 'Cinema Soundtrack & Sound Effects (Project / Scene)'}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-[10px] text-zinc-400">
+                  {audioAssets.filter((a) => a.assetType === 'score').length} {isAr ? 'موسيقى' : 'Score'} · {audioAssets.filter((a) => a.assetType === 'sfx').length} {isAr ? 'مؤثرات' : 'SFX'}
+                </span>
+              </button>
+              <div className="flex items-center gap-1.5">
+                {blueprint.soundtrack?.prompt && (
+                  <button
+                    type="button"
+                    disabled={generatingScore}
+                    onClick={() =>
+                      handleGenerateScore({
+                        prompt: blueprint.soundtrack?.prompt || '',
+                        mood: blueprint.soundtrack?.mood || 'دراما سينمائية',
+                        bpm: blueprint.soundtrack?.bpm || 86,
+                        title: blueprint.soundtrack?.titleAr || '',
+                        scope: 'project'
+                      })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 text-violet-200 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                  >
+                    {generatingScore ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                    {isAr ? 'ولّد الموسيقى المقترحة من سينا' : 'Generate CINA Suggested Score'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setScorePanelOpen((v) => !v)}
+                  className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-bold text-zinc-300 cursor-pointer"
+                >
+                  {scorePanelOpen ? (isAr ? 'إغلاق' : 'Hide') : (isAr ? '+ موسيقى تصويرية' : '+ Soundtrack')}
+                </button>
+              </div>
+            </div>
+
+            {scorePanelOpen && (
+              <div className="pt-2 border-t border-zinc-900 space-y-3 text-xs">
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                  <div className="md:col-span-2">
+                    <input
+                      type="text"
+                      value={scorePrompt}
+                      onChange={(e) => setScorePrompt(e.target.value)}
+                      placeholder={
+                        isAr
+                          ? 'وصف الموسيقى التصويرية (مثلاً: وتريات حزينة وعود شرقي بطيء لمشهد وداع درامي)...'
+                          : 'Describe instrumental score (e.g. tense dark cello & Arabic oud for suspense scene)...'
+                      }
+                      className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs text-white placeholder-zinc-500"
+                    />
+                  </div>
+                  <select
+                    value={scoreMood}
+                    onChange={(e) => setScoreMood(e.target.value)}
+                    className="rounded-xl bg-zinc-900 border border-zinc-800 px-2.5 py-2 text-xs text-zinc-200"
+                  >
+                    <option value="دراما سينمائية">{isAr ? 'دراما سينمائية' : 'Cinematic Drama'}</option>
+                    <option value="تشويق وغموض">{isAr ? 'تشويق وغموض' : 'Suspense & Mystery'}</option>
+                    <option value="أكشن وحماس">{isAr ? 'أكشن وحماس' : 'Epic Action'}</option>
+                    <option value="رومانسي دافئ">{isAr ? 'رومانسي دافئ' : 'Warm Romantic'}</option>
+                    <option value="رعب وتوتر">{isAr ? 'رعب وتوتر' : 'Horror & Tension'}</option>
+                    <option value="شرقي طربي هادئ">{isAr ? 'شرقي عود وناي' : 'Arabesque Oud & Ney'}</option>
+                  </select>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={generatingScore}
+                      onClick={() => handleGenerateScore()}
+                      className="flex-1 px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+                    >
+                      {generatingScore ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Music className="w-3.5 h-3.5" />}
+                      {isAr ? 'توليد موسيقى' : 'Generate'}
+                    </button>
+                    <label className="px-2.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 font-bold text-xs inline-flex items-center gap-1 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5 text-violet-400" />
+                      <input
+                        type="file"
+                        accept="audio/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          handleUploadAudioAsset('score', e.target.files?.[0] || null, null);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3 text-[11px] text-zinc-400 flex-wrap">
+                  <span>{isAr ? 'النطاق:' : 'Scope:'}</span>
+                  <button
+                    type="button"
+                    onClick={() => setScoreScope('project')}
+                    className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
+                      scoreScope === 'project' ? 'bg-violet-600 text-white' : 'bg-zinc-900 text-zinc-400 border border-zinc-800'
+                    }`}
+                  >
+                    {isAr ? 'للكل (الفيلم / المسلسل)' : 'Full Film / Series'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScoreScope('scene')}
+                    className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
+                      scoreScope === 'scene' ? 'bg-violet-600 text-white' : 'bg-zinc-900 text-zinc-400 border border-zinc-800'
+                    }`}
+                  >
+                    {isAr ? 'مقطع قصير لمشهد' : 'Single Scene Cue'}
+                  </button>
+                  <span className="text-zinc-500">·</span>
+                  <span>BPM:</span>
+                  <input
+                    type="number"
+                    min={55}
+                    max={170}
+                    value={scoreBpm}
+                    onChange={(e) => setScoreBpm(Number(e.target.value) || 86)}
+                    className="w-16 rounded-lg bg-zinc-900 border border-zinc-800 px-2 py-0.5 text-xs text-white"
+                  />
+                </div>
+
+                {audioAssets.filter((a) => a.assetType === 'score').length > 0 && (
+                  <div className="space-y-1.5">
+                    {audioAssets
+                      .filter((a) => a.assetType === 'score')
+                      .map((sc) => {
+                        const isSelected = selectedScoreId === sc.id;
+                        return (
+                          <div
+                            key={sc.id}
+                            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 border ${
+                              isSelected ? 'bg-violet-600/15 border-violet-500/40' : 'bg-zinc-900/70 border-zinc-800'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setSelectedScoreId(isSelected ? null : sc.id)}
+                              className="flex items-center gap-2 text-right cursor-pointer"
+                            >
+                              <span className={`w-4 h-4 rounded-full border flex items-center justify-center ${isSelected ? 'bg-violet-600 border-violet-500 text-white' : 'border-zinc-600'}`}>
+                                {isSelected && <Check className="w-2.5 h-2.5" />}
+                              </span>
+                              <div>
+                                <div className="text-xs font-bold text-white">{sc.title}</div>
+                                <div className="text-[10px] text-zinc-400">
+                                  {sc.mood || (isAr ? 'موسيقى تصويرية' : 'Score')} · {sc.durationSec}s
+                                </div>
+                              </div>
+                            </button>
+                            <div className="flex items-center gap-2">
+                              <DomTakAudioPlayer src={sc.audioUrl} compact className="w-48" />
+                              <button
+                                type="button"
+                                onClick={() => requestDeleteAudioAsset(sc)}
+                                className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                                title={isAr ? 'حذف' : 'Delete'}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {blueprint.shots.map((sh, idx) => {
               const liveShot = batch?.shots?.find((b: any) => b.shotNumber === sh.shotNumber);
@@ -1373,15 +2353,30 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                     isApproved ? 'border-zinc-800' : 'border-zinc-800/60 opacity-55'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                      <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-100 font-bold">#{sh.shotNumber}</span>
-                      <span className="font-bold text-white">{sh.cameraLabelAr}</span>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 flex-1 min-w-[140px]">
+                      <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-100 font-bold shrink-0">#{sh.shotNumber}</span>
+                      <input
+                        type="text"
+                        value={sh.cameraLabelAr}
+                        onChange={(e) => {
+                          const next = [...blueprint.shots];
+                          next[idx] = { ...sh, cameraLabelAr: e.target.value };
+                          setBlueprint({ ...blueprint, shots: next });
+                        }}
+                        className="flex-1 min-w-0 bg-transparent border-b border-transparent focus:border-violet-500 text-xs font-bold text-white focus:outline-none py-0.5"
+                      />
                     </div>
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400 font-semibold">
-                        {sh.durationSec}s
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleExtendShot(idx)}
+                        className="px-2 py-0.5 rounded-md bg-zinc-900 hover:bg-violet-600/20 border border-zinc-700 hover:border-violet-500/40 text-violet-300 font-bold text-[10px] inline-flex items-center gap-1 cursor-pointer"
+                        title={isAr ? 'تمديد سلس (Extend) يبدأ من آخر فريم بهذا المشهد' : 'Seamless Extend from last frame'}
+                      >
+                        <Plus className="w-2.5 h-2.5" />
+                        {isAr ? 'تمديد (Extend)' : 'Extend'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => toggleApproveShot(sh.shotNumber)}
@@ -1405,8 +2400,71 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                     </div>
                   </div>
 
+                  {/* Pro Shot Controls: Duration (4s/6s/8s/10s) + Cut Mode + Lip-Sync */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 pb-1 border-y border-zinc-900 text-[10px]">
+                    <div className="flex items-center gap-1">
+                      <span className="text-zinc-500 font-bold">{isAr ? 'المدة:' : 'Dur:'}</span>
+                      {[4, 6, 8, 10].map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => {
+                            const next = [...blueprint.shots];
+                            next[idx] = { ...sh, durationSec: sec };
+                            setBlueprint({ ...blueprint, shots: next });
+                          }}
+                          className={`px-2 py-0.5 rounded font-bold cursor-pointer transition ${
+                            Number(sh.durationSec) === sec
+                              ? 'bg-violet-600 text-white'
+                              : 'bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800'
+                          }`}
+                        >
+                          {sec}s
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = [...blueprint.shots];
+                          next[idx] = {
+                            ...sh,
+                            cutMode: sh.cutMode === 'continue_seamless' ? 'new_angle' : 'continue_seamless'
+                          };
+                          setBlueprint({ ...blueprint, shots: next });
+                        }}
+                        className={`px-2 py-0.5 rounded border font-bold cursor-pointer ${
+                          sh.cutMode === 'continue_seamless'
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {sh.cutMode === 'continue_seamless'
+                          ? isAr ? 'استمرار سلس' : 'Seamless'
+                          : isAr ? 'زاوية جديدة' : 'New Angle'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = [...blueprint.shots];
+                          next[idx] = { ...sh, isLipSync: !sh.isLipSync };
+                          setBlueprint({ ...blueprint, shots: next });
+                        }}
+                        className={`px-2 py-0.5 rounded border font-bold cursor-pointer ${
+                          sh.isLipSync
+                            ? 'bg-violet-600/20 border-violet-500/40 text-violet-200'
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-500 hover:text-white'
+                        }`}
+                      >
+                        {sh.isLipSync ? (isAr ? 'شفاه: شغّال' : 'Lip-Sync ON') : (isAr ? 'شفاه: مطفّي' : 'Lip-Sync OFF')}
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                    <ImageIcon className="w-4 h-4 text-fuchsia-400 shrink-0" />
+                    <ImageIcon className="w-4 h-4 text-violet-400 shrink-0" />
                     <DomTakSelect
                       dir={isAr ? 'rtl' : 'ltr'}
                       className="flex-1"
@@ -1418,19 +2476,45 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                       }}
                       options={refOptions}
                     />
+                    <label className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[10px] font-bold text-zinc-200 inline-flex items-center gap-1 cursor-pointer shrink-0">
+                      <Upload className="w-3 h-3 text-violet-400" />
+                      {isAr ? 'رفع صورة' : 'Upload'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          handleUploadSingleShotRef(idx, e.target.files?.[0] || null);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
                   </div>
 
-                  <label className="block text-[10px] font-bold text-zinc-400">
-                    {isAr ? 'وصف صورة البداية (Start Frame)' : 'Start Frame Description'}
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-[10px] font-bold text-zinc-400">
+                      {isAr ? 'وصف صورة البداية وحركة المشهد (Start Frame & Motion)' : 'Start Frame & Motion Prompt'}
+                    </label>
+                    <button
+                      type="button"
+                      disabled={enhancingShotNum === sh.shotNumber}
+                      onClick={() => handleEnhanceShotPrompt(idx)}
+                      className="px-2 py-0.5 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[10px] font-bold text-violet-300 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                      title={isAr ? 'يحسّن وصف المشهد سينمائياً بعقل سينا (نص فقط)' : 'Enhance scene prompt with CINA Brain'}
+                    >
+                      {enhancingShotNum === sh.shotNumber ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : <Sparkles className="w-2.5 h-2.5" />}
+                      {isAr ? 'حسّن البرومبت بعقل سينا' : 'Enhance Prompt'}
+                    </button>
+                  </div>
                   <textarea
                     rows={2}
                     value={sh.fluxPrompt}
                     onChange={(e) => {
                       const next = [...blueprint.shots];
-                      next[idx] = { ...sh, fluxPrompt: e.target.value };
+                      next[idx] = { ...sh, fluxPrompt: e.target.value, ltxPrompt: e.target.value };
                       setBlueprint({ ...blueprint, shots: next });
                     }}
+                    placeholder={isAr ? 'اكتب وصف المشهد بالعربي أو الإنجليزي واضغط «حسّن البرومبت»...' : 'Describe the scene & motion...'}
                     className="w-full rounded-xl bg-zinc-900 border border-zinc-800 p-2 text-[11px] text-zinc-300"
                   />
 
@@ -1448,6 +2532,156 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                     }}
                     className="w-full rounded-xl bg-zinc-900/70 border border-zinc-800 p-2 text-[11px] text-zinc-300"
                   />
+
+                  {/* PER-SHOT SOUND EFFECTS (SFX / FOLEY) STRIP */}
+                  <div className="rounded-xl bg-zinc-900/60 border border-zinc-800/80 p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold text-zinc-300 inline-flex items-center gap-1.5">
+                        <Volume2 className="w-3.5 h-3.5 text-violet-400" />
+                        {isAr ? 'المؤثرات الصوتية للمشهد' : 'Scene Sound Effects (SFX)'}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSfxDrawerShotNum(sfxDrawerShotNum === sh.shotNumber ? null : sh.shotNumber);
+                            setSfxPromptInput('');
+                            setSfxOffsetInput('0');
+                            setSfxDurationInput('4');
+                          }}
+                          className="px-2 py-0.5 rounded-md bg-zinc-950 hover:bg-violet-600/20 border border-zinc-700 text-[10px] font-bold text-violet-300 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Plus className="w-2.5 h-2.5" />
+                          {isAr ? 'مؤثر صوتي' : 'Add SFX'}
+                        </button>
+                        <label className="px-2 py-0.5 rounded-md bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-[10px] font-bold text-zinc-300 inline-flex items-center gap-1 cursor-pointer">
+                          <Upload className="w-2.5 h-2.5 text-zinc-400" />
+                          <input
+                            type="file"
+                            accept="audio/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              handleUploadAudioAsset('sfx', e.target.files?.[0] || null, sh.shotNumber);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* CINA-suggested SFX cues (1-click generate) */}
+                    {Array.isArray(sh.sfxCues) && sh.sfxCues.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {sh.sfxCues.map((cue, cIdx) => {
+                          const cueKey = `cue-${sh.shotNumber}-${cIdx}`;
+                          return (
+                            <button
+                              key={cueKey}
+                              type="button"
+                              disabled={generatingSfxKey === cueKey}
+                              onClick={() =>
+                                handleGenerateShotSfx({
+                                  shotNumber: sh.shotNumber,
+                                  prompt: cue.prompt || cue.titleAr,
+                                  title: cue.titleAr,
+                                  startOffsetSec: cue.startOffsetSec ?? 0,
+                                  durationSec: cue.durationSec ?? 4,
+                                  volume: cue.volume ?? 0.85,
+                                  keyTag: cueKey
+                                })
+                              }
+                              className="px-2 py-1 rounded-lg bg-violet-600/15 hover:bg-violet-600/25 border border-violet-500/30 text-[10px] font-bold text-violet-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                            >
+                              {generatingSfxKey === cueKey ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : <Sparkles className="w-2.5 h-2.5" />}
+                              <span>{cue.titleAr}</span>
+                              <span className="text-[9px] text-zinc-400">@{cue.startOffsetSec ?? 0}s</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Generated / Uploaded SFX attached to this shot */}
+                    {audioAssets
+                      .filter((a) => a.shotNumber === sh.shotNumber)
+                      .map((fx) => (
+                        <div key={fx.id} className="flex items-center justify-between gap-2 rounded-lg bg-zinc-950 border border-zinc-800 px-2 py-1.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[10px] font-bold text-white truncate">{fx.title}</div>
+                            <div className="text-[9px] text-zinc-500">
+                              {isAr ? `يبدأ عند ${fx.startOffsetSec}s · المدة ${fx.durationSec}s` : `@${fx.startOffsetSec}s · ${fx.durationSec}s`}
+                            </div>
+                          </div>
+                          <DomTakAudioPlayer src={fx.audioUrl} compact className="w-40 shrink-0" />
+                          <button
+                            type="button"
+                            onClick={() => requestDeleteAudioAsset(fx)}
+                            className="p-1 rounded text-zinc-500 hover:text-rose-400 cursor-pointer shrink-0"
+                            title={isAr ? 'حذف المؤثر' : 'Delete SFX'}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+
+                    {/* Inline SFX Generator Drawer */}
+                    {sfxDrawerShotNum === sh.shotNumber && (
+                      <div className="pt-1.5 border-t border-zinc-800 space-y-2">
+                        <input
+                          type="text"
+                          value={sfxPromptInput}
+                          onChange={(e) => setSfxPromptInput(e.target.value)}
+                          placeholder={isAr ? 'وصف المؤثر (مثلاً: صوت مطر غزير ورعد، صرير باب، فرامل سيارة...)' : 'Describe SFX (e.g. heavy rain & thunder, wooden door creak...)'}
+                          className="w-full rounded-lg bg-zinc-950 border border-zinc-700 px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-500"
+                        />
+                        <div className="flex items-center justify-between gap-2 flex-wrap text-[10px]">
+                          <div className="flex items-center gap-2">
+                            <label className="flex items-center gap-1 text-zinc-400">
+                              <span>{isAr ? 'يبدأ عند (ث):' : 'Start (s):'}</span>
+                              <input
+                                type="number"
+                                step="0.5"
+                                min="0"
+                                max={sh.durationSec}
+                                value={sfxOffsetInput}
+                                onChange={(e) => setSfxOffsetInput(e.target.value)}
+                                className="w-12 rounded bg-zinc-950 border border-zinc-700 px-1.5 py-0.5 text-white"
+                              />
+                            </label>
+                            <label className="flex items-center gap-1 text-zinc-400">
+                              <span>{isAr ? 'المدة (ث):' : 'Dur (s):'}</span>
+                              <input
+                                type="number"
+                                step="0.5"
+                                min="1"
+                                max="15"
+                                value={sfxDurationInput}
+                                onChange={(e) => setSfxDurationInput(e.target.value)}
+                                className="w-12 rounded bg-zinc-950 border border-zinc-700 px-1.5 py-0.5 text-white"
+                              />
+                            </label>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={generatingSfxKey === `manual-${sh.shotNumber}`}
+                            onClick={() =>
+                              handleGenerateShotSfx({
+                                shotNumber: sh.shotNumber,
+                                prompt: sfxPromptInput,
+                                startOffsetSec: Number(sfxOffsetInput) || 0,
+                                durationSec: Number(sfxDurationInput) || 4,
+                                keyTag: `manual-${sh.shotNumber}`
+                              })
+                            }
+                            className="px-3 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                          >
+                            {generatingSfxKey === `manual-${sh.shotNumber}` ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                            {isAr ? 'توليد المؤثر' : 'Generate SFX'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
 
                   {sh.imageUrl && (
                     <div className="rounded-xl overflow-hidden border border-zinc-800 bg-black space-y-1.5 p-2">
@@ -1597,33 +2831,91 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           )}
         </div>
       )}
-      {/* SAVED PRODUCTION HISTORY (FROM DB) */}
-      {historyBatches.length > 0 && (
+      {/* SAVED PRODUCTION HISTORY — SCOPED STRICTLY TO THIS PROJECT */}
+      {(() => {
+        const projectBatches = activeProject
+          ? historyBatches.filter((hb) => hb.titleAr === activeProject.title || hb.titleEn === activeProject.title)
+          : historyBatches;
+        if (projectBatches.length === 0) return null;
+        return (
         <div className="rounded-3xl bg-zinc-900/70 border border-zinc-800 p-5 space-y-3">
           <h4 className="text-xs font-extrabold text-zinc-300 flex items-center gap-2">
             <Film className="w-4 h-4 text-violet-400" />
-            {isAr ? 'الإنتاجات المحفوظة سابقاً (CINA DB History)' : 'Saved CINA Productions (DB History)'}
+            {isAr ? `الإنتاجات المحفوظة لهذا المشروع (${projectBatches.length})` : `Saved Productions (${projectBatches.length})`}
           </h4>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
-            {historyBatches.slice(0, 6).map((hb) => (
-              <button
+            {projectBatches.slice(0, 6).map((hb) => (
+              <div
                 key={hb.id}
-                type="button"
-                onClick={() => setBatch(hb)}
-                className="text-start rounded-2xl bg-zinc-950 hover:bg-zinc-900 border border-zinc-800 p-3 space-y-1 cursor-pointer transition"
+                className="rounded-2xl bg-zinc-950 hover:bg-zinc-900 border border-zinc-800 p-3 flex items-start justify-between gap-2 transition"
               >
-                <div className="font-bold text-white truncate">{isAr ? hb.titleAr || hb.id : hb.titleEn || hb.id}</div>
-                <div className="flex items-center justify-between text-[10px] text-zinc-400">
-                  <span>{hb.shots?.length || 0} {isAr ? 'مشاهد' : 'shots'}</span>
-                  <span className={hb.status === 'completed' ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
-                    {hb.status} ({hb.progress}%)
-                  </span>
-                </div>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBatch(hb);
+                    if (!blueprint && Array.isArray(hb.shots) && hb.shots.length > 0) {
+                      setBlueprint({
+                        projectTitleAr: hb.titleAr || activeProject?.title || 'مشروع سينا',
+                        projectTitleEn: hb.titleEn || activeProject?.title || 'CINA Project',
+                        directorSummaryAr: '',
+                        shots: hb.shots.map((s: any, i: number) => ({
+                          shotNumber: Number(s.shotNumber || i + 1),
+                          refTag: s.refTag || '@ref_1',
+                          cutMode: s.cutMode === 'continue_seamless' ? 'continue_seamless' : 'new_angle',
+                          isLipSync: Boolean(s.isLipSync),
+                          cameraLabelAr: s.cameraLabelAr || `مشهد #${i + 1}`,
+                          durationSec: Number(s.durationSec || 6),
+                          fluxPrompt: s.fluxPrompt || '',
+                          ltxPrompt: s.ltxPrompt || '',
+                          imageUrl: s.imageUrl || undefined,
+                          approved: true
+                        }))
+                      });
+                    }
+                  }}
+                  className="text-start flex-1 min-w-0 space-y-1 cursor-pointer"
+                >
+                  <div className="font-bold text-white truncate">{isAr ? hb.titleAr || hb.id : hb.titleEn || hb.id}</div>
+                  <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                    <span>{hb.shots?.length || 0} {isAr ? 'مشاهد' : 'shots'}</span>
+                    <span className={hb.status === 'completed' ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                      {hb.status} ({hb.progress}%)
+                    </span>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmDelete({
+                      title: isAr ? 'حذف هذا الإنتاج من السجل؟' : 'Delete Saved Production?',
+                      message: isAr ? `هل أنت متأكد من حذف «${hb.titleAr || hb.id}» نهائياً؟` : `Permanently delete "${hb.titleEn || hb.id}"?`,
+                      onConfirm: async () => {
+                        try {
+                          const r = await fetch(`${apiBase}/batches/${encodeURIComponent(hb.id)}`, {
+                            method: 'DELETE',
+                            headers: authHeaders()
+                          });
+                          if (r.ok) {
+                            setHistoryBatches((prev) => prev.filter((x) => x.id !== hb.id));
+                            if (batch?.id === hb.id) setBatch(null);
+                          }
+                        } catch {}
+                      }
+                    })
+                  }
+                  className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer shrink-0"
+                  title={isAr ? 'حذف الإنتاج' : 'Delete production'}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
             ))}
           </div>
         </div>
-      )}
+        );
+      })()}
+            </>
+          )}
         </div>
       )}
 

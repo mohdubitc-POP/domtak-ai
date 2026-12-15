@@ -206,33 +206,10 @@ export async function generateCheckedKeyframe({
     modalImagePath = result.outputPath;
     imageUrl = `/api/modal/files/${relPath}`;
 
-    try {
-      onProgress?.('auto_qc', 'فحص الهوية ولون العيون والاستمرارية البصرية (Gemini 3.8 Flash Vision)...', 48);
-      const imgResp = await fetch(`${MODAL_ENGINE_URL}/files/${relPath}`);
-      if (imgResp.ok) {
-        const buf = Buffer.from(await imgResp.arrayBuffer());
-        finalQc = await verifyImageWithGeminiQC({
-          imageBase64: buf.toString('base64'),
-          refImageBase64: resolvedRefBase64,
-          prevImageBase64,
-          mimeType: 'image/png',
-          expectedText,
-          ltxPrompt,
-          fluxPrompt: currentPrompt,
-          continuityLedger
-        });
-        finalQc = { ...finalQc, attempts, elapsedSeconds };
-        if (finalQc?.passed !== false) break;
-        if (finalQc?.correctedFluxPrompt && String(finalQc.correctedFluxPrompt).trim().length > 25) {
-          currentPrompt = String(finalQc.correctedFluxPrompt).trim();
-        }
-      } else {
-        break;
-      }
-    } catch (qcErr) {
-      console.warn(`[Auto-QC] Scene #${sceneNum} QC check error:`, qcErr?.message);
-      break;
-    }
+    // STRICT INTERNAL EXECUTION RULE: NEVER send face/character keyframes to external Gemini Vision QC!
+    // Creator inspects & approves/re-rolls keyframes directly in Stage 3 (plus future internal Modal InsightFace/Qwen-VL QC).
+    finalQc = { passed: true, attempts, elapsedSeconds, reason: 'Internal render complete' };
+    break;
   }
 
   return {
@@ -261,6 +238,7 @@ export function startSceneRenderJob({
   durationSeconds = 8,
   refImageLocalPath = null,
   refImageBase64 = null,
+  existingRefModalPath = null,
   prevShotModalImagePath = null,
   continuityLedger = '',
   existingModalImagePath = null,
@@ -284,7 +262,7 @@ export function startSceneRenderJob({
     mode,
     status: 'running',
     stage: 'preparing',
-    stageLabelAr: 'جاري تجهيز الملفات وإرسالها لمحرّك Modal GPU...',
+    stageLabelAr: 'جاري تجهيز المشهد لبدء التصوير...',
     progress: 10,
     elapsedSeconds: 0,
     imageUrl: null,
@@ -314,6 +292,7 @@ export function startSceneRenderJob({
           aspectRatio,
           refImageLocalPath,
           refImageBase64,
+          existingRefModalPath,
           prevShotModalImagePath,
           onProgress: (stage, labelAr, pct) => {
             job.stage = stage;
@@ -332,7 +311,7 @@ export function startSceneRenderJob({
       if (mode === 'video' && !audioLocalPath && !job.modalLastImagePath && String(endFluxPrompt || '').trim()) {
         try {
           job.stage = 'generating_end_keyframe';
-          job.stageLabelAr = 'جاري توليد صورة النهاية (End Frame) على FLUX.1-Kontext...';
+          job.stageLabelAr = 'جاري تجهيز صورة نهاية المشهد...';
           job.progress = 54;
           const endRefPath = refModalPath || job.modalImagePath;
           const endSeed = Math.floor(1000 + Math.random() * 89999);
@@ -382,7 +361,7 @@ export function startSceneRenderJob({
         }
 
         job.stage = 'rendering_video';
-        job.stageLabelAr = 'جاري ريندر الفيديو HD على كرت H100 (LTX 2.5)...';
+        job.stageLabelAr = 'جاري إخراج وتصوير المشهد بجودة عالية...';
         job.progress = 62;
 
         const vidSubmit = await modalFetchJson('/video', 'POST', {

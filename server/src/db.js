@@ -781,7 +781,61 @@ db.exec(`
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS studio_visual_assets (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL DEFAULT 'demo-creator',
+    title TEXT NOT NULL,
+    image_url TEXT NOT NULL,
+    aspect_ratio TEXT NOT NULL DEFAULT '16:9',
+    prompt TEXT NOT NULL DEFAULT '',
+    text_overlay_json TEXT,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS studio_audio_assets (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL DEFAULT 'demo-creator',
+    project_id TEXT,
+    asset_type TEXT NOT NULL DEFAULT 'sfx',
+    scope TEXT NOT NULL DEFAULT 'scene',
+    shot_number INTEGER,
+    title TEXT NOT NULL,
+    prompt TEXT NOT NULL DEFAULT '',
+    mood TEXT NOT NULL DEFAULT '',
+    audio_url TEXT NOT NULL,
+    local_path TEXT,
+    duration_sec REAL NOT NULL DEFAULT 5,
+    start_offset_sec REAL NOT NULL DEFAULT 0,
+    volume REAL NOT NULL DEFAULT 0.8,
+    engine TEXT NOT NULL DEFAULT 'fal-sfx',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS cina_chat_messages (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL DEFAULT 'demo-creator',
+    project_id TEXT,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    voice_url TEXT,
+    actions_json TEXT,
+    attachments_json TEXT,
+    created_at TEXT NOT NULL
+  );
 `);
+
+try {
+  const projCols = db.prepare(`PRAGMA table_info(cina_projects)`).all().map((c) => c.name);
+  if (!projCols.includes('blueprint_json')) {
+    db.exec(`ALTER TABLE cina_projects ADD COLUMN blueprint_json TEXT`);
+  }
+} catch {
+  // ignore if already present
+}
 
 try {
   const vaultCols = db.prepare(`PRAGMA table_info(character_media_vault)`).all().map((c) => c.name);

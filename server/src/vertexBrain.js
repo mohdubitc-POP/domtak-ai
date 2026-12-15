@@ -99,21 +99,28 @@ export function getBrainStatus() {
  */
 export async function callVertexGemini({
   model = GEMINI_FLASH_MODEL,
+  location = GEMINI_LOCATION,
   systemInstruction,
   parts,
   responseMimeType = 'application/json',
-  temperature = 0.7
+  temperature = 0.7,
+  thinkingBudget = null
 }) {
   const token = await getVertexAccessToken();
-  const host = GEMINI_LOCATION === 'global' ? 'aiplatform.googleapis.com' : `${GEMINI_LOCATION}-aiplatform.googleapis.com`;
+  const host = location === 'global' ? 'aiplatform.googleapis.com' : `${location}-aiplatform.googleapis.com`;
   const modelsToTry = model === GEMINI_PRO_MODEL ? [GEMINI_PRO_MODEL, GEMINI_PRO_FALLBACK_MODEL] : [model];
 
+  const generationConfig = {
+    temperature,
+    maxOutputTokens: 8192,
+    responseMimeType
+  };
+  if (thinkingBudget !== null && thinkingBudget !== undefined) {
+    generationConfig.thinkingConfig = { thinkingBudget: Number(thinkingBudget) };
+  }
   const body = {
     contents: [{ role: 'user', parts }],
-    generationConfig: {
-      temperature,
-      responseMimeType
-    }
+    generationConfig
   };
   if (systemInstruction) {
     body.systemInstruction = { parts: [{ text: systemInstruction }] };
@@ -122,7 +129,7 @@ export async function callVertexGemini({
   let lastErr = null;
   for (let i = 0; i < modelsToTry.length; i++) {
     const activeModel = modelsToTry[i];
-    const url = `https://${host}/v1/projects/${GCP_PROJECT}/locations/${GEMINI_LOCATION}/publishers/google/models/${activeModel}:generateContent`;
+    const url = `https://${host}/v1/projects/${GCP_PROJECT}/locations/${location}/publishers/google/models/${activeModel}:generateContent`;
     const res = await fetch(url, {
       method: 'POST',
       headers: {
@@ -137,7 +144,37 @@ export async function callVertexGemini({
       const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
       if (responseMimeType === 'application/json') {
         const cleaned = text.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-        return JSON.parse(cleaned);
+        if (!cleaned) {
+          throw new Error('لم يصل رد واضح من المحرك، جرّب المحاولة مرة أخرى.');
+        }
+        try {
+          return JSON.parse(cleaned);
+        } catch {
+          // Try extracting the outermost JSON object if extra text wrapped it
+          const firstBrace = cleaned.indexOf('{');
+          const lastBrace = cleaned.lastIndexOf('}');
+          if (firstBrace >= 0 && lastBrace > firstBrace) {
+            try {
+              return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+            } catch {
+              // Fall through to graceful recovery below
+            }
+          }
+          // Graceful recovery if JSON was truncated mid-stream so chat never crashes
+          const replyMatch = cleaned.match(/"replyAr"\s*:\s*"([\s\S]*?)(?:"\s*,|"\s*\}|$)/);
+          const transMatch = cleaned.match(/"transcript"\s*:\s*"([\s\S]*?)(?:"\s*,|"\s*\}|$)/);
+          if (transMatch?.[1]) {
+            return { transcript: transMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').trim() };
+          }
+          if (replyMatch?.[1]) {
+            return {
+              replyAr: replyMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').trim(),
+              spokenSummaryAr: '',
+              actions: []
+            };
+          }
+          throw new Error('تعذّر قراءة الرد بشكل كامل، جرّب إعادة إرسال رسالتك.');
+        }
       }
       return text;
     }
@@ -216,21 +253,27 @@ export async function generateVertexMusic({ prompt, negativePrompt = '', seed, u
 }
 
 /**
- * Step 2: Audio-to-Text Voice Brief Transcription (Arabic + English) via Gemini 2.5 Flash.
+ * Step 2: Ultra-fast Server-Side Audio-to-Text Voice Transcription (Web + iOS + Android).
+ * Automatically routes to regional us-central1 gemini-2.5-flash (~0.8s, zero 429, zero UI exposure).
  */
 export async function transcribeVoiceBrief({ buffer, mimeType = 'audio/webm' }) {
   const b64 = buffer.toString('base64');
-  return callVertexGemini({
+  const cleanMime = String(mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+  const text = await callVertexGemini({
     model: GEMINI_FLASH_MODEL,
+    location: 'global',
     systemInstruction:
-      'You are DomTak.ai Multilingual Voice-to-Text Director Transcriber. Transcribe the creator voice note with ultra-high accuracy across ALL Arabic dialects (Levantine/Shami, Jordanian, Palestinian, Syrian, Lebanese, Gulf/Khaleeji, Saudi, Emirati, Egyptian, Iraqi, Maghrebi, Modern Standard Arabic) AND English (including code-switching like "futuristic", "Lamborghini", "lip-sync", "reference", "equalizer"). Preserve natural spoken wording cleanly without inventing words. Return STRICT JSON: {"transcript":"exact clean transcription","language":"ar|en|mixed","detectedFormat":"music_video|live_concert|ai_series|comedy_sketch|documentary|taks_9_16|motion_cover","requestedElements":["..."]}',
+      'Transcribe the spoken Arabic (any dialect: Levantine, Egyptian, Khaliji, Iraqi, Fusha) or English audio accurately and concisely. Return ONLY the exact spoken transcript as plain text, with zero commentary, zero quotes, and zero markdown.',
     parts: [
-      { inlineData: { mimeType, data: b64 } },
-      { text: 'Transcribe this creator voice message accurately across dialects and return strict JSON.' }
+      { inlineData: { mimeType: cleanMime, data: b64 } },
+      { text: 'Transcribe this audio accurately.' }
     ],
-    responseMimeType: 'application/json',
-    temperature: 0.1
+    responseMimeType: 'text/plain',
+    temperature: 0.0,
+    thinkingBudget: 0
   });
+  const transcript = String(text || '').trim().replace(/^["«]|["»]$/g, '');
+  return { transcript, text: transcript };
 }
 
 /**
@@ -665,45 +708,33 @@ export async function planAutoDirectorBatchWithGemini({
   audioAsset = null,
   customRulesText = ''
 }) {
+  // STRICT TEXT-ONLY DIRECTOR RULE:
+  // NEVER send raw artist face photos or raw copyrighted song audio to Gemini!
+  // Gemini acts strictly as a Text-Only Creative Director on anonymous @ref_X tags + offline FFprobe audio duration.
   const parts = [];
-  // Attach up to 6 reference images so Gemini 4 Vision actually sees every character/location!
-  for (const asset of assets.slice(0, 6)) {
-    if (asset.localPath && fs.existsSync(asset.localPath)) {
-      const ext = path.extname(asset.localPath).toLowerCase();
-      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-      const b64 = fs.readFileSync(asset.localPath).toString('base64');
-      parts.push({ text: `Reference Asset ${asset.tag} (${asset.filename}):` });
-      parts.push({ inlineData: { mimeType: mime, data: b64 } });
-    }
-  }
-
-  // Attach actual audio file (up to 15MB) so CINA Director LISTENS to real phrase endings, pauses & beat drops!
-  let hasAudioAttached = false;
+  let audioDurationSec = null;
   if (audioAsset?.localPath && fs.existsSync(audioAsset.localPath)) {
     try {
-      const stat = fs.statSync(audioAsset.localPath);
-      if (stat.size > 0 && stat.size <= 15 * 1024 * 1024) {
-        const ext = path.extname(audioAsset.localPath).toLowerCase();
-        const audioMime = ext === '.wav' ? 'audio/wav' : ext === '.m4a' ? 'audio/mp4' : 'audio/mpeg';
-        const audioB64 = fs.readFileSync(audioAsset.localPath).toString('base64');
-        parts.push({ text: `Master Audio Track (${audioAsset.filename}) — LISTEN carefully to exact vocal phrase endings, pauses, and energy shifts so cuts NEVER land mid-word:` });
-        parts.push({ inlineData: { mimeType: audioMime, data: audioB64 } });
-        hasAudioAttached = true;
-      }
+      const out = execSync(
+        `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${audioAsset.localPath.replace(/"/g, '\\"')}"`,
+        { encoding: 'utf8', timeout: 4000 }
+      ).trim();
+      const parsedDur = parseFloat(out);
+      if (Number.isFinite(parsedDur) && parsedDur > 0) audioDurationSec = Math.round(parsedDur * 10) / 10;
     } catch {
-      // non-fatal: proceed without inline audio
+      // non-fatal
     }
   }
 
   const manifest = assets.map((a) => `${a.tag}: ${a.filename}`).join('\n');
   parts.push({
     text: `Format: ${format} (${aspectRatio})
-Audio Track Attached: ${hasAudioAttached ? 'YES — align every cut to real phrase/beat boundaries in the audio!' : 'NO — design pure cinematic narrative pacing (Establishing -> Tracking -> Close-Up -> Climax).'}
-Available Reference Assets:
+Audio Track Attached: ${audioDurationSec ? `YES (Duration: ${audioDurationSec} seconds — plan clean 6-8s cinematic shots pacing naturally across the track!)` : 'NO — design pure cinematic narrative pacing (Establishing -> Tracking -> Close-Up -> Climax).'}
+Available Anonymous Reference Tags (use @ref_1, @ref_2 etc. — do NOT invent real person names):
 ${manifest || 'None (text-to-image)'}
 
 Optional script/notes from creator:
-${promptsText || '(none — invent a cohesive, visually diverse cinematic story from the brief and audio!)'}
+${promptsText || '(none — invent a cohesive, visually diverse cinematic story from the brief!)'}
 
 Creator Brief:
 ${brief || 'Direct a cohesive, emotionally compelling multi-shot cinematic production with varied camera angles, real visual storytelling, and natural editorial pacing.'}`
@@ -724,9 +755,9 @@ DIRECTING & EDITING INTELLIGENCE (MANDATORY):
    - Use "cutMode": "new_angle" when switching to a fresh camera angle, location, B-roll, or character at a natural beat/phrase boundary.
    - Use "cutMode": "continue_seamless" when a single continuous action or long unbroken phrase must continue smoothly from the exact last frame of the previous shot (ZERO jump-cut!).
    - MASTER OUTFIT, POSITIVE-ONLY PROMPTING & CHOREOGRAPHY (Rules #37, #39, #40, #41, #42): Lock ONE exact garment construction per Act using a Waist-Up Master Outfit Reference (showing hands as "bare unadorned hands" unless a specific watch/ring is locked on every shot) and chain all shots from it. NEVER write negative words ("NO tassel", "NO sunglasses", "NOT speaking") inside positive image/video prompts (diffusion models bleed negated nouns into pixels); describe desired traits strictly positively ("smooth plain white front placket", "clear uncovered eyes", "flat smooth rounded crown under agal"). On silent shots ("isLipSync": false), specify "keeping lips gently closed in a warm smile". On singing shots ("isLipSync": true), NEVER prompt "clapping" or frozen grins (clapping freezes the jaw; save clapping for background friends or silent shots). On dance/performance shots, choreograph specific energetic two-hand rhythmic dance moves, expressive smiling, and lively facial micro-actions — never generic "subtle hand gestures".
-4. LIP-SYNC FLAG ("isLipSync"):
-   - Set "isLipSync": true ONLY on shots where the character is actively singing or speaking on camera (and ALWAYS leave "endFluxPrompt": "" on lip-sync shots so the mouth and background move naturally).
-   - Set "isLipSync": false on silent cinematic shots, establishing wide shots, B-roll, or dramatic reaction shots.
+4. LIP-SYNC FLAG ("isLipSync") & REAL LANDMARK GEOMETRY:
+   - In a "music_video" with audio attached, set "isLipSync": true on ALL singing performance shots where the artist's face is visible (do NOT leave singing shots as false!). Set "isLipSync": false ONLY on pure scenery/B-roll or rear-view shots.
+   - ICONIC LANDMARK GEOMETRY: Whenever the creator requests a real landmark (e.g. Riyadh's Kingdom Centre Tower / برج المملكة, Burj Khalifa, Petra, Pyramids), describe its exact unmistakable architectural silhouette geometrically in English (e.g. for Kingdom Tower Riyadh: "the iconic Riyadh Kingdom Centre skyscraper featuring its unmistakable giant inverted parabolic arch cutout and illuminated skybridge at the crown, glowing softly against the Riyadh night sky") so the image generator renders the real landmark accurately!
 5. Preserve exact character identity, face, eyes, and hairstyle VERBATIM from the reference images. NEVER write literal "@ref_1" or "@ref_2" tokens inside fluxPrompt or ltxPrompt — use official FLUX.2-klein index syntax ("the exact man from image 1", "the exact woman from image 2"). DO NOT over-describe eye color or facial features in text (let the 1024px reference image supply exact natural eyes & face directly without text color-override); focus the text prompt on wardrobe, weather/wetness, pose, expression, lighting, and camera! Never put random frozen spectators behind the lead subject.
 6. PHYSICAL & SPATIAL CONTINUITY SUPERVISOR (Rule #18 & #19 — MANDATORY):
    - Carry forward a persistent physical state across EVERY consecutive shot (wet rain-drenched hair/clothes stay wet indoors until dried; NEVER switch matte wool blazer to shiny leather or t-shirt!).
@@ -740,6 +771,12 @@ Return STRICT JSON:
   "projectTitleEn": "Project Title in English",
   "directorSummaryAr": "ملخص إخراجي احترافي بالعربي يشرح القصة البصرية وتنوع اللقطات وتوقيت القطع والاستمرارية الفيزيائية",
   "continuityLedger": "Exact wardrobe fabric + hair/weather state carried across all shots (e.g. rain-soaked curly hair + wet matte black blazer over black hoodie)",
+  "soundtrack": {
+    "titleAr": "عنوان الموسيقى التصويرية للعمل (مثلاً: ثيم الغموض والتشويق)",
+    "mood": "Cinematic Drama | Suspense | Romantic | Action | Epic Arabesque",
+    "bpm": 86,
+    "prompt": "Purely instrumental cinematic score description (NO vocals) matching the film/series atmosphere"
+  },
   "shots": [
     {
       "shotNumber": 1,
@@ -750,6 +787,9 @@ Return STRICT JSON:
       "audioStartSec": 0,
       "durationSec": 6,
       "dialogueOrLyrics": "",
+      "sfxCues": [
+        { "titleAr": "صوت مطر خفيف ورعد بعيد", "prompt": "Soft steady rain on asphalt with distant low thunder rumble, cinema foley", "startOffsetSec": 0.5, "durationSec": 4, "volume": 0.75 }
+      ],
       "fluxPrompt": "Positive-only FLUX.2-klein-4B START keyframe prompt (85-105 words, zero negative words, zero random spectators, preserve exact hairstyle/face verbatim from @ref_X, rich cinematic lighting & composition)",
       "endFluxPrompt": "",
       "ltxPrompt": "Unbroken cinematic LTX 2.5 motion prompt with dynamic camera movement (push-in, tracking, orbit), living background atmosphere (rain, sweeping beams, drifting haze, moving silhouettes), and expressive natural subject motion"
@@ -758,22 +798,12 @@ Return STRICT JSON:
 }
 Generate 3 to 8 cohesive, varied shots (or match explicit shot count in creator brief, max 12 shots). Ensure cumulative audioStartSec is contiguous with zero gaps.`;
 
-  try {
-    return await callVertexGemini({
-      model: GEMINI_DIRECTOR_FAST_MODEL,
-      systemInstruction,
-      parts,
-      responseMimeType: 'application/json',
-      temperature: 0.7
-    });
-  } catch (err) {
-    console.warn(`[VertexBrain] ${GEMINI_DIRECTOR_FAST_MODEL} fallback -> ${GEMINI_FLASH_MODEL}:`, err?.message);
-    return callVertexGemini({
-      model: GEMINI_FLASH_MODEL,
-      systemInstruction,
-      parts,
-      responseMimeType: 'application/json',
-      temperature: 0.7
-    });
-  }
+  return callVertexGemini({
+    model: GEMINI_FLASH_MODEL,
+    location: 'global',
+    systemInstruction,
+    parts,
+    responseMimeType: 'application/json',
+    temperature: 0.7
+  });
 }
