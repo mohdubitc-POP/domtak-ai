@@ -5798,12 +5798,12 @@ const LORA_ANGLE_SPECS = [
   { id: 'three_quarter_l', label: '3/4 Left', labelAr: 'زاوية 3/4 يسار (768×768)', width: 768, height: 768, prompt: 'Centered head-and-shoulders studio portrait turned 35 degrees to the left, full head completely visible with generous headroom above the head, warm subtle smile, soft studio rim light, clean neutral studio backdrop' },
   { id: 'three_quarter_r', label: '3/4 Right', labelAr: 'زاوية 3/4 يمين (768×768)', width: 768, height: 768, prompt: 'Centered head-and-shoulders studio portrait turned 35 degrees to the right, full head completely visible with generous headroom above the head, natural candid look, warm studio key light, clean neutral studio backdrop' },
   { id: 'profile', label: 'Side Angle (60°)', labelAr: 'زاوية جانبية 60° (768×768)', width: 768, height: 768, prompt: 'Centered head-and-shoulders studio portrait turned 60 degrees to the side, full head completely visible with generous headroom above the head, preserving exact hair and natural appearance from the reference without adding any hat or accessories, sharp natural jawline, even studio lighting, clean neutral studio backdrop' },
-  { id: 'speaking', label: 'Medium Speaking (16:9)', labelAr: 'لقطة متوسطة للحديث (1024×576)', width: 1024, height: 576, prompt: 'Cinematic 16:9 medium shot facing camera in a clean modern studio, full head and shoulders centered with generous headroom above the head, expressive warm smile and natural speaking posture, studio key light' },
+  { id: 'speaking', label: 'Medium Speaking (16:9)', labelAr: 'لقطة متوسطة للحديث (1024×576)', width: 1024, height: 576, prompt: 'Cinematic 16:9 medium shot facing camera against a clean neutral studio backdrop, full head and shoulders centered with generous headroom above the head, expressive warm smile and natural speaking posture, soft even studio key light' },
   { id: 'full_body', label: 'Standing Portrait (3:4)', labelAr: 'لقطة واقف (768×1024)', width: 768, height: 1024, prompt: 'Vertical 3:4 three-quarter standing studio portrait from head to knees with generous headroom above the head, clear detailed face matching the reference photos, tall natural upright standing posture, sharp focus, clean neutral studio backdrop' }
 ];
 
 const LORA_MOTION_SPECS = [
-  { id: 'walk', anglePref: ['full_body', 'front'], label: 'Walking Forward (49f)', labelAr: 'مشي طبيعي للأمام', prompt: 'Medium tracking shot gliding smoothly backward. {TOKEN} walks calmly forward in a clean modern studio, preserving the exact face, hair, and clothing from the opening frame without adding any hats, glasses, or accessories, full head visible with headroom, natural relaxed posture and calm confident expression. Sound: soft footsteps and quiet studio room tone.' },
+  { id: 'walk', anglePref: ['full_body', 'front'], label: 'Walking Forward (49f)', labelAr: 'مشي طبيعي للأمام', prompt: 'Medium tracking shot gliding smoothly backward. {TOKEN} walks calmly forward against a clean neutral studio backdrop, preserving the exact face, hair, and clothing from the opening frame without adding any hats, glasses, or accessories, full head visible with headroom, natural relaxed posture and calm confident expression. Sound: soft footsteps and quiet studio room tone.' },
   { id: 'head_turn', anglePref: ['three_quarter_l', 'front'], label: 'Slow Head Turn (49f)', labelAr: 'التفاتة رأس يمين ويسار', prompt: 'Medium studio portrait. The camera holds completely steady. {TOKEN} blinks naturally and gently turns their head slightly to the left and back toward the camera with a calm confident smile, preserving the exact face, hair, and clothing from the opening frame without adding any hats, glasses, or accessories. Sound: quiet studio room tone.' },
   { id: 'gesture', anglePref: ['speaking', 'front'], label: 'Hand Gesture & Nod (49f)', labelAr: 'إيماءة وحركة يد طبيعية', prompt: 'Medium studio portrait. The camera holds completely steady. {TOKEN} gives a natural warm nod and subtle relaxed smile while looking into the lens with natural blinking, preserving the exact face, hair, and clothing from the opening frame without adding any hats, glasses, or accessories. Sound: quiet studio room tone.' },
   { id: 'profile_turn', anglePref: ['three_quarter_r', 'speaking'], label: '3/4 Turn Motion (49f)', labelAr: 'التفاف من زاوية جانبية', prompt: 'Waist-up medium studio shot. The camera holds completely steady. {TOKEN} shifts shoulders slightly and turns smoothly toward the camera with a natural blink and confident smile, preserving the exact face, hair, and clothing from the opening frame without adding any hats, glasses, or accessories. Sound: quiet studio room tone.' }
@@ -6168,7 +6168,7 @@ app.post('/api/lora/jobs/:id/generate-angles', async (req, res) => {
       const refModalPaths = await ensureReferenceModalPaths(workingJob);
       const collected = [];
 
-      await Promise.all(
+      await Promise.allSettled(
         LORA_ANGLE_SPECS.map(async (spec) => {
           const angleObj = await generateSingleAngleOnModal(workingJob, spec, refModalPaths);
           collected.push(angleObj);
@@ -6181,6 +6181,10 @@ app.post('/api/lora/jobs/:id/generate-angles', async (req, res) => {
           `).run(JSON.stringify(ordered), new Date().toISOString(), job.id);
         })
       );
+
+      if (collected.length === 0) {
+        throw new Error('All angle generations failed');
+      }
 
       const finalOrdered = LORA_ANGLE_SPECS.map((sp) => collected.find((c) => c.id === sp.id)).filter(Boolean);
       db.prepare(`
