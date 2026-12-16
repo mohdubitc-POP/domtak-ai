@@ -237,6 +237,7 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
   };
 
   const [localAddedArtists, setLocalAddedArtists] = useState<Artist[]>([]);
+  const [targetScope, setTargetScope] = useState<'studio_crew' | 'existing_artist'>(lockArtist ? 'existing_artist' : 'studio_crew');
   const [newCharOpen, setNewCharOpen] = useState(false);
   const [newCharName, setNewCharName] = useState('');
   const [newCharCategory, setNewCharCategory] = useState<'actor' | 'singer' | 'host'>('actor');
@@ -530,8 +531,12 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    if (!selectedArtistId) {
+    if (targetScope === 'existing_artist' && !selectedArtistId) {
       setErrorMsg(ar ? 'اختر فناناً أو شخصية أولاً.' : 'Select an artist or persona first.');
+      return;
+    }
+    if (targetScope === 'studio_crew' && !triggerToken.trim()) {
+      setErrorMsg(ar ? 'اكتب اسم الشخصية الجديدة (مثال: حَكم).' : 'Enter the new character name (e.g. Hakam).');
       return;
     }
     if (needsResponsibilityGate && !responsibilityAccepted) {
@@ -561,8 +566,35 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
 
     setSubmitting(true);
     try {
+      let effectiveArtistId = selectedArtistId;
+      // Independent Studio Crew Character: create a brand-new Crew/Actor entity under the Studio automatically!
+      if (targetScope === 'studio_crew') {
+        const token = localStorage.getItem('domtak_token');
+        const createRes = await fetch('/api/studio/characters', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
+          body: JSON.stringify({
+            name: triggerToken.trim(),
+            creatorCategory: 'actor',
+            bio: prompt.trim().slice(0, 300)
+          })
+        });
+        const createData = await createRes.json().catch(() => ({}));
+        if (!createRes.ok || !createData?.character?.id) {
+          throw new Error(createData?.error || 'Failed to create studio crew character');
+        }
+        const createdChar: Artist = createData.character;
+        effectiveArtistId = createdChar.id;
+        setLocalAddedArtists((prev) => [createdChar, ...prev]);
+        setSelectedArtistId(createdChar.id);
+        onArtistUpdated?.();
+      }
+
       const fd = new FormData();
-      fd.append('artistId', selectedArtistId);
+      fd.append('artistId', effectiveArtistId);
       fd.append('mode', mode);
       fd.append('triggerToken', triggerToken.trim());
       fd.append('identifaiAssetId', identifaiAssetId.trim());
@@ -577,11 +609,15 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
       setIdentifaiAssetId('');
       setPrompt('');
       setSuccessMsg(
-        ar
-          ? 'تم إنشاء ملف تثبيت الشخصية بنجاح! يمكنك الآن تشغيل مراحل التوسيع والحركة والتدريب بالترتيب.'
-          : 'Character setup created! You can now run each stage in order.'
+        targetScope === 'studio_crew'
+          ? ar
+            ? `تم إنشاء الشخصية الجديدة «${triggerToken.trim()}» ضمن طاقم الاستوديو (Crew) بنجاح! اضغط الآن «توليد الـ 6 زوايا».`
+            : `Created new Studio Crew character "${triggerToken.trim()}"! Now click Generate 6 Angles.`
+          : ar
+            ? 'تم إنشاء ملف تثبيت الشخصية بنجاح! يمكنك الآن تشغيل مراحل التوسيع والحركة والتدريب بالترتيب.'
+            : 'Character setup created! You can now run each stage in order.'
       );
-      await loadJobs(selectedArtistId);
+      await loadJobs(effectiveArtistId);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create job');
     } finally {
@@ -1111,6 +1147,41 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
 
       {/* Creation Form */}
       <form onSubmit={handleCreateJob} className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-5">
+        {/* Ownership Scope Toggle: Independent Studio Crew Character vs Link to Existing Singer */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-800/80">
+          <span className="text-xs font-bold text-zinc-300">
+            {ar ? 'تبعية الشخصية الجديدة:' : 'New Character Ownership:'}
+          </span>
+          <div className="flex items-center gap-1.5 rounded-xl bg-zinc-950 border border-zinc-800 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setTargetScope('studio_crew');
+                setTriggerToken('');
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition ${
+                targetScope === 'studio_crew'
+                  ? 'bg-violet-600 text-white'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              {ar ? 'شخصية مستقلة ضمن طاقم الاستوديو (Crew)' : 'Independent Studio Crew Character'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTargetScope('existing_artist')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition ${
+                targetScope === 'existing_artist'
+                  ? 'bg-violet-600 text-white'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              {ar
+                ? `ربط بفنان موجود (${selectedArtist?.name || 'اختر من الأعلى'})`
+                : `Link to Existing Artist (${selectedArtist?.name || 'Select above'})`}
+            </button>
+          </div>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-bold text-zinc-300 mb-1.5">
