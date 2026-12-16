@@ -6107,32 +6107,107 @@ app.post(
   }
 );
 
+// Studio Cast Bank: Create an independent reusable Studio Character / Actor (e.g. "حكم", guest actor, host, or new artist)
+app.post('/api/studio/characters', requireAuth, (req, res) => {
+  try {
+    const cleanName = String(req.body?.name || '').trim().slice(0, 80);
+    if (!cleanName) {
+      return res.status(400).json({ error: 'يرجى إدخال اسم الشخصية.' });
+    }
+    const roleCategory = ['actor', 'singer', 'host', 'narrator'].includes(String(req.body?.creatorCategory || ''))
+      ? String(req.body.creatorCategory)
+      : 'actor';
+    const bio = String(req.body?.bio || '').trim().slice(0, 400);
+    const labelId = req.body?.labelId ? String(req.body.labelId).trim() : (req.authUser?.artistId || null);
+    const id = `char-${uuidv4().slice(0, 8)}`;
+    const slugBase = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '')
+      .slice(0, 14) || `cast${id.slice(-4)}`;
+    const handle = `@${slugBase}_${id.slice(-4)}`;
+    const now = new Date().toISOString();
+
+    db.prepare(`
+      INSERT INTO artists (
+        id, owner_user_id, name, handle, account_type, label_id, bio, avatar_gradient, genre,
+        followers_count, monthly_listeners, verification_status, creator_category, created_at
+      ) VALUES (?, ?, ?, ?, 'ai_persona', ?, ?, 'from-violet-600 via-zinc-800 to-zinc-950', 'Studio Cast', 0, 0, 'verified', ?, ?)
+    `).run(id, req.authUser?.id || null, cleanName, handle, labelId, bio, roleCategory, now);
+
+    const created = db.prepare('SELECT * FROM artists WHERE id = ?').get(id);
+    res.status(201).json({ ok: true, character: mapArtistRow(created) });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Failed to create studio character' });
+  }
+});
+
 app.post('/api/lora/jobs/:id/generate-angles', async (req, res) => {
   const row = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Character job not found' });
   const job = mapLoraJobRow(row);
 
-  try {
-    const refModalPaths = await ensureReferenceModalPaths(job);
+  // Immediately mark as generating_angles & respond so Cloudflare (100s limit) NEVER drops the request!
+  db.prepare(`
+    UPDATE character_lora_jobs
+    SET status = 'generating_angles', error_message = NULL, updated_at = ?
+    WHERE id = ?
+  `).run(new Date().toISOString(), job.id);
 
-    // Generate all 6 studio angles in parallel on Modal (Multi-Ref Klein for 2+ refs, Qwen-Edit for 1 ref, Qwen for new)
-    const generated = await Promise.all(
-      LORA_ANGLE_SPECS.map((spec) => generateSingleAngleOnModal(job, spec, refModalPaths))
-    );
+  const initialUpdated = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
+  res.status(202).json({ ok: true, async: true, job: mapLoraJobRow(initialUpdated) });
 
-    db.prepare(`
-      UPDATE character_lora_jobs
-      SET angle_sheet_json = ?, status = 'angles_approved', error_message = NULL, updated_at = ?
-      WHERE id = ?
-    `).run(JSON.stringify(generated), new Date().toISOString(), job.id);
+  // Run 6-angle generation asynchronously in background, persisting each angle as soon as it lands
+  (async () => {
+    try {
+      let workingJob = { ...job };
+      // AI Prompt Enhancer for Arabic / freeform prompts when generating a character from scratch
+      if (workingJob.mode === 'generate_new' && workingJob.prompt && /[\u0600-\u06FF]/.test(workingJob.prompt)) {
+        try {
+          const { enhanceCinemaPromptWithGemini } = await import('./vertexBrain.js');
+          if (typeof enhanceCinemaPromptWithGemini === 'function') {
+            const enhanced = await enhanceCinemaPromptWithGemini(
+              `Create a clean photorealistic character portrait description in English (no text, no watermarks) for this actor/character: ${workingJob.prompt}`
+            );
+            if (enhanced && String(enhanced).trim().length > 20) {
+              workingJob.prompt = String(enhanced).trim();
+            }
+          }
+        } catch {}
+      }
 
-    const updated = db.prepare('SELECT * FROM character_lora_jobs WHERE id = ?').get(job.id);
-    res.json({ ok: true, job: mapLoraJobRow(updated) });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Angle generation failed';
-    db.prepare('UPDATE character_lora_jobs SET error_message = ?, updated_at = ? WHERE id = ?').run(msg, new Date().toISOString(), job.id);
-    res.status(502).json({ error: msg });
-  }
+      const refModalPaths = await ensureReferenceModalPaths(workingJob);
+      const collected = [];
+
+      await Promise.all(
+        LORA_ANGLE_SPECS.map(async (spec) => {
+          const angleObj = await generateSingleAngleOnModal(workingJob, spec, refModalPaths);
+          collected.push(angleObj);
+          // Preserve canonical order while streaming live progress to DB
+          const ordered = LORA_ANGLE_SPECS.map((sp) => collected.find((c) => c.id === sp.id)).filter(Boolean);
+          db.prepare(`
+            UPDATE character_lora_jobs
+            SET angle_sheet_json = ?, updated_at = ?
+            WHERE id = ?
+          `).run(JSON.stringify(ordered), new Date().toISOString(), job.id);
+        })
+      );
+
+      const finalOrdered = LORA_ANGLE_SPECS.map((sp) => collected.find((c) => c.id === sp.id)).filter(Boolean);
+      db.prepare(`
+        UPDATE character_lora_jobs
+        SET angle_sheet_json = ?, status = 'angles_approved', error_message = NULL, updated_at = ?
+        WHERE id = ?
+      `).run(JSON.stringify(finalOrdered), new Date().toISOString(), job.id);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Angle generation failed';
+      console.warn('[LoRA Async Angles] Failed:', msg);
+      db.prepare(`
+        UPDATE character_lora_jobs
+        SET status = 'draft', error_message = ?, updated_at = ?
+        WHERE id = ?
+      `).run(msg, new Date().toISOString(), job.id);
+    }
+  })();
 });
 
 app.post('/api/lora/jobs/:id/angles/:angleId/regenerate', async (req, res) => {

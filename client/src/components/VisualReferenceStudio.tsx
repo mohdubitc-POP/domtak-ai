@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { Lang } from '../i18n';
 import { DomTakConfirmModal } from './DomTakConfirmModal';
+import { DomTakVoiceMicButton } from './DomTakVoiceMicButton';
 
 export interface GeneratedRefAsset {
   id: string;
@@ -309,11 +310,14 @@ export const VisualReferenceStudio: React.FC<VisualReferenceStudioProps> = ({ la
       {/* Simple Prompt Form */}
       <form onSubmit={handleGenerate} className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5 space-y-4">
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-zinc-300">
-            {ar
-              ? 'اوصف الصورة أو المرجع المطلوب (عربي أو إنجليزي — تقدر تطلب كتابة جملة عربية بأي خط ولون):'
-              : 'Describe your scene reference or cover (Arabic or English — optionally request Arabic text, font & color):'}
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs font-bold text-zinc-300">
+              {ar
+                ? 'اوصف الصورة أو المرجع المطلوب (عربي أو إنجليزي — تقدر تطلب كتابة جملة عربية بأي خط ولون):'
+                : 'Describe your scene reference or cover (Arabic or English — optionally request Arabic text, font & color):'}
+            </label>
+            <DomTakVoiceMicButton value={prompt} onChange={setPrompt} lang={lang} />
+          </div>
           <textarea
             rows={3}
             value={prompt}

@@ -46,6 +46,7 @@ import {
   type CharacterVaultItem
 } from '../api';
 import { DomTakSelect } from './DomTakSelect';
+import { DomTakVoiceMicButton } from './DomTakVoiceMicButton';
 import { CreditConfirmModal, DomTakPricePill, emitCreditsUpdated, useDomTakPricing } from './CreditConfirmModal';
 import { DomTakConfirmModal } from './DomTakConfirmModal';
 
@@ -235,7 +236,20 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
     setPendingStage({ jobId, stage, title, cost: stageCost(stage) });
   };
 
-  const selectedArtist = artists.find((a) => a.id === selectedArtistId) || null;
+  const [localAddedArtists, setLocalAddedArtists] = useState<Artist[]>([]);
+  const [newCharOpen, setNewCharOpen] = useState(false);
+  const [newCharName, setNewCharName] = useState('');
+  const [newCharCategory, setNewCharCategory] = useState<'actor' | 'singer' | 'host'>('actor');
+  const [creatingChar, setCreatingChar] = useState(false);
+
+  const allArtists = React.useMemo(() => {
+    const map = new Map<string, Artist>();
+    for (const a of artists) map.set(a.id, a);
+    for (const a of localAddedArtists) map.set(a.id, a);
+    return Array.from(map.values());
+  }, [artists, localAddedArtists]);
+
+  const selectedArtist = allArtists.find((a) => a.id === selectedArtistId) || null;
   const isFaceLocked = Boolean(selectedArtist?.loraPath || jobs.some((j) => j.artistId === selectedArtistId && j.status === 'completed'));
   const isVoiceLocked = Boolean(selectedArtist?.voiceRefUrl || selectedArtist?.voiceCapsulePath);
 
@@ -270,6 +284,52 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
   useEffect(() => {
     if (selectedArtistId) loadJobs(selectedArtistId);
   }, [selectedArtistId]);
+
+  // Auto-poll every 3s while any character job is generating angles asynchronously (eliminates 100s timeout!)
+  useEffect(() => {
+    const hasGeneratingAngles = jobs.some((j) => (j.status as string) === 'generating_angles');
+    if (!hasGeneratingAngles || !selectedArtistId) return;
+    const t = window.setInterval(() => {
+      loadJobs(selectedArtistId);
+    }, 3000);
+    return () => window.clearInterval(t);
+  }, [jobs, selectedArtistId]);
+
+  const handleCreateStudioCharacter = async () => {
+    const clean = newCharName.trim();
+    if (!clean) return;
+    setCreatingChar(true);
+    setErrorMsg(null);
+    try {
+      const token = localStorage.getItem('domtak_token');
+      const res = await fetch('/api/studio/characters', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ name: clean, creatorCategory: newCharCategory })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.character) throw new Error(data?.error || 'Failed to create character');
+      const created: Artist = data.character;
+      setLocalAddedArtists((prev) => [created, ...prev]);
+      setSelectedArtistId(created.id);
+      setTriggerToken(clean);
+      setNewCharName('');
+      setNewCharOpen(false);
+      setSuccessMsg(
+        ar
+          ? `تم إنشاء الشخصية المستقلة «${created.name}» للاستوديو! يمكنك الآن توليد زواياها واستخدامها مع كل فنانيك في المخرج سينا.`
+          : `Created independent studio character "${created.name}"! Generate angles now and cast across any project.`
+      );
+      onArtistUpdated?.();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Failed to create studio character');
+    } finally {
+      setCreatingChar(false);
+    }
+  };
 
   // Keep Character Call Name (triggerToken) permanently pre-filled from saved jobs, loraPath, or localStorage (never blank!)
   useEffect(() => {
@@ -552,8 +612,8 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
         await triggerLoraAngles(jobId);
         setSuccessMsg(
           ar
-            ? 'تم توليد ورقة الزوايا المتعددة! راجع الصور أدناه قبل توليد فيديوهات الحركة.'
-            : 'Multi-angle sheet generated! Review the angles below before generating motion clips.'
+            ? 'بدأ توليد الـ 6 زوايا في الخلفية! ستظهر كل صورة تلقائياً أول بأول خلال ثوانٍ.'
+            : 'Generating 6 studio angles in the background! Each photo will appear live automatically.'
         );
       } else if (stage === 'motion') {
         await triggerLoraMotion(jobId);
@@ -857,12 +917,65 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
               onChange={setSelectedArtistId}
               searchable
               searchPlaceholder={ar ? 'ابحث عن فنان...' : 'Search artist...'}
-              options={(selectableArtists.length ? selectableArtists : artists).map((a) => ({
+              options={(selectableArtists.length ? [...localAddedArtists, ...selectableArtists.filter((a) => !localAddedArtists.some((l) => l.id === a.id))] : allArtists).map((a) => ({
                 value: a.id,
                 label: `${a.name} (${a.handle})${a.loraPath ? (ar ? ' — مثبّت' : ' — Locked') : ''}`,
                 keywords: `${a.name} ${a.handle} ${a.genre}`
               }))}
             />
+          )}
+          <button
+            type="button"
+            onClick={() => setNewCharOpen((v) => !v)}
+            className="w-full py-2 px-3 rounded-xl bg-violet-600/15 hover:bg-violet-600/25 border border-violet-500/40 text-violet-200 text-xs font-bold cursor-pointer transition inline-flex items-center justify-center gap-1.5"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            {ar ? '+ شخصية / ممثل جديد للاستوديو (مستقل)' : '+ New Independent Studio Character / Actor'}
+          </button>
+          {newCharOpen && (
+            <div className="rounded-xl bg-zinc-950 border border-violet-500/40 p-3 space-y-2.5">
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={newCharName}
+                  onChange={(e) => setNewCharName(e.target.value)}
+                  placeholder={ar ? 'اسم الشخصية (مثال: حَكم)' : 'Character name (e.g. Hakam)'}
+                  className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-violet-500"
+                />
+                <DomTakVoiceMicButton value={newCharName} onChange={setNewCharName} lang={lang} />
+              </div>
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: 'actor', ar: 'ممثل للاستوديو', en: 'Studio Actor' },
+                    { id: 'singer', ar: 'فنان جديد', en: 'New Artist' },
+                    { id: 'host', ar: 'مذيع / ضيف', en: 'Host / Guest' }
+                  ] as const
+                ).map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => setNewCharCategory(r.id)}
+                    className={`flex-1 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition ${
+                      newCharCategory === r.id
+                        ? 'bg-violet-600 text-white'
+                        : 'bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800'
+                    }`}
+                  >
+                    {ar ? r.ar : r.en}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                disabled={creatingChar || !newCharName.trim()}
+                onClick={handleCreateStudioCharacter}
+                className="w-full py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5"
+              >
+                {creatingChar ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                {ar ? 'حفظ وإنشاء الشخصية' : 'Create Character'}
+              </button>
+            </div>
           )}
           {(selectedArtist?.loraPath || jobs.some((j) => j.status === 'completed')) && (
             <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-[11px] font-extrabold text-emerald-300">
@@ -1030,21 +1143,24 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
                   ? 'ملاحظة مرنة للستايل (اختياري — اتركه فارغاً ليفهم السيستم تلقائياً من الصور)'
                   : 'Flexible Style Note (Optional — leave blank to infer automatically from photos)'}
               </label>
-              <input
-                type="text"
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                placeholder={
-                  mode === 'generate_new'
-                    ? ar
-                      ? 'شاب عربي في الثلاثين، لحية خفيفة مرتبة، جاكيت عصري داكن، إضاءة استوديو سينمائية...'
-                      : 'Charismatic 30yo Arab male artist, short neat beard, modern dark jacket, studio lighting...'
-                    : ar
-                    ? 'مثال اختياري: حافظ على نفس غطاء الرأس والنظارة، ونوّع ألوان اللبس...'
-                    : 'Optional: e.g. keep signature headwear & eyewear, vary outfit colors...'
-                }
-                className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-fuchsia-500"
-              />
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  placeholder={
+                    mode === 'generate_new'
+                      ? ar
+                        ? 'شاب عربي في الثلاثين، لحية خفيفة مرتبة، جاكيت عصري داكن، إضاءة استوديو سينمائية...'
+                        : 'Charismatic 30yo Arab male artist, short neat beard, modern dark jacket, studio lighting...'
+                      : ar
+                      ? 'مثال اختياري: حافظ على نفس غطاء الرأس والنظارة، ونوّع ألوان اللبس...'
+                      : 'Optional: e.g. keep signature headwear & eyewear, vary outfit colors...'
+                  }
+                  className="flex-1 px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-fuchsia-500"
+                />
+                <DomTakVoiceMicButton value={prompt} onChange={setPrompt} lang={lang} size="md" />
+              </div>
             </div>
           )}
         </div>
@@ -1316,6 +1432,23 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
                       </div>
                     ))}
                   </div>
+
+                  {/* Live Async Generating Angles Banner (streams 1/6 -> 6/6 with ZERO timeout!) */}
+                  {(job.status as string) === 'generating_angles' && (
+                    <div className="rounded-xl bg-violet-600/20 border border-violet-500/50 px-4 py-3 flex items-center justify-between gap-3 animate-pulse">
+                      <div className="flex items-center gap-2.5 text-xs font-extrabold text-violet-200">
+                        <Loader2 className="w-4 h-4 animate-spin text-violet-300 shrink-0" />
+                        <span>
+                          {ar
+                            ? `جاري توليد زوايا الشخصية بالخلفية (${job.angleSheet.length} / 6)... تظهر كل صورة تلقائياً فور جاهزيتها`
+                            : `Generating character studio angles in background (${job.angleSheet.length} / 6)...`}
+                        </span>
+                      </div>
+                      <span className="px-2.5 py-0.5 rounded-lg bg-zinc-950/80 border border-violet-500/40 font-mono text-[11px] font-bold text-violet-200 shrink-0">
+                        {job.angleSheet.length}/6
+                      </span>
+                    </div>
+                  )}
 
                   {/* Live Generating Progress Banner (Always visible with elapsed seconds!) */}
                   {(isBusy || busyAngleKeys.some((k) => k.startsWith(`${job.id}:`)) || busyClipKeys.some((k) => k.startsWith(`${job.id}:`))) && liveStatusLabel && (

@@ -28,6 +28,7 @@ import {
   Play
 } from 'lucide-react';
 import { DomTakSelect } from './DomTakSelect';
+import { DomTakVoiceMicButton } from './DomTakVoiceMicButton';
 import { DomTakAudioPlayer, DomTakVideoPlayer } from './DomTakMediaPlayer';
 import { CreditConfirmModal, DomTakPricePill, useDomTakPricing } from './CreditConfirmModal';
 import { DomTakConfirmModal } from './DomTakConfirmModal';
@@ -2353,7 +2354,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
             {scorePanelOpen && (
               <div className="pt-2 border-t border-zinc-900 space-y-3 text-xs">
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
-                  <div className="md:col-span-2">
+                  <div className="md:col-span-2 flex items-center gap-1.5">
                     <input
                       type="text"
                       value={scorePrompt}
@@ -2363,8 +2364,9 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                           ? 'وصف الموسيقى التصويرية (مثلاً: وتريات حزينة وعود شرقي بطيء لمشهد وداع درامي)...'
                           : 'Describe instrumental score (e.g. tense dark cello & Arabic oud for suspense scene)...'
                       }
-                      className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs text-white placeholder-zinc-500"
+                      className="flex-1 min-w-0 rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs text-white placeholder-zinc-500"
                     />
+                    <DomTakVoiceMicButton value={scorePrompt} onChange={setScorePrompt} lang={lang} />
                   </div>
                   <select
                     value={scoreMood}

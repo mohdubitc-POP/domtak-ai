@@ -21,6 +21,7 @@ import type { Lang } from '../i18n';
 import { DomTakSelect } from './DomTakSelect';
 import { CreditConfirmModal, DomTakPricePill, emitCreditsUpdated } from './CreditConfirmModal';
 import { DomTakConfirmModal } from './DomTakConfirmModal';
+import { DomTakVoiceMicButton } from './DomTakVoiceMicButton';
 import { CinaChatWorkspace } from './CinaChatWorkspace';
 import { DomTakAudioPlayer } from './DomTakMediaPlayer';
 
@@ -1064,11 +1065,14 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
 
           {/* Expanded Style & Prompt Direction (Arabic & English) */}
           <div>
-            <label className="block text-xs font-bold text-zinc-300 mb-1.5">
-              {ar
-                ? 'توجيه البرومبت والستايل الموسيقي (يدعم العربية والإنجليزية بحرية كاملة):'
-                : 'Music Prompt & Style Direction (Supports Arabic & English):'}
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label className="block text-xs font-bold text-zinc-300">
+                {ar
+                  ? 'توجيه البرومبت والستايل الموسيقي (يدعم العربية والإنجليزية بحرية كاملة):'
+                  : 'Music Prompt & Style Direction (Supports Arabic & English):'}
+              </label>
+              <DomTakVoiceMicButton value={stylePrompt} onChange={setStylePrompt} lang={lang} />
+            </div>
             <textarea
               rows={4}
               value={stylePrompt}
@@ -1092,6 +1096,7 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
                     : 'Song Lyrics (Optional — supports [Verse] / [Chorus] sections):'}
                 </label>
                 <div className="flex items-center gap-1.5 flex-wrap">
+                  <DomTakVoiceMicButton value={lyrics} onChange={setLyrics} lang={lang} />
                   {lyricsBeforeAbuHuroof !== null && (
                     <button
                       type="button"
@@ -1437,17 +1442,20 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
 
                       {coverPromptOpenId === g.id && (
                         <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-2.5 space-y-2">
-                          <input
-                            type="text"
-                            value={coverPromptText}
-                            onChange={(e) => setCoverPromptText(e.target.value)}
-                            placeholder={
-                              ar
-                                ? 'اوصف شكل الكفر اللي ببالك (أو اتركه فاضي للتوليد التلقائي من الكلمات)...'
-                                : 'Describe your cover idea (or leave blank for auto from lyrics)...'
-                            }
-                            className="w-full rounded-lg bg-zinc-950 border border-zinc-700 px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
-                          />
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={coverPromptText}
+                              onChange={(e) => setCoverPromptText(e.target.value)}
+                              placeholder={
+                                ar
+                                  ? 'اوصف شكل الكفر اللي ببالك (أو اتركه فاضي للتوليد التلقائي من الكلمات)...'
+                                  : 'Describe your cover idea (or leave blank for auto from lyrics)...'
+                              }
+                              className="flex-1 min-w-0 rounded-lg bg-zinc-950 border border-zinc-700 px-2.5 py-1.5 text-[11px] text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
+                            />
+                            <DomTakVoiceMicButton value={coverPromptText} onChange={setCoverPromptText} lang={lang} />
+                          </div>
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
