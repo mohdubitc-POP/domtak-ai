@@ -610,18 +610,23 @@ export async function generateAutoDirectorBlueprint({
     }
   }
 
-  // Locked-Character Wardrobe & Appearance Preservation Rule (universal for ALL trained characters!)
+  // Locked-Character Actor Identity Card (Vision-extracted once & cached) + Flexible Wardrobe Rule (universal for ALL trained characters!)
   if (charCtx?.refModalPath) {
+    const identityCard = await ensureCharacterIdentityCard(charCtx);
     const briefLower = String(brief || '').toLowerCase();
     const userRequestedRedShemagh = /(أحمر|احمر|شماغ أحمر|شماغ احمر|\bred\b|\bcrimson\b|\bcheckered\b)/i.test(briefLower);
     const charWardrobeRule = [
-      'MANDATORY LOCKED CHARACTER IDENTITY & WARDROBE RULE:',
-      'Image 1 is a pre-trained locked character reference portrait (face, beard/hair, headwear, and outfit are already locked in image 1).',
-      '1. NEVER invent, guess, or change the color/pattern of the character\'s headwear or clothing (e.g. NEVER write "red-and-white shemagh" or "crimson checkered shemagh" when the user only said "Saudi thobe" or did not explicitly request a color change!).',
-      '2. Always describe the character\'s wardrobe as: "wearing the exact identical outfit, headwear, colors, and styling from image 1 verbatim" (unless the user explicitly requested a specific new outfit/color in the brief).'
-    ].join('\n');
+      'MANDATORY LOCKED ACTOR IDENTITY & FLEXIBLE WARDROBE RULE:',
+      'Image 1 is this trained actor\'s reference portrait.',
+      identityCard ? `ACTOR IDENTITY CARD (extracted directly from image 1):\n${identityCard}` : '',
+      '1. CORE FACE IS 100% IMMUTABLE: NEVER alter the actor\'s face structure, eyes, nose, jawline, skin tone, age, or beard across any shot.',
+      '2. DEFAULT STYLING & EYEWEAR: Keep the actor\'s default headwear, glasses/eyewear, and outfit from image 1 verbatim UNLESS the user explicitly requested a change in the brief (e.g. a black suit, sunglasses, no glasses, red shemagh, casual jacket).',
+      '3. NEVER invent a different headwear color (such as "red-and-white shemagh") when the user only said "Saudi thobe" or did not explicitly request that color.',
+      '4. When the user DOES explicitly request a new outfit, headwear, expression, or eyewear, change ONLY that requested item while explicitly locking the actor\'s exact face from image 1.'
+    ]
+      .filter(Boolean)
+      .join('\n');
     mergedCustomRules = mergedCustomRules ? `${mergedCustomRules}\n\n${charWardrobeRule}` : charWardrobeRule;
-    // Save flag for deterministic sanitizer below
     charCtx._allowRedShemagh = userRequestedRedShemagh;
   }
 
@@ -753,30 +758,156 @@ function resolveLockedCharacterContext(characterArtistId) {
     const artist = db.prepare('SELECT id, name, lora_path, voice_capsule_path, voice_ref_modal_path FROM artists WHERE id = ?').get(primaryId);
     if (!artist) return null;
     const latestJob = db
-      .prepare('SELECT trigger_token, angle_sheet_json FROM character_lora_jobs WHERE artist_id = ? ORDER BY updated_at DESC LIMIT 1')
+      .prepare('SELECT id, trigger_token, prompt, angle_sheet_json FROM character_lora_jobs WHERE artist_id = ? ORDER BY updated_at DESC LIMIT 1')
       .get(artist.id);
     const triggerWord = String(latestJob?.trigger_token || '').trim();
     let refModalPath = null;
+    const anglePaths = {
+      front: null,
+      threeQuarterL: null,
+      threeQuarterR: null,
+      profile: null,
+      speaking: null,
+      fullBody: null
+    };
     try {
       const angles = latestJob?.angle_sheet_json ? JSON.parse(latestJob.angle_sheet_json) : [];
-      const preferred =
-        angles.find((a) => (a.id === 'front' || a.key === 'front') && a.modalPath) ||
-        angles.find((a) => a.approved && a.modalPath) ||
-        angles.find((a) => a.modalPath);
-      if (preferred?.modalPath) refModalPath = preferred.modalPath;
+      for (const a of angles) {
+        const mp = String(a?.modalPath || '').trim();
+        if (!mp) continue;
+        const keyHint = `${a.id || ''} ${a.key || ''} ${a.angle || ''} ${mp}`.toLowerCase();
+        if (keyHint.includes('three_quarter_l')) anglePaths.threeQuarterL = mp;
+        else if (keyHint.includes('three_quarter_r')) anglePaths.threeQuarterR = mp;
+        else if (keyHint.includes('profile')) anglePaths.profile = mp;
+        else if (keyHint.includes('full_body') || keyHint.includes('fullbody')) anglePaths.fullBody = mp;
+        else if (keyHint.includes('speaking')) anglePaths.speaking = mp;
+        else if (keyHint.includes('front')) anglePaths.front = mp;
+      }
+      refModalPath =
+        anglePaths.front ||
+        angles.find((a) => a.approved && a.modalPath)?.modalPath ||
+        angles.find((a) => a.modalPath)?.modalPath ||
+        null;
     } catch {
       // ignore
     }
     return {
       artistId: artist.id,
       name: artist.name,
+      jobId: latestJob?.id || null,
       triggerWord,
+      identityCard: String(latestJob?.prompt || '').trim(),
       loraPath: artist.lora_path || null,
-      refModalPath
+      refModalPath,
+      anglePaths
     };
   } catch {
     return null;
   }
+}
+
+/**
+ * Smart 6-Angle Picker: selects the closest trained angle from the actor's 6-angle sheet
+ * for `image 1` based on the shot's camera framing — uses ZERO extra reference slots!
+ */
+export function pickBestAngleModalPathForShot(charCtx, shot) {
+  if (!charCtx?.refModalPath) return null;
+  const ap = charCtx.anglePaths || {};
+  const txt = `${shot?.cameraLabelAr || ''} ${shot?.fluxPrompt || ''} ${shot?.ltxPrompt || ''}`.toLowerCase();
+  if (/\b(full[- ]?body|wide\s+(?:tracking|establishing|shot)|walking\s+alongside|standing\s+proudly|panoramic)\b|جسم كامل|لقطة واسعة|تتبعية واسعة/.test(txt)) {
+    return ap.fullBody || ap.threeQuarterL || charCtx.refModalPath;
+  }
+  if (/\b(side[- ]?profile|profile\s+shot|side\s+view)\b|جانبية/.test(txt)) {
+    return ap.profile || ap.threeQuarterL || charCtx.refModalPath;
+  }
+  if (/\b(three[- ]?quarter|3\/4|45[- ]?degree|angled\s+slightly)\b|زاوية 45|ثلاث أرباع/.test(txt)) {
+    return ap.threeQuarterL || ap.threeQuarterR || charCtx.refModalPath;
+  }
+  return ap.front || charCtx.refModalPath;
+}
+
+/**
+ * Extracts a concise 2-layer Actor Identity Card (CORE FACE vs DEFAULT STYLING) once via
+ * Gemini 3.8 Flash Vision from the character's front portrait and caches it in `character_lora_jobs.prompt`.
+ */
+export async function ensureCharacterIdentityCard(charCtx) {
+  if (!charCtx?.refModalPath) return '';
+  if (charCtx.identityCard && charCtx.identityCard.length >= 30) {
+    return charCtx.identityCard;
+  }
+  try {
+    const rel = String(charCtx.refModalPath).replace(/^\/domtak_out\//, '');
+    const modalHeaders = {};
+    if (process.env.MODAL_ENGINE_API_KEY) modalHeaders['x-domtak-key'] = process.env.MODAL_ENGINE_API_KEY;
+    const imgRes = await fetch(`${MODAL_ENGINE_URL}/files/${rel}`, { headers: modalHeaders, signal: AbortSignal.timeout(15000) });
+    if (!imgRes.ok) return '';
+    const imgB64 = Buffer.from(await imgRes.arrayBuffer()).toString('base64');
+    const mimeType = imgRes.headers.get('content-type') || 'image/png';
+
+    let token = '';
+    if (process.env.K_SERVICE || process.env.GOOGLE_CLOUD_PROJECT) {
+      try {
+        const mRes = await fetch(
+          'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
+          { headers: { 'Metadata-Flavor': 'Google' }, signal: AbortSignal.timeout(1500) }
+        );
+        if (mRes.ok) token = (await mRes.json())?.access_token || '';
+      } catch {}
+    }
+    if (!token) {
+      const { stdout } = await execFileAsync('gcloud', ['auth', 'print-access-token'], { timeout: 6000 });
+      token = String(stdout || '').trim();
+    }
+    if (!token) return '';
+
+    const gcpProject = process.env.GCP_PROJECT_ID || 'ubitcbro-domtak';
+    const geminiModel = process.env.VERTEX_GEMINI_FLASH_MODEL || 'gemini-3.8-flash';
+    const vRes = await fetch(
+      `https://aiplatform.googleapis.com/v1/projects/${gcpProject}/locations/global/publishers/google/models/${geminiModel}:generateContent`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { inlineData: { mimeType, data: imgB64 } },
+                {
+                  text: [
+                    'Analyze this trained actor portrait and return a concise 2-line Identity Card in plain English (max 60 words total):',
+                    'CORE FACE: <gender, approximate age, ethnicity, face shape, eyes, eyebrows, nose, beard/facial hair, hair if visible, skin tone>',
+                    'DEFAULT STYLING: <exact eyewear/glasses if worn, exact headwear & color if worn (e.g. crisp pure white ghutra with black agal — NEVER call a white ghutra red!), exact default outfit & color>'
+                  ].join('\n')
+                }
+              ]
+            }
+          ],
+          generationConfig: { temperature: 0.1, maxOutputTokens: 160, thinkingConfig: { thinkingBudget: 0 } }
+        }),
+        signal: AbortSignal.timeout(15000)
+      }
+    );
+    if (!vRes.ok) return '';
+    const vData = await vRes.json().catch(() => ({}));
+    const card = String(vData?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+    if (card.length >= 25) {
+      charCtx.identityCard = card;
+      if (charCtx.jobId) {
+        try {
+          db.prepare('UPDATE character_lora_jobs SET prompt = ?, updated_at = ? WHERE id = ?').run(
+            card,
+            new Date().toISOString(),
+            charCtx.jobId
+          );
+        } catch {}
+      }
+      return card;
+    }
+  } catch (err) {
+    console.warn('[ActorIdentityCard] Vision extraction skipped:', err?.message);
+  }
+  return '';
 }
 
 /**
@@ -880,7 +1011,7 @@ export async function generateCinaStoryboardFrames({
     const refAsset = assetByTag.get(s.refTag) || null;
     let refModalPath = s.refTag && uploadedRefCache.has(s.refTag) ? uploadedRefCache.get(s.refTag) : null;
     if (!refModalPath && !refAsset?.localPath && charCtx?.refModalPath) {
-      refModalPath = charCtx.refModalPath;
+      refModalPath = pickBestAngleModalPathForShot(charCtx, s) || charCtx.refModalPath;
     }
 
     const kf = await generateCheckedKeyframe({
@@ -934,7 +1065,7 @@ export async function regenerateSingleCinaFrame({
     continuityLedger,
     aspectRatio,
     refImageLocalPath: refAsset?.localPath || null,
-    existingRefModalPath: refAsset?.localPath ? null : (charCtx?.refModalPath || null),
+    existingRefModalPath: refAsset?.localPath ? null : (pickBestAngleModalPathForShot(charCtx, shot) || charCtx?.refModalPath || null),
     prevShotModalImagePath
   });
 
