@@ -50,6 +50,7 @@ import { CreditsDualWalletPanel } from './CreditsDualWalletPanel';
 import { CreditsKycPanel } from './CreditsKycPanel';
 import { DomTakPricePill, useDomTakPricing } from './CreditConfirmModal';
 import { DomTakSelect } from './DomTakSelect';
+import { DomTakAudioPlayer, DomTakVideoPlayer } from './DomTakMediaPlayer';
 
 interface CreatorStudioProps {
   lang: Lang;
@@ -276,6 +277,18 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
   const [rightsConfirmed, setRightsConfirmed] = useState(true);
   const [file, setFile] = useState<File | null>(null);
   const [mediaPreviewUrl, setMediaPreviewUrl] = useState<string | null>(null);
+  const [mgmtPreviewTrackId, setMgmtPreviewTrackId] = useState<string | null>(null);
+  const [catalogTracks, setCatalogTracks] = useState<any[]>([]);
+
+  useEffect(() => {
+    fetch('/api/tracks')
+      .then((r) => r.json())
+      .then((d) => {
+        const list = Array.isArray(d) ? d : Array.isArray(d?.tracks) ? d.tracks : [];
+        setCatalogTracks(list);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!file) {
@@ -1355,6 +1368,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
               <table className="w-full text-start text-xs">
                 <thead className="text-zinc-500 border-b border-zinc-800">
                   <tr>
+                    <th className="pb-2.5 text-start font-medium">{ar ? 'تشغيل' : 'Play'}</th>
                     <th className="pb-2.5 text-start font-medium">{ar ? 'الإصدار' : 'Release'}</th>
                     <th className="pb-2.5 text-start font-medium">{ar ? 'الفنان' : 'Artist'}</th>
                     <th className="pb-2.5 text-start font-medium">ISRC</th>
@@ -1363,15 +1377,47 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-800/70">
-                  {analytics.trackStats.map((tr) => (
-                    <tr key={tr.id} className="text-zinc-300">
-                      <td className="py-3 font-bold text-white">{tr.title}</td>
-                      <td className="py-3">{tr.artistName}</td>
-                      <td className="py-3 font-mono text-[11px] text-zinc-400">{tr.isrc}</td>
-                      <td className="py-3 font-semibold text-violet-300">{tr.plays.toLocaleString()}</td>
-                      <td className="py-3 text-rose-300">{tr.likes.toLocaleString()}</td>
-                    </tr>
-                  ))}
+                  {analytics.trackStats.map((tr) => {
+                    const fullTr = catalogTracks.find((t: any) => t.id === tr.id);
+                    const isOpen = mgmtPreviewTrackId === tr.id;
+                    return (
+                      <React.Fragment key={tr.id}>
+                        <tr className="text-zinc-300">
+                          <td className="py-3">
+                            {fullTr && (fullTr.audioUrl || fullTr.videoUrl) && (
+                              <button
+                                type="button"
+                                onClick={() => setMgmtPreviewTrackId((prev) => (prev === tr.id ? null : tr.id))}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                                  isOpen
+                                    ? 'bg-violet-600 text-white'
+                                    : 'bg-zinc-800 hover:bg-violet-600 text-zinc-200 hover:text-white'
+                                }`}
+                              >
+                                {isOpen ? (ar ? 'إخفاء' : 'Hide') : '▶'}
+                              </button>
+                            )}
+                          </td>
+                          <td className="py-3 font-bold text-white">{tr.title}</td>
+                          <td className="py-3">{tr.artistName}</td>
+                          <td className="py-3 font-mono text-[11px] text-zinc-400">{tr.isrc}</td>
+                          <td className="py-3 font-semibold text-violet-300">{tr.plays.toLocaleString()}</td>
+                          <td className="py-3 text-rose-300">{tr.likes.toLocaleString()}</td>
+                        </tr>
+                        {isOpen && fullTr && (
+                          <tr>
+                            <td colSpan={6} className="py-3 bg-zinc-950/70 px-3">
+                              {fullTr.hasVideo && fullTr.videoUrl ? (
+                                <DomTakVideoPlayer src={fullTr.videoUrl} poster={fullTr.coverUrl || undefined} className="w-full max-w-xl" />
+                              ) : (
+                                <DomTakAudioPlayer src={fullTr.audioUrl} compact />
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2143,9 +2189,9 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
                   <span className="text-zinc-500">{(file.size / 1024 / 1024).toFixed(2)} MB</span>
                 </div>
                 {file.type.startsWith('video/') || /\.(mp4|mov|webm)$/i.test(file.name) ? (
-                  <video src={mediaPreviewUrl} controls className="w-full max-w-lg rounded-lg bg-black aspect-video" />
+                  <DomTakVideoPlayer src={mediaPreviewUrl} className="w-full max-w-lg" />
                 ) : (
-                  <audio src={mediaPreviewUrl} controls className="w-full" />
+                  <DomTakAudioPlayer src={mediaPreviewUrl} compact />
                 )}
               </div>
             )}

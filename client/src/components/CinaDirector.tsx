@@ -28,10 +28,10 @@ import {
   Play
 } from 'lucide-react';
 import { DomTakSelect } from './DomTakSelect';
+import { DomTakAudioPlayer, DomTakVideoPlayer } from './DomTakMediaPlayer';
 import { CreditConfirmModal, DomTakPricePill, useDomTakPricing } from './CreditConfirmModal';
 import { DomTakConfirmModal } from './DomTakConfirmModal';
 import { CinaChatWorkspace } from './CinaChatWorkspace';
-import { DomTakAudioPlayer } from './DomTakMediaPlayer';
 import { isNativeSpeechSupported, startInstantVoiceDictation, type LiveSpeechController } from '../utils/instantVoiceInput';
 import type { Artist } from '../types';
 import {
@@ -1994,47 +1994,55 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           </div>
         </div>
 
-        {/* Option B: Pick Audio Song directly from Artist's Song Library + Automatic Lead Vocal & Instrumental Separation */}
+        {/* Option B: Pick Audio Song directly from Artist's Song Library + Pre-Listen Player + Automatic Separation */}
         {librarySongs.length > 0 && (() => {
           const charIds = new Set([selectedCharacterId, ...selectedCharacterIds, activeArtistId].filter(Boolean));
           const artistSongs = librarySongs.filter((s) => charIds.has(s.artistId));
           const displaySongs = artistSongs.length > 0 ? artistSongs : librarySongs;
+          const chosenSong = displaySongs.find((s) => s.id === selectedLibrarySongId) || null;
           return (
-            <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3 flex flex-wrap items-center gap-2.5">
-              <div className="flex items-center gap-2 text-xs font-bold text-zinc-200 shrink-0">
-                <Music className="w-4 h-4 text-violet-400" />
-                <span>
-                  {isAr
-                    ? 'أو اختر أغنية من مكتبة الفنان (فصل تلقائي للغناء والموسيقى):'
-                    : 'Or pick a song from Artist Library (auto vocal/instrumental split):'}
-                </span>
+            <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-zinc-200 shrink-0">
+                  <Music className="w-4 h-4 text-violet-400" />
+                  <span>
+                    {isAr
+                      ? 'أو اختر أغنية من مكتبة الفنان (استمع ثم افصل الصوت تلقائياً):'
+                      : 'Or pick a song from Artist Library (preview & auto-separate):'}
+                  </span>
+                </div>
+                <div className="flex-1 min-w-[200px]">
+                  <DomTakSelect
+                    value={selectedLibrarySongId}
+                    onChange={(val) => setSelectedLibrarySongId(val)}
+                    placeholder={isAr ? 'اختر أغنية من المكتبة للاستماع...' : 'Choose an audio song to preview...'}
+                    options={displaySongs.map((s) => ({
+                      value: s.id,
+                      label: `${s.title}${s.artistName ? ` — ${s.artistName}` : ''}`
+                    }))}
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={!selectedLibrarySongId || importingLibrarySong}
+                  onClick={handleImportLibrarySong}
+                  className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition"
+                >
+                  {importingLibrarySong ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                  {importingLibrarySong
+                    ? isAr
+                      ? 'جاري فصل الصوت...'
+                      : 'Separating stems...'
+                    : isAr
+                      ? 'اختيار وفصل الصوت تلقائياً'
+                      : 'Select & Auto-Separate'}
+                </button>
               </div>
-              <div className="flex-1 min-w-[200px]">
-                <DomTakSelect
-                  value={selectedLibrarySongId}
-                  onChange={(val) => setSelectedLibrarySongId(val)}
-                  placeholder={isAr ? 'اختر أغنية من المكتبة...' : 'Choose an audio song...'}
-                  options={displaySongs.map((s) => ({
-                    value: s.id,
-                    label: `${s.title}${s.artistName ? ` — ${s.artistName}` : ''}`
-                  }))}
-                />
-              </div>
-              <button
-                type="button"
-                disabled={!selectedLibrarySongId || importingLibrarySong}
-                onClick={handleImportLibrarySong}
-                className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition"
-              >
-                {importingLibrarySong ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                {importingLibrarySong
-                  ? isAr
-                    ? 'جاري فصل الصوت...'
-                    : 'Separating stems...'
-                  : isAr
-                    ? 'اختيار وفصل الصوت تلقائياً'
-                    : 'Select & Auto-Separate'}
-              </button>
+              {chosenSong?.audioUrl && (
+                <div className="pt-1 border-t border-zinc-800/80">
+                  <DomTakAudioPlayer key={chosenSong.id} src={chosenSong.audioUrl} compact />
+                </div>
+              )}
             </div>
           );
         })()}
@@ -2059,7 +2067,9 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
               <span className="text-zinc-200 font-bold flex items-center gap-2">
                 <Music className="w-4 h-4 text-violet-400" /> {audioAsset.filename}
               </span>
-              <audio src={audioAsset.publicUrl} controls controlsList="nodownload" className="h-8 max-w-xs" />
+              <div className="w-full sm:max-w-xs">
+                <DomTakAudioPlayer src={audioAsset.publicUrl} compact />
+              </div>
             </div>
             {(audioAsset.vocalsFilename || audioAsset.instrumentalFilename) && (
               <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-zinc-800/80 text-[11px] text-zinc-400">
@@ -2837,7 +2847,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                         <div className="h-full bg-gradient-to-r from-violet-500 to-emerald-400 transition-all" style={{ width: `${Math.max(5, liveShot.progress)}%` }} />
                       </div>
                       {liveShot.videoUrl && (
-                        <video src={liveShot.videoUrl} controls playsInline className="w-full max-h-40 rounded-xl bg-black mt-1" />
+                        <DomTakVideoPlayer src={liveShot.videoUrl} className="w-full max-h-48 mt-1" />
                       )}
                     </div>
                   )}
@@ -2953,14 +2963,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                     </button>
                   </div>
                   {selLive?.videoUrl ? (
-                    <video
-                      key={selLive.videoUrl}
-                      src={selLive.videoUrl}
-                      controls
-                      autoPlay
-                      playsInline
-                      className="w-full max-h-[340px] rounded-xl bg-black border border-zinc-800"
-                    />
+                    <DomTakVideoPlayer key={selLive.videoUrl} src={selLive.videoUrl} className="w-full max-h-[360px]" />
                   ) : selShot?.imageUrl ? (
                     <div className="space-y-1.5">
                       <img src={selShot.imageUrl} alt={`#${timelinePreviewShotNum}`} className="w-full max-h-[300px] object-contain rounded-xl bg-black border border-zinc-800" />
@@ -2996,7 +2999,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
 
           {batch.masterVideoUrl && (
             <div className="space-y-3 pt-2">
-              <video src={batch.masterVideoUrl} controls playsInline className="w-full max-h-[420px] rounded-2xl bg-black border border-zinc-800" />
+              <DomTakVideoPlayer src={batch.masterVideoUrl} className="w-full max-h-[440px]" />
               <a
                 href={batch.masterVideoUrl}
                 download
