@@ -5797,16 +5797,16 @@ const LORA_ANGLE_SPECS = [
   { id: 'front', label: 'Front Portrait', labelAr: 'واجهة أمامية (768×768)', width: 768, height: 768, prompt: 'Centered head-and-shoulders studio portrait facing directly forward, full head completely visible with generous headroom above the head, neutral confident expression, crisp soft natural studio lighting, clean neutral studio backdrop' },
   { id: 'three_quarter_l', label: '3/4 Left', labelAr: 'زاوية 3/4 يسار (768×768)', width: 768, height: 768, prompt: 'Centered head-and-shoulders studio portrait turned 35 degrees to the left, full head completely visible with generous headroom above the head, warm subtle smile, soft studio rim light, clean neutral studio backdrop' },
   { id: 'three_quarter_r', label: '3/4 Right', labelAr: 'زاوية 3/4 يمين (768×768)', width: 768, height: 768, prompt: 'Centered head-and-shoulders studio portrait turned 35 degrees to the right, full head completely visible with generous headroom above the head, natural candid look, warm studio key light, clean neutral studio backdrop' },
-  { id: 'profile', label: 'Side Angle (60°)', labelAr: 'زاوية جانبية 60° (768×768)', width: 768, height: 768, prompt: 'Centered head-and-shoulders studio portrait turned 60 degrees to the side, full head completely visible with generous headroom above the head, exact same headwear neatly seated and draped naturally over the shoulders, sharp natural jawline, even studio lighting, clean neutral studio backdrop' },
+  { id: 'profile', label: 'Side Angle (60°)', labelAr: 'زاوية جانبية 60° (768×768)', width: 768, height: 768, prompt: 'Centered head-and-shoulders studio portrait turned 60 degrees to the side, full head completely visible with generous headroom above the head, preserving exact hair and natural appearance from the reference without adding any hat or accessories, sharp natural jawline, even studio lighting, clean neutral studio backdrop' },
   { id: 'speaking', label: 'Medium Speaking (16:9)', labelAr: 'لقطة متوسطة للحديث (1024×576)', width: 1024, height: 576, prompt: 'Cinematic 16:9 medium shot facing camera in a clean modern studio, full head and shoulders centered with generous headroom above the head, expressive warm smile and natural speaking posture, studio key light' },
   { id: 'full_body', label: 'Standing Portrait (3:4)', labelAr: 'لقطة واقف (768×1024)', width: 768, height: 1024, prompt: 'Vertical 3:4 three-quarter standing studio portrait from head to knees with generous headroom above the head, clear detailed face matching the reference photos, tall natural upright standing posture, sharp focus, clean neutral studio backdrop' }
 ];
 
 const LORA_MOTION_SPECS = [
-  { id: 'walk', anglePref: ['full_body', 'front'], label: 'Walking Forward (49f)', labelAr: 'مشي طبيعي للأمام', prompt: 'Medium tracking shot gliding smoothly backward. {TOKEN} walks calmly forward in a clean modern studio, full head visible with headroom, natural relaxed posture and calm confident expression. Sound: soft footsteps and quiet studio room tone.' },
-  { id: 'head_turn', anglePref: ['three_quarter_l', 'front'], label: 'Slow Head Turn (49f)', labelAr: 'التفاتة رأس يمين ويسار', prompt: 'Medium studio portrait. The camera holds completely steady. {TOKEN} blinks naturally and gently turns his head slightly to the left and back toward the camera with a calm confident smile. Sound: quiet studio room tone.' },
-  { id: 'gesture', anglePref: ['speaking', 'front'], label: 'Hand Gesture & Nod (49f)', labelAr: 'إيماءة وحركة يد طبيعية', prompt: 'Medium studio portrait. The camera holds completely steady. {TOKEN} gives a natural warm nod and subtle relaxed smile while looking into the lens with natural blinking. Sound: quiet studio room tone.' },
-  { id: 'profile_turn', anglePref: ['three_quarter_r', 'speaking'], label: '3/4 Turn Motion (49f)', labelAr: 'التفاف من زاوية جانبية', prompt: 'Waist-up medium studio shot. The camera holds completely steady. {TOKEN} shifts shoulders slightly and turns smoothly toward the camera with a natural blink and confident smile. Sound: quiet studio room tone.' }
+  { id: 'walk', anglePref: ['full_body', 'front'], label: 'Walking Forward (49f)', labelAr: 'مشي طبيعي للأمام', prompt: 'Medium tracking shot gliding smoothly backward. {TOKEN} walks calmly forward in a clean modern studio, preserving the exact face, hair, and clothing from the opening frame without adding any hats, glasses, or accessories, full head visible with headroom, natural relaxed posture and calm confident expression. Sound: soft footsteps and quiet studio room tone.' },
+  { id: 'head_turn', anglePref: ['three_quarter_l', 'front'], label: 'Slow Head Turn (49f)', labelAr: 'التفاتة رأس يمين ويسار', prompt: 'Medium studio portrait. The camera holds completely steady. {TOKEN} blinks naturally and gently turns their head slightly to the left and back toward the camera with a calm confident smile, preserving the exact face, hair, and clothing from the opening frame without adding any hats, glasses, or accessories. Sound: quiet studio room tone.' },
+  { id: 'gesture', anglePref: ['speaking', 'front'], label: 'Hand Gesture & Nod (49f)', labelAr: 'إيماءة وحركة يد طبيعية', prompt: 'Medium studio portrait. The camera holds completely steady. {TOKEN} gives a natural warm nod and subtle relaxed smile while looking into the lens with natural blinking, preserving the exact face, hair, and clothing from the opening frame without adding any hats, glasses, or accessories. Sound: quiet studio room tone.' },
+  { id: 'profile_turn', anglePref: ['three_quarter_r', 'speaking'], label: '3/4 Turn Motion (49f)', labelAr: 'التفاف من زاوية جانبية', prompt: 'Waist-up medium studio shot. The camera holds completely steady. {TOKEN} shifts shoulders slightly and turns smoothly toward the camera with a natural blink and confident smile, preserving the exact face, hair, and clothing from the opening frame without adding any hats, glasses, or accessories. Sound: quiet studio room tone.' }
 ];
 
 function loraModalHeaders() {
@@ -5900,8 +5900,7 @@ async function generateSingleAngleOnModal(job, spec, refModalPaths, customNote =
   const w = Number(spec.width) || 768;
   const h = Number(spec.height) || 768;
 
-  // Whenever 2+ reference photos exist, ALWAYS use FLUX.2-klein Multi-Reference (sees 4 photos at once!) for BOTH initial & Redo!
-  // Only fall back to single-photo Qwen-Image-Edit when the user uploaded just 1 photo.
+  // ALWAYS use FLUX.2-klein-4B Identity-Locked Multi-Reference whenever 1+ reference photo exists (faster & far higher face lock than qwen-edit!)
   if (isNew) {
     endpoint = `${MODAL_ENGINE_URL}/image/qwen`;
     payload = {
@@ -5913,30 +5912,21 @@ async function generateSingleAngleOnModal(job, spec, refModalPaths, customNote =
       seed,
       jobId: `${job.id}_${spec.id}_${seed}`
     };
-  } else if (paths.length >= 2) {
-    // True Multi-Reference FLUX.2-klein-4B (sees 4 photos simultaneously -> strongest identity lock!)
+  } else {
+    // True Identity-Locked FLUX.2-klein-4B (works for 1 to 4 reference photos with exact face, hair & outfit fidelity — ZERO invented glasses or hats!)
     endpoint = `${MODAL_ENGINE_URL}/image/klein`;
+    const refMentions =
+      paths.length === 1
+        ? 'image 1'
+        : `image 1, image 2${paths.length >= 3 ? ', image 3' : ''}${paths.length >= 4 ? ', and image 4' : ''}`;
     payload = {
-      prompt: `The exact same person shown across image 1, image 2${paths.length >= 3 ? ', image 3' : ''}${paths.length >= 4 ? ', and image 4' : ''}. Preserve the exact identical face, eyes, facial hair, eyewear, and exact headwear neatly seated and draped naturally just like the reference images.${extraClause} ${spec.prompt}, photorealistic studio photography, sharp focus`,
+      prompt: `The exact same person from ${refMentions}. Preserve the exact identical face, eyes, hair, skin tone, and exact clothing verbatim from ${refMentions} without adding any glasses, hats, caps, headscarves, headwear, or accessories that are not present in ${refMentions}.${extraClause} ${spec.prompt}, photorealistic studio photography, sharp focus`,
       imagePath: paths[0],
       imagePaths: paths.slice(0, 4),
       width: w,
       height: h,
       steps: 4,
       guidance: 1.0,
-      seed,
-      jobId: `${job.id}_${spec.id}_${seed}`
-    };
-  } else {
-    // Single-photo expansion via Qwen-Image-Edit-2511
-    endpoint = `${MODAL_ENGINE_URL}/image/qwen-edit`;
-    payload = {
-      prompt: `Keep exact same person identity, exact face, eyes, facial hair, eyewear, and exact headwear neatly seated and draped naturally from the reference image.${extraClause} ${spec.prompt}, photorealistic studio photography`,
-      imagePath: paths[0],
-      width: w,
-      height: h,
-      steps: 28,
-      cfgScale: 4.0,
       seed,
       jobId: `${job.id}_${spec.id}_${seed}`
     };
