@@ -610,6 +610,21 @@ export async function generateAutoDirectorBlueprint({
     }
   }
 
+  // Locked-Character Wardrobe & Appearance Preservation Rule (universal for ALL trained characters!)
+  if (charCtx?.refModalPath) {
+    const briefLower = String(brief || '').toLowerCase();
+    const userRequestedRedShemagh = /(أحمر|احمر|شماغ أحمر|شماغ احمر|\bred\b|\bcrimson\b|\bcheckered\b)/i.test(briefLower);
+    const charWardrobeRule = [
+      'MANDATORY LOCKED CHARACTER IDENTITY & WARDROBE RULE:',
+      'Image 1 is a pre-trained locked character reference portrait (face, beard/hair, headwear, and outfit are already locked in image 1).',
+      '1. NEVER invent, guess, or change the color/pattern of the character\'s headwear or clothing (e.g. NEVER write "red-and-white shemagh" or "crimson checkered shemagh" when the user only said "Saudi thobe" or did not explicitly request a color change!).',
+      '2. Always describe the character\'s wardrobe as: "wearing the exact identical outfit, headwear, colors, and styling from image 1 verbatim" (unless the user explicitly requested a specific new outfit/color in the brief).'
+    ].join('\n');
+    mergedCustomRules = mergedCustomRules ? `${mergedCustomRules}\n\n${charWardrobeRule}` : charWardrobeRule;
+    // Save flag for deterministic sanitizer below
+    charCtx._allowRedShemagh = userRequestedRedShemagh;
+  }
+
   // Smart Vocal-Pause Timeline Analysis (cuts strictly on real singing pauses so no word is ever cut mid-syllable!)
   const vocalAnalysisPath = pack?.audioAsset?.vocalsPath || pack?.audioAsset?.localPath || null;
   const vocalTimeline =
@@ -645,12 +660,18 @@ export async function generateAutoDirectorBlueprint({
     customRulesText: mergedCustomRules
   });
 
-  // Rule #19 Deterministic Sanitizer: map @ref_N -> official FLUX.2-klein "image N" syntax, block stray mics on non-stage shots, and gate rear-view lip-sync
+  // Rule #19 Deterministic Sanitizer: map @ref_N -> official FLUX.2-klein "image N" syntax, block stray mics on non-stage shots, preserve locked character headwear/colors, and gate rear-view lip-sync
   const cleanPromptTokens = (txt = '', isStage = false) => {
     let out = String(txt || '')
       .replace(/@ref_1\b/gi, 'the exact subject from image 1')
       .replace(/@ref_2\b/gi, 'the exact subject from image 2')
       .replace(/@ref_(\d+)\b/gi, 'the exact subject from image $1');
+    if (charCtx?.refModalPath && !charCtx._allowRedShemagh) {
+      out = out.replace(
+        /\b(?:classic\s+|traditional\s+|crisp\s+|folded\s+|patterned\s+)?(?:red-and-white|red\s+and\s+white|crimson-and-white|crimson\s+and\s+white)\s+(?:checkered\s+|patterned\s+)?(?:shemagh|ghutra|headscarf)\b/gi,
+        'identical headwear from image 1'
+      );
+    }
     if (!isStage) {
       out = out
         .replace(/\b(?:holding|gripping|singing into|clutching|carrying)\s+(?:a\s+)?(?:matte\s+black\s+)?(?:handheld\s+)?(?:dynamic\s+|vintage\s+|wireless\s+|cordless\s+)?(?:stage\s+)?microphone\b/gi, 'with natural empty hands')
