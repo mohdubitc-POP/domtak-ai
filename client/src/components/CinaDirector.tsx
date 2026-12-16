@@ -294,28 +294,6 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     fetchCinaProjects(activeArtistId)
       .then((list) => {
         setProjects(list);
-        try {
-          const savedOpenId = sessionStorage.getItem('domtak_cina_open_project_id');
-          if (savedOpenId && !activeProjectId) {
-            const match = list.find((p) => p.id === savedOpenId);
-            if (match) {
-              setActiveProjectId(match.id);
-              setActiveProjectType(match.projectType);
-              setFormat(mapProjectTypeToFormat(match.projectType));
-              setAspectRatio(match.projectType === 'taks_9_16' ? '9:16' : '16:9');
-              setSelectedCharacterIds(parseCastIds(match.characterArtistId));
-              if (match.blueprint && Array.isArray(match.blueprint?.shots) && match.blueprint.shots.length > 0) {
-                setBlueprint(match.blueprint);
-              }
-              if (typeof match.blueprint?.brief === 'string') {
-                setBrief(match.blueprint.brief);
-              }
-              if (match.blueprint?.packId) {
-                hydratePackById(match.blueprint.packId);
-              }
-            }
-          }
-        } catch {}
       })
       .catch(() => {});
   }, [activeArtistId]);
@@ -436,6 +414,9 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     const matched = findMatchingBatchForProject(activeProject, savedBp, historyBatches);
     if (matched) {
       setBatch(matched);
+      if (matched.status === 'running' && matched.id) {
+        resumeBatchPolling(matched.id);
+      }
     }
   }, [activeProject, batch, historyBatches, blueprint]);
 
@@ -762,10 +743,6 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
       .then((d) => {
         if (d?.ok && Array.isArray(d.batches)) {
           setHistoryBatches(d.batches);
-          const runningBatch = d.batches.find((b: any) => b.status === 'running');
-          if (runningBatch?.id) {
-            resumeBatchPolling(runningBatch.id);
-          }
         }
       })
       .catch(() => {});
