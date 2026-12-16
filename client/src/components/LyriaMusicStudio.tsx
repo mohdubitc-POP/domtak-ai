@@ -106,6 +106,8 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
   const publishableArtists = artists.filter((a) => a.accountType !== 'ai_label');
   const [previewCover, setPreviewCover] = useState<{ url: string; title: string } | null>(null);
   const [confirmDeleteGen, setConfirmDeleteGen] = useState<{ id: string; title: string } | null>(null);
+  const [confirmUnpublishGen, setConfirmUnpublishGen] = useState<LyriaGenerationRow | null>(null);
+  const [unpublishingId, setUnpublishingId] = useState<string | null>(null);
   const [confirmDeleteCover, setConfirmDeleteCover] = useState<{ id: string; title: string } | null>(null);
   const [regenCoverId, setRegenCoverId] = useState<string | null>(null);
   const [coverPromptOpenId, setCoverPromptOpenId] = useState<string | null>(null);
@@ -547,6 +549,30 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
       setErrorMsg(e?.message || 'Publish failed');
     } finally {
       setPublishingDirect(false);
+    }
+  };
+
+  const executeUnpublishGeneration = async (g: LyriaGenerationRow) => {
+    setUnpublishingId(g.id);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`/api/lyria/generations/${g.id}/unpublish`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Unpublish failed');
+      setStatusMsg(
+        ar
+          ? `تم إلغاء نشر «${g.title}» وإزالتها من المنصة (بقيت محفوظة في الاستوديو).`
+          : `Unpublished "${g.title}" from the platform (kept safely in your studio).`
+      );
+      await loadData();
+      onPublished?.();
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Unpublish failed');
+    } finally {
+      setUnpublishingId(null);
     }
   };
 
@@ -1447,14 +1473,26 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
 
                       {g.audioUrl && (
                         <div className="grid grid-cols-1 gap-1.5 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => openDirectPublishModal(g)}
-                            className="w-full py-1.5 px-3 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold cursor-pointer transition inline-flex items-center justify-center gap-1.5"
-                          >
-                            <Rocket className="w-3.5 h-3.5" />
-                            {ar ? 'نشر مباشر على المنصة' : 'Direct Publish to Platform'}
-                          </button>
+                          {g.vaultState === 'published' ? (
+                            <button
+                              type="button"
+                              disabled={unpublishingId === g.id}
+                              onClick={() => setConfirmUnpublishGen(g)}
+                              className="w-full py-1.5 px-3 rounded-lg bg-rose-950/70 hover:bg-rose-900/80 border border-rose-500/40 text-rose-200 text-[11px] font-bold cursor-pointer transition inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                            >
+                              {unpublishingId === g.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <X className="w-3.5 h-3.5" />}
+                              {ar ? 'إلغاء النشر من المنصة' : 'Unpublish from Platform'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openDirectPublishModal(g)}
+                              className="w-full py-1.5 px-3 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold cursor-pointer transition inline-flex items-center justify-center gap-1.5"
+                            >
+                              <Rocket className="w-3.5 h-3.5" />
+                              {ar ? 'نشر مباشر على المنصة' : 'Direct Publish to Platform'}
+                            </button>
+                          )}
                           {onSendSongToPublish && (
                             <button
                               type="button"
@@ -1663,6 +1701,24 @@ export const LyriaMusicStudio: React.FC<LyriaMusicStudioProps> = ({
         onConfirm={() => {
           if (confirmDeleteCover) handleDeleteCoverOnly(confirmDeleteCover.id);
           setConfirmDeleteCover(null);
+        }}
+      />
+
+      <DomTakConfirmModal
+        open={Boolean(confirmUnpublishGen)}
+        lang={lang}
+        title={ar ? 'تأكيد إلغاء النشر من المنصة' : 'Confirm Unpublish from Platform'}
+        message={
+          ar
+            ? `هل أنت متأكد من إلغاء نشر «${confirmUnpublishGen?.title || ''}» وإزالتها من المنصة؟ ستفقد الأغنية مشاهداتها وتفاعلها وأي أرباح مرتبطة بها (وستبقى محفوظة داخل الاستوديو كمسودة).`
+            : `Are you sure you want to unpublish "${confirmUnpublishGen?.title || ''}"? It will be removed from the platform along with its plays and future earnings (kept as a draft in your studio).`
+        }
+        confirmLabel={ar ? 'نعم، إلغاء النشر' : 'Yes, Unpublish'}
+        onCancel={() => setConfirmUnpublishGen(null)}
+        onConfirm={() => {
+          const target = confirmUnpublishGen;
+          setConfirmUnpublishGen(null);
+          if (target) executeUnpublishGeneration(target);
         }}
       />
 

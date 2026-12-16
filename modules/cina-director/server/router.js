@@ -1,3 +1,10 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import { db } from '../../../server/src/db.js';
+import { MODAL_ENGINE_URL } from '../../../server/src/modalBridge.js';
 import {
   attachCinaAudioStems,
   generateAutoDirectorBlueprint,
@@ -597,6 +604,153 @@ print(json.dumps({"text": "\\n\\n".join(texts), "images": imgs}, ensure_ascii=Fa
       }
     }
   );
+
+  // Pick a song directly from the artist's Song Studio library & auto-separate Lead Vocals + Instrumental via Modal Demucs + Mel-Band RoFormer
+  router.post('/ingest-song', async (req, res) => {
+    const execFileAsync = promisify(execFile);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cina-stems-'));
+    try {
+      const uid = getAuthUser(req)?.id || 'demo-creator';
+      const songId = String(req.body?.songId || '').trim();
+      const packId = req.body?.packId || null;
+      if (!songId) {
+        return res.status(400).json({ error: 'يرجى اختيار أغنية من المكتبة.' });
+      }
+      const song = db.prepare('SELECT * FROM lyria_song_generations WHERE id = ?').get(songId);
+      if (!song || !song.audio_url) {
+        return res.status(404).json({ error: 'الأغنية غير موجودة أو ملفها الصوتي غير جاهز.' });
+      }
+
+      const rawUrl = String(song.audio_url).trim();
+      const safeBase = String(song.title || song.id).replace(/[^a-zA-Z0-9\u0600-\u06FF_-]+/g, '_').slice(0, 40) || song.id;
+
+      // 1) Resolve a publicly reachable URL for Modal /stems (supports R2, GCS, and /uploads/...)
+      let remoteAudioUrl = rawUrl;
+      if (rawUrl.startsWith('/')) {
+        const host = req.get('host') || 'domtak.ai';
+        const proto = host.includes('localhost') ? 'http' : 'https';
+        remoteAudioUrl = host.includes('localhost') ? `https://domtak.ai${rawUrl}` : `${proto}://${host}${rawUrl}`;
+      }
+
+      const headers = { 'Content-Type': 'application/json' };
+      if (process.env.MODAL_ENGINE_API_KEY) {
+        headers['x-domtak-key'] = process.env.MODAL_ENGINE_API_KEY;
+      }
+
+      let vocalsBuf = null;
+      let instrumentalBuf = null;
+      let separated = false;
+
+      try {
+        const submitRes = await fetch(`${MODAL_ENGINE_URL}/stems`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ audioUrl: remoteAudioUrl, jobId: `cina-stem-${song.id}` }),
+          signal: AbortSignal.timeout(20000)
+        });
+        const submit = await submitRes.json().catch(() => ({}));
+        if (submitRes.ok && submit?.modalCallId) {
+          let stemsResult = null;
+          for (let i = 0; i < 60; i += 1) {
+            await new Promise((r) => setTimeout(r, 2000));
+            const stRes = await fetch(`${MODAL_ENGINE_URL}/jobs/${encodeURIComponent(submit.modalCallId)}`, { headers });
+            const st = await stRes.json().catch(() => ({}));
+            if (st?.status === 'completed' && st?.result?.stems) {
+              stemsResult = st.result.stems;
+              break;
+            }
+            if (st?.status === 'failed') break;
+          }
+
+          if (stemsResult?.leadVocal) {
+            const dlModal = async (modalPath) => {
+              const rel = String(modalPath).replace(/^\/domtak_out\//, '');
+              const r = await fetch(`${MODAL_ENGINE_URL}/files/${rel}`, { headers });
+              if (!r.ok) return null;
+              return Buffer.from(await r.arrayBuffer());
+            };
+
+            vocalsBuf = await dlModal(stemsResult.leadVocal);
+            const parts = [];
+            for (const key of ['drums', 'bass', 'other', 'backingChoir']) {
+              if (stemsResult[key]) {
+                const buf = await dlModal(stemsResult[key]);
+                if (buf && buf.length > 1000) {
+                  const p = path.join(tmpDir, `${key}.wav`);
+                  fs.writeFileSync(p, buf);
+                  parts.push(p);
+                }
+              }
+            }
+            if (parts.length >= 2) {
+              const mixedPath = path.join(tmpDir, 'instrumental_mix.wav');
+              const args = [];
+              for (const p of parts) args.push('-i', p);
+              args.push(
+                '-filter_complex',
+                `amix=inputs=${parts.length}:duration=longest:dropout_transition=0:normalize=0`,
+                '-ar',
+                '44100',
+                '-ac',
+                '2',
+                '-y',
+                mixedPath
+              );
+              await execFileAsync('ffmpeg', args, { timeout: 30000 });
+              if (fs.existsSync(mixedPath)) {
+                instrumentalBuf = fs.readFileSync(mixedPath);
+              }
+            } else if (parts.length === 1) {
+              instrumentalBuf = fs.readFileSync(parts[0]);
+            }
+            if (vocalsBuf && instrumentalBuf) separated = true;
+          }
+        }
+      } catch (stemErr) {
+        console.warn('[CINA ingest-song] Modal stem separation fallback:', stemErr?.message);
+      }
+
+      // Fallback: if separation failed, load the original song audio cleanly so workflow never blocks
+      if (!vocalsBuf) {
+        let origBuf = null;
+        if (rawUrl.startsWith('/uploads/')) {
+          const localCandidate = path.join(uploadsDir, rawUrl.replace(/^\/uploads\//, ''));
+          if (fs.existsSync(localCandidate)) origBuf = fs.readFileSync(localCandidate);
+        }
+        if (!origBuf) {
+          const r = await fetch(remoteAudioUrl);
+          if (r.ok) origBuf = Buffer.from(await r.arrayBuffer());
+        }
+        if (!origBuf) throw new Error('تعذر تحميل ملف الأغنية الصوتي.');
+        vocalsBuf = origBuf;
+        instrumentalBuf = null;
+      }
+
+      const result = await attachCinaAudioStems({
+        packId,
+        vocalsFile: { buffer: vocalsBuf, originalname: `${safeBase}_${separated ? 'lead_vocals.wav' : 'full.mp3'}` },
+        instrumentalFile: instrumentalBuf
+          ? { buffer: instrumentalBuf, originalname: `${safeBase}_instrumental.wav` }
+          : null,
+        uploadsDir,
+        userId: uid
+      });
+
+      res.json({
+        ok: true,
+        ...result,
+        separated,
+        songId: song.id,
+        songTitle: song.title
+      });
+    } catch (err) {
+      res.status(500).json({ error: err?.message || 'Failed to attach artist library song' });
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+  });
 
   router.post('/blueprint', async (req, res) => {
     try {

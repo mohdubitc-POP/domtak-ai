@@ -1077,6 +1077,29 @@ app.post('/api/lyria/generations/:id/direct-publish', requireAuth, (req, res) =>
   res.status(201).json({ ok: true, trackId, releaseId: relId, artistName: artist.name, title: cleanTitle });
 });
 
+app.post('/api/lyria/generations/:id/unpublish', requireAuth, (req, res) => {
+  const gen = db.prepare('SELECT * FROM lyria_song_generations WHERE id = ?').get(String(req.params.id));
+  if (!gen) {
+    return res.status(404).json({ error: 'Generated song not found.' });
+  }
+  const matchingTracks = db
+    .prepare('SELECT id, release_id FROM tracks WHERE audio_url = ? OR (artist_id = ? AND title = ?)')
+    .all(gen.audio_url || '', gen.artist_id || '', gen.title || '');
+  let removedTracks = 0;
+  for (const tr of matchingTracks) {
+    db.prepare('DELETE FROM tracks WHERE id = ?').run(tr.id);
+    removedTracks += 1;
+    if (tr.release_id) {
+      const rem = db.prepare('SELECT COUNT(*) AS cnt FROM tracks WHERE release_id = ?').get(tr.release_id);
+      if (!rem || Number(rem.cnt) === 0) {
+        db.prepare('DELETE FROM releases WHERE id = ?').run(tr.release_id);
+      }
+    }
+  }
+  db.prepare(`UPDATE lyria_song_generations SET vault_state = 'draft' WHERE id = ?`).run(gen.id);
+  res.json({ ok: true, unpublished: true, removedTracks, id: gen.id, title: gen.title });
+});
+
 // --- CREDITS IN/OUT LEDGER & ONE-WAY CASH EARNINGS -> CREDITS (+15% BONUS) ---
 app.get('/api/credits/ledger', requireAuth, (req, res) => {
   const userId = req.authUser?.id || 'demo-creator';

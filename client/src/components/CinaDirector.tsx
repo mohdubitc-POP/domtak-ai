@@ -162,6 +162,9 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     instrumentalPublicUrl?: string | null;
   } | null>(null);
   const [uploadingStems, setUploadingStems] = useState(false);
+  const [librarySongs, setLibrarySongs] = useState<Array<{ id: string; artistId: string; artistName?: string; title: string; audioUrl: string; status: string }>>([]);
+  const [selectedLibrarySongId, setSelectedLibrarySongId] = useState<string>('');
+  const [importingLibrarySong, setImportingLibrarySong] = useState(false);
   const [promptsText, setPromptsText] = useState('');
   const [brief, setBrief] = useState('');
   const [format, setFormat] = useState('music_video');
@@ -746,6 +749,13 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
         }
       })
       .catch(() => {});
+    fetch('/api/lyria/generations', { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => {
+        const list = Array.isArray(d?.generations) ? d.generations : [];
+        setLibrarySongs(list.filter((s: any) => s.status === 'completed' && s.audioUrl));
+      })
+      .catch(() => {});
   }, [apiBase]);
 
   const handleUploadFilesArray = async (filesArr: File[], customBanner?: string) => {
@@ -816,6 +826,41 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
       setErr(e?.message || 'Stem upload failed');
     } finally {
       setUploadingStems(false);
+    }
+  };
+
+  const handleImportLibrarySong = async () => {
+    if (!selectedLibrarySongId) return;
+    setImportingLibrarySong(true);
+    setErr(null);
+    setMsg(
+      isAr
+        ? 'جاري سحب الأغنية وفصل الغناء الصافي عن الموسيقى تلقائياً (20–40 ثانية)...'
+        : 'Importing song & separating Lead Vocals + Instrumental automatically (20–40s)...'
+    );
+    try {
+      const res = await fetch(`${apiBase}/ingest-song`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ songId: selectedLibrarySongId, packId })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Failed to import song from library');
+      setPackId(data.packId);
+      if (data.audioAsset) setAudioAsset(data.audioAsset);
+      setMsg(
+        data.separated
+          ? isAr
+            ? `تم اختيار «${data.songTitle}» وفصل الغناء الصافي والموسيقى تلقائياً بنجاح! جاهز لتزامن الشفاه 100%.`
+            : `Imported "${data.songTitle}" with automatic Lead Vocal + Instrumental separation! Ready for 100% lip-sync.`
+          : isAr
+            ? `تم ربط أغنية «${data.songTitle}» بالمشروع بنجاح.`
+            : `Attached "${data.songTitle}" to project.`
+      );
+    } catch (e: any) {
+      setErr(e?.message || 'Song import failed');
+    } finally {
+      setImportingLibrarySong(false);
     }
   };
 
@@ -1948,6 +1993,51 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
             </label>
           </div>
         </div>
+
+        {/* Option B: Pick Audio Song directly from Artist's Song Library + Automatic Lead Vocal & Instrumental Separation */}
+        {librarySongs.length > 0 && (() => {
+          const charIds = new Set([selectedCharacterId, ...selectedCharacterIds, activeArtistId].filter(Boolean));
+          const artistSongs = librarySongs.filter((s) => charIds.has(s.artistId));
+          const displaySongs = artistSongs.length > 0 ? artistSongs : librarySongs;
+          return (
+            <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3 flex flex-wrap items-center gap-2.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-zinc-200 shrink-0">
+                <Music className="w-4 h-4 text-violet-400" />
+                <span>
+                  {isAr
+                    ? 'أو اختر أغنية من مكتبة الفنان (فصل تلقائي للغناء والموسيقى):'
+                    : 'Or pick a song from Artist Library (auto vocal/instrumental split):'}
+                </span>
+              </div>
+              <div className="flex-1 min-w-[200px]">
+                <DomTakSelect
+                  value={selectedLibrarySongId}
+                  onChange={(val) => setSelectedLibrarySongId(val)}
+                  placeholder={isAr ? 'اختر أغنية من المكتبة...' : 'Choose an audio song...'}
+                  options={displaySongs.map((s) => ({
+                    value: s.id,
+                    label: `${s.title}${s.artistName ? ` — ${s.artistName}` : ''}`
+                  }))}
+                />
+              </div>
+              <button
+                type="button"
+                disabled={!selectedLibrarySongId || importingLibrarySong}
+                onClick={handleImportLibrarySong}
+                className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition"
+              >
+                {importingLibrarySong ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                {importingLibrarySong
+                  ? isAr
+                    ? 'جاري فصل الصوت...'
+                    : 'Separating stems...'
+                  : isAr
+                    ? 'اختيار وفصل الصوت تلقائياً'
+                    : 'Select & Auto-Separate'}
+              </button>
+            </div>
+          );
+        })()}
 
         {assets.length > 0 && (
           <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
