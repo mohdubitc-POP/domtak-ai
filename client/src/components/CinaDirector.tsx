@@ -164,6 +164,8 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
   const [uploadingStems, setUploadingStems] = useState(false);
   const [librarySongs, setLibrarySongs] = useState<Array<{ id: string; artistId: string; artistName?: string; title: string; audioUrl: string; status: string }>>([]);
   const [selectedLibrarySongId, setSelectedLibrarySongId] = useState<string>('');
+  const [preparedLibrarySongId, setPreparedLibrarySongId] = useState<string>('');
+  const [clipDurationMode, setClipDurationMode] = useState<'30s' | '60s' | 'full'>('30s');
   const [importingLibrarySong, setImportingLibrarySong] = useState(false);
   const [promptsText, setPromptsText] = useState('');
   const [brief, setBrief] = useState('');
@@ -829,41 +831,6 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     }
   };
 
-  const handleImportLibrarySong = async () => {
-    if (!selectedLibrarySongId) return;
-    setImportingLibrarySong(true);
-    setErr(null);
-    setMsg(
-      isAr
-        ? 'جاري سحب الأغنية وفصل الغناء الصافي عن الموسيقى تلقائياً (20–40 ثانية)...'
-        : 'Importing song & separating Lead Vocals + Instrumental automatically (20–40s)...'
-    );
-    try {
-      const res = await fetch(`${apiBase}/ingest-song`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ songId: selectedLibrarySongId, packId })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.error || 'Failed to import song from library');
-      setPackId(data.packId);
-      if (data.audioAsset) setAudioAsset(data.audioAsset);
-      setMsg(
-        data.separated
-          ? isAr
-            ? `تم اختيار «${data.songTitle}» وفصل الغناء الصافي والموسيقى تلقائياً بنجاح! جاهز لتزامن الشفاه 100%.`
-            : `Imported "${data.songTitle}" with automatic Lead Vocal + Instrumental separation! Ready for 100% lip-sync.`
-          : isAr
-            ? `تم ربط أغنية «${data.songTitle}» بالمشروع بنجاح.`
-            : `Attached "${data.songTitle}" to project.`
-      );
-    } catch (e: any) {
-      setErr(e?.message || 'Song import failed');
-    } finally {
-      setImportingLibrarySong(false);
-    }
-  };
-
   useEffect(() => {
     if (!preloadedAudio?.audioUrl) return;
     (async () => {
@@ -1014,15 +981,47 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     setErr(null);
     setMsg(null);
     try {
+      let effectivePackId = packId;
+      // Automatic Wizard Step 1: Prepare selected library song (separate Lead Vocals + Instrumental) seamlessly!
+      if (selectedLibrarySongId && preparedLibrarySongId !== selectedLibrarySongId) {
+        setImportingLibrarySong(true);
+        setMsg(
+          isAr
+            ? 'الخطوة 1: جاري تجهيز الأغنية... (فصل الغناء الرئيسي عن الكورال والموسيقى وتحليل وقفات الصوت)'
+            : 'Step 1: Preparing song... (separating Lead Vocals + Instrumental & analyzing vocal pauses)'
+        );
+        try {
+          const prepRes = await fetch(`${apiBase}/ingest-song`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeaders() },
+            body: JSON.stringify({ songId: selectedLibrarySongId, packId: effectivePackId })
+          });
+          const prepData = await prepRes.json().catch(() => ({}));
+          if (!prepRes.ok) throw new Error(prepData?.error || 'Failed to prepare song');
+          effectivePackId = prepData.packId || effectivePackId;
+          setPackId(effectivePackId);
+          if (prepData.audioAsset) setAudioAsset(prepData.audioAsset);
+          setPreparedLibrarySongId(selectedLibrarySongId);
+        } finally {
+          setImportingLibrarySong(false);
+        }
+      }
+
+      setMsg(
+        isAr
+          ? 'الخطوة 2: جاري تخطيط المشاهد وقصّها ذكياً على وقفات الغناء...'
+          : 'Step 2: Planning scenes & aligning cuts to vocal pauses...'
+      );
       const res = await fetch(`${apiBase}/blueprint`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
-          packId,
+          packId: effectivePackId,
           brief,
           format,
           aspectRatio,
           promptsText,
+          clipDurationMode,
           characterArtistId: selectedCharacterIds.length > 0 ? selectedCharacterIds.join(',') : null
         })
       });
@@ -1994,27 +1993,30 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           </div>
         </div>
 
-        {/* Option B: Pick Audio Song directly from Artist's Song Library + Pre-Listen Player + Automatic Separation */}
+        {/* Option B: Pick Audio Song directly from Artist's Song Library + Pre-Listen Player + Clip Scope (CINA auto-prepares inside wizard!) */}
         {librarySongs.length > 0 && (() => {
           const charIds = new Set([selectedCharacterId, ...selectedCharacterIds, activeArtistId].filter(Boolean));
           const artistSongs = librarySongs.filter((s) => charIds.has(s.artistId));
           const displaySongs = artistSongs.length > 0 ? artistSongs : librarySongs;
           const chosenSong = displaySongs.find((s) => s.id === selectedLibrarySongId) || null;
           return (
-            <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3 space-y-2.5">
+            <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-3">
               <div className="flex flex-wrap items-center gap-2.5">
                 <div className="flex items-center gap-2 text-xs font-bold text-zinc-200 shrink-0">
                   <Music className="w-4 h-4 text-violet-400" />
                   <span>
                     {isAr
-                      ? 'أو اختر أغنية من مكتبة الفنان (استمع ثم افصل الصوت تلقائياً):'
-                      : 'Or pick a song from Artist Library (preview & auto-separate):'}
+                      ? 'أو اختر أغنية من مكتبة الفنان (استمع لها وسينا يجهّزها تلقائياً):'
+                      : 'Or pick a song from Artist Library (preview — CINA auto-prepares it):'}
                   </span>
                 </div>
                 <div className="flex-1 min-w-[200px]">
                   <DomTakSelect
                     value={selectedLibrarySongId}
-                    onChange={(val) => setSelectedLibrarySongId(val)}
+                    onChange={(val) => {
+                      setSelectedLibrarySongId(val);
+                      if (val !== preparedLibrarySongId) setPreparedLibrarySongId('');
+                    }}
                     placeholder={isAr ? 'اختر أغنية من المكتبة للاستماع...' : 'Choose an audio song to preview...'}
                     options={displaySongs.map((s) => ({
                       value: s.id,
@@ -2022,25 +2024,46 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                     }))}
                   />
                 </div>
-                <button
-                  type="button"
-                  disabled={!selectedLibrarySongId || importingLibrarySong}
-                  onClick={handleImportLibrarySong}
-                  className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition"
-                >
-                  {importingLibrarySong ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                  {importingLibrarySong
-                    ? isAr
-                      ? 'جاري فصل الصوت...'
-                      : 'Separating stems...'
-                    : isAr
-                      ? 'اختيار وفصل الصوت تلقائياً'
-                      : 'Select & Auto-Separate'}
-                </button>
+                {format === 'music_video' && (
+                  <div className="flex items-center gap-1 rounded-xl bg-zinc-900 border border-zinc-800 p-1 shrink-0">
+                    {(
+                      [
+                        { id: '30s', ar: '30 ثانية', en: '30s Teaser' },
+                        { id: '60s', ar: '60 ثانية', en: '60s Cut' },
+                        { id: 'full', ar: 'كامل الأغنية', en: 'Full Song' }
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setClipDurationMode(opt.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                          clipDurationMode === opt.id
+                            ? 'bg-violet-600 text-white'
+                            : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {isAr ? opt.ar : opt.en}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
               {chosenSong?.audioUrl && (
-                <div className="pt-1 border-t border-zinc-800/80">
+                <div className="pt-1.5 border-t border-zinc-800/80 space-y-1.5">
                   <DomTakAudioPlayer key={chosenSong.id} src={chosenSong.audioUrl} compact />
+                  <div className="text-[11px] text-zinc-400 flex items-center justify-between gap-2">
+                    <span>
+                      {preparedLibrarySongId === chosenSong.id
+                        ? isAr
+                          ? '✓ تم تجهيز الأغنية وفصل الغناء والموسيقى بنجاح.'
+                          : '✓ Song prepared (Lead Vocals & Instrumental separated).'
+                        : isAr
+                          ? 'سيقوم سينا تلقائياً بتجهيز الأغنية وفصل الغناء والقص على وقفات الصوت عند تخطيط المشاهد.'
+                          : 'CINA will automatically prepare the song & cut scenes on vocal pauses when planning.'}
+                    </span>
+                    {importingLibrarySong && <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-400 shrink-0" />}
+                  </div>
                 </div>
               )}
             </div>

@@ -761,7 +761,9 @@ print(json.dumps({"text": "\\n\\n".join(texts), "images": imgs}, ensure_ascii=Fa
         aspectRatio = '16:9',
         promptsText = '',
         customRulesText = '',
-        characterArtistId = null
+        characterArtistId = null,
+        clipDurationMode = '30s',
+        clipStartSec = 0
       } = req.body || {};
       const blueprint = await generateAutoDirectorBlueprint({
         packId,
@@ -771,7 +773,9 @@ print(json.dumps({"text": "\\n\\n".join(texts), "images": imgs}, ensure_ascii=Fa
         promptsText,
         customRulesPath,
         customRulesText,
-        characterArtistId
+        characterArtistId,
+        clipDurationMode,
+        clipStartSec
       });
       res.json({ ok: true, blueprint });
     } catch (err) {

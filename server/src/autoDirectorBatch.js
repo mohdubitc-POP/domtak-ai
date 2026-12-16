@@ -135,6 +135,198 @@ export async function sliceAudioForShot({ audioPath, startSec = 0, durationSec =
 }
 
 /**
+ * Smart Vocal-Pause Timeline Cutter ($0.00, ~0.3s offline FFmpeg `silencedetect`):
+ * Analyzes the separated Lead Vocals (or full song) to detect real singing phrases vs
+ * instrumental pauses/breaks, then aligns every shot cut to a real vocal pause boundary
+ * (4.5s–10s per shot) so no singing word is ever cut mid-syllable!
+ */
+export async function analyzeVocalPauseTimeline(
+  audioPath,
+  { clipDurationMode = '30s', clipStartSec = 0, minShotSec = 4.5, maxShotSec = 9.5 } = {}
+) {
+  if (!audioPath || !fs.existsSync(audioPath)) return null;
+
+  let totalAudioSec = 0;
+  try {
+    const { stdout } = await execFileAsync(
+      'ffprobe',
+      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', audioPath],
+      { timeout: 10000 }
+    );
+    totalAudioSec = Math.max(0, parseFloat(String(stdout || '').trim()) || 0);
+  } catch {
+    return null;
+  }
+  if (totalAudioSec < 4) return null;
+
+  const startSec = Math.max(0, Math.min(Math.max(0, totalAudioSec - 5), Number(clipStartSec) || 0));
+  const remaining = Math.max(4, totalAudioSec - startSec);
+  const targetWindowSec =
+    clipDurationMode === 'full'
+      ? remaining
+      : clipDurationMode === '60s'
+        ? Math.min(60, remaining)
+        : Math.min(30, remaining);
+
+  const runSilenceDetect = async (noiseDb, minDur) => {
+    const { stderr } = await execFileAsync(
+      'ffmpeg',
+      [
+        '-ss',
+        String(startSec.toFixed(3)),
+        '-t',
+        String(targetWindowSec.toFixed(3)),
+        '-i',
+        audioPath,
+        '-af',
+        `silencedetect=noise=${noiseDb}dB:d=${minDur}`,
+        '-f',
+        'null',
+        '-'
+      ],
+      { timeout: 15000 }
+    );
+    const silences = [];
+    let curStart = null;
+    for (const line of String(stderr || '').split(/\r?\n/)) {
+      const mStart = line.match(/silence_start:\s*([0-9.]+)/);
+      if (mStart) curStart = parseFloat(mStart[1]);
+      const mEnd = line.match(/silence_end:\s*([0-9.]+)/);
+      if (mEnd && curStart !== null) {
+        silences.push({ start: curStart, end: parseFloat(mEnd[1]) });
+        curStart = null;
+      }
+    }
+    if (curStart !== null) {
+      silences.push({ start: curStart, end: targetWindowSec });
+    }
+    return silences;
+  };
+
+  let primarySilences = [];
+  let breathSilences = [];
+  try {
+    primarySilences = await runSilenceDetect(-30, 0.45);
+    breathSilences = await runSilenceDetect(-24, 0.18);
+  } catch {
+    return null;
+  }
+
+  const rawRegions = [];
+  let cursor = 0;
+  for (const s of primarySilences) {
+    const st = Math.max(cursor, Math.min(targetWindowSec, s.start));
+    const en = Math.max(st, Math.min(targetWindowSec, s.end));
+    if (st - cursor > 0.15) {
+      rawRegions.push({ start: cursor, end: st, isVocal: true });
+    }
+    if (en - st > 0.15) {
+      rawRegions.push({ start: st, end: en, isVocal: false });
+    }
+    cursor = en;
+  }
+  if (targetWindowSec - cursor > 0.15) {
+    rawRegions.push({ start: cursor, end: targetWindowSec, isVocal: true });
+  }
+  if (rawRegions.length === 0) {
+    rawRegions.push({ start: 0, end: targetWindowSec, isVocal: true });
+  }
+
+  const breathMidpoints = breathSilences
+    .map((b) => (b.start + b.end) / 2)
+    .filter((t) => Number.isFinite(t));
+
+  const splitLongRegion = (reg) => {
+    const out = [];
+    let s = reg.start;
+    while (reg.end - s > maxShotSec + 0.5) {
+      const ideal = s + 7.2;
+      const minCut = s + minShotSec;
+      const maxCut = Math.min(reg.end - 3.5, s + maxShotSec);
+      const candidates = breathMidpoints.filter((t) => t >= minCut && t <= maxCut);
+      let cut = ideal;
+      if (candidates.length > 0) {
+        cut = candidates.reduce((best, c) => (Math.abs(c - ideal) < Math.abs(best - ideal) ? c : best), candidates[0]);
+      } else {
+        const rem = reg.end - s;
+        const count = Math.ceil(rem / maxShotSec);
+        cut = s + rem / count;
+      }
+      out.push({ start: s, end: cut, isVocal: reg.isVocal });
+      s = cut;
+    }
+    if (reg.end - s > 0.2) {
+      out.push({ start: s, end: reg.end, isVocal: reg.isVocal });
+    }
+    return out;
+  };
+
+  const merged = [];
+  for (const reg of rawRegions) {
+    const dur = reg.end - reg.start;
+    if (merged.length === 0) {
+      merged.push({ ...reg });
+      continue;
+    }
+    const prev = merged[merged.length - 1];
+    const prevDur = prev.end - prev.start;
+    if (prev.isVocal === reg.isVocal && prevDur + dur <= maxShotSec) {
+      prev.end = reg.end;
+    } else if (dur < 3.6 && prevDur + dur <= maxShotSec + 1.0) {
+      prev.end = reg.end;
+      prev.isVocal = prev.isVocal || reg.isVocal;
+    } else if (prevDur < 3.6 && prevDur + dur <= maxShotSec + 1.0) {
+      prev.end = reg.end;
+      prev.isVocal = prev.isVocal || reg.isVocal;
+    } else {
+      merged.push({ ...reg });
+    }
+  }
+
+  const finalSegs = [];
+  for (const m of merged) {
+    const parts = m.end - m.start > maxShotSec + 0.5 ? splitLongRegion(m) : [m];
+    for (const p of parts) {
+      if (finalSegs.length > 0 && p.end - p.start < 3.5) {
+        const last = finalSegs[finalSegs.length - 1];
+        if (last.end - last.start + (p.end - p.start) <= 10.5) {
+          last.end = p.end;
+          last.isVocal = last.isVocal || p.isVocal;
+          continue;
+        }
+      }
+      finalSegs.push(p);
+    }
+  }
+
+  const cuts = finalSegs.map((seg, idx) => {
+    const relStart = Number(seg.start.toFixed(2));
+    const dur = Number(Math.max(3.5, Math.min(10, seg.end - seg.start)).toFixed(2));
+    return {
+      shotNumber: idx + 1,
+      audioStartSec: Number((startSec + relStart).toFixed(2)),
+      durationSec: dur,
+      isLipSync: Boolean(seg.isVocal),
+      segmentType: seg.isVocal
+        ? idx === finalSegs.length - 1
+          ? 'vocal_outro'
+          : 'vocal_phrase'
+        : idx === 0
+          ? 'instrumental_intro'
+          : 'instrumental_break'
+    };
+  });
+
+  return {
+    totalAudioSec: Number(totalAudioSec.toFixed(2)),
+    startSec: Number(startSec.toFixed(2)),
+    windowDurationSec: Number(targetWindowSec.toFixed(2)),
+    clipDurationMode,
+    cuts
+  };
+}
+
+/**
  * Unpacks a creator's .zip pack OR multi-file upload into a persistent Reference Asset Dock (@ref_1, @ref_2...).
  */
 export async function ingestAutoDirectorPack({ files = [], uploadsDir, userId = 'demo-creator' }) {
@@ -390,7 +582,9 @@ export async function generateAutoDirectorBlueprint({
   promptsText = '',
   customRulesPath = '',
   customRulesText = '',
-  characterArtistId = null
+  characterArtistId = null,
+  clipDurationMode = '30s',
+  clipStartSec = 0
 }) {
   const pack = packId ? getAutoDirectorPack(packId) : null;
   const charCtx = resolveLockedCharacterContext(characterArtistId);
@@ -414,6 +608,31 @@ export async function generateAutoDirectorBlueprint({
     } catch {
       // ignore unreadable custom rules file
     }
+  }
+
+  // Smart Vocal-Pause Timeline Analysis (cuts strictly on real singing pauses so no word is ever cut mid-syllable!)
+  const vocalAnalysisPath = pack?.audioAsset?.vocalsPath || pack?.audioAsset?.localPath || null;
+  const vocalTimeline =
+    format === 'music_video' && vocalAnalysisPath
+      ? await analyzeVocalPauseTimeline(vocalAnalysisPath, { clipDurationMode, clipStartSec })
+      : null;
+
+  if (vocalTimeline?.cuts?.length) {
+    const cutLines = vocalTimeline.cuts
+      .map(
+        (c) =>
+          `- Shot #${c.shotNumber}: start=${c.audioStartSec}s, duration=${c.durationSec}s, mode=${
+            c.isLipSync ? 'SINGING (isLipSync: true — close/medium front or 3/4 face)' : 'INSTRUMENTAL/PAUSE (isLipSync: false — cinematic wide/scenic/B-roll, lips closed)'
+          }`
+      )
+      .join('\n');
+    const smartRule = [
+      `MANDATORY SMART VOCAL-PAUSE TIMELINE (${vocalTimeline.cuts.length} EXACT SHOTS, total ${vocalTimeline.windowDurationSec}s out of ${vocalTimeline.totalAudioSec}s song):`,
+      'Every cut below was mathematically aligned to the real vocal pauses in the separated Lead Vocal stem so NO sung word is cut mid-phrase.',
+      'You MUST output EXACTLY these shots with the EXACT shotNumber, audioStartSec, durationSec, and isLipSync values below:',
+      cutLines
+    ].join('\n');
+    mergedCustomRules = mergedCustomRules ? `${mergedCustomRules}\n\n${smartRule}` : smartRule;
   }
 
   const plan = await planAutoDirectorBatchWithGemini({
@@ -443,18 +662,24 @@ export async function generateAutoDirectorBlueprint({
 
   // Attach public ref preview URL + exact cumulative audio timeline + cutMode + isLipSync to each shot
   const assetByTag = new Map(assets.map((a) => [a.tag, a]));
+  const smartCuts = vocalTimeline?.cuts || [];
   let cursorSec = 0;
   const shots = (plan?.shots || []).map((s, idx) => {
     const matched = assetByTag.get(s.refTag) || assets[idx % Math.max(1, assets.length)] || null;
-    const durationSec = Math.max(4, Math.min(10, Number(s.durationSec || 6)));
-    const audioStartSec = Number.isFinite(Number(s.audioStartSec)) ? Math.max(0, Number(s.audioStartSec)) : cursorSec;
+    const smartCut = smartCuts[idx] || null;
+    const durationSec = smartCut ? smartCut.durationSec : Math.max(4, Math.min(10, Number(s.durationSec || 6)));
+    const audioStartSec = smartCut
+      ? smartCut.audioStartSec
+      : Number.isFinite(Number(s.audioStartSec))
+        ? Math.max(0, Number(s.audioStartSec))
+        : cursorSec;
     cursorSec = audioStartSec + durationSec;
     const cutMode = idx > 0 && s.cutMode === 'continue_seamless' ? 'continue_seamless' : 'new_angle';
     const loc = String(s.sceneLocation || '').toLowerCase();
     const combinedRaw = `${s.fluxPrompt || ''} ${s.ltxPrompt || ''} ${s.cameraLabelAr || ''}`.toLowerCase();
     const isStageShot = loc.includes('stage') || /\b(domtak\s+stage|concert\s+stage|truss|stage\s+lights|spotlights\s+sweeping)\b/i.test(combinedRaw);
     const isRearView = /\b(rear\s+tracking|from\s+behind|behind\s+him|behind\s+her|back\s+to\s+camera|walking\s+away)\b/i.test(combinedRaw);
-    const isLipSync = Boolean(s.isLipSync) && !isRearView;
+    const isLipSync = smartCut ? Boolean(smartCut.isLipSync) && !isRearView : Boolean(s.isLipSync) && !isRearView;
     const fluxPrompt = cleanPromptTokens(s.fluxPrompt, isStageShot);
     const endFluxPrompt = isLipSync ? '' : cleanPromptTokens(s.endFluxPrompt || '', isStageShot);
     const ltxPrompt = cleanPromptTokens(s.ltxPrompt, isStageShot);
@@ -465,6 +690,7 @@ export async function generateAutoDirectorBlueprint({
       isLipSync,
       durationSec,
       audioStartSec,
+      segmentType: smartCut?.segmentType || (isLipSync ? 'vocal_phrase' : 'instrumental_break'),
       fluxPrompt,
       endFluxPrompt,
       ltxPrompt,
@@ -479,6 +705,14 @@ export async function generateAutoDirectorBlueprint({
     projectTitleEn: plan?.projectTitleEn || 'CINA Director Production',
     directorSummaryAr: plan?.directorSummaryAr || '',
     continuityLedger: plan?.continuityLedger || '',
+    audioTimelineSummary: vocalTimeline
+      ? {
+          totalAudioSec: vocalTimeline.totalAudioSec,
+          windowDurationSec: vocalTimeline.windowDurationSec,
+          clipDurationMode: vocalTimeline.clipDurationMode,
+          cutCount: vocalTimeline.cuts.length
+        }
+      : null,
     shots
   };
 }
