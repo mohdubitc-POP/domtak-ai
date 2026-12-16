@@ -24,7 +24,8 @@ import {
   Clock,
   ArrowRight,
   Volume2,
-  AudioLines
+  AudioLines,
+  Play
 } from 'lucide-react';
 import { DomTakSelect } from './DomTakSelect';
 import { CreditConfirmModal, DomTakPricePill, useDomTakPricing } from './CreditConfirmModal';
@@ -258,6 +259,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
   const [generatingSfxKey, setGeneratingSfxKey] = useState<string | null>(null);
 
   const [batch, setBatch] = useState<any>(null);
+  const [timelinePreviewShotNum, setTimelinePreviewShotNum] = useState<number | null>(null);
   const [historyBatches, setHistoryBatches] = useState<any[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -356,8 +358,27 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     } catch {}
   };
 
+  const findMatchingBatchForProject = (proj: CinaProject | null, savedBp: any, batchesList: any[]) => {
+    if (!proj || !Array.isArray(batchesList) || batchesList.length === 0) return null;
+    const lastId = savedBp?.lastBatchId || null;
+    if (lastId) {
+      const byId = batchesList.find((b) => b.id === lastId);
+      if (byId) return byId;
+    }
+    const savedPack = savedBp?.packId || null;
+    const candidates = batchesList.filter(
+      (b) =>
+        (savedPack && b.packId === savedPack) ||
+        b.titleAr === proj.title ||
+        b.titleEn === proj.title
+    );
+    if (candidates.length === 0) return null;
+    return candidates.find((b) => b.status === 'completed' && b.masterVideoUrl) || candidates[0];
+  };
+
   const handleOpenProject = (proj: CinaProject) => {
     setActiveProjectId(proj.id);
+    setTimelinePreviewShotNum(null);
     try {
       sessionStorage.setItem('domtak_cina_open_project_id', proj.id);
     } catch {}
@@ -368,7 +389,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     setSelectedCharacterIds(cast);
     const savedBp = proj.blueprint && typeof proj.blueprint === 'object' ? proj.blueprint : null;
     const savedShots = Array.isArray(savedBp?.shots) && savedBp.shots.length > 0 ? savedBp : null;
-    const matchingBatch = historyBatches.find((b) => b.titleAr === proj.title || b.titleEn === proj.title) || null;
+    const matchingBatch = findMatchingBatchForProject(proj, savedBp, historyBatches);
     if (savedShots) {
       setBlueprint(savedShots);
     } else if (matchingBatch && Array.isArray(matchingBatch.shots) && matchingBatch.shots.length > 0) {
@@ -408,10 +429,20 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
     setErr(null);
   };
 
-  // Auto-persist project workspace (shots + uploaded packId/audio + brief) to DB so NOTHING is ever lost!
+  // Auto-attach the project's saved Final Video / batch whenever historyBatches loads after opening a project
+  useEffect(() => {
+    if (!activeProject || batch || historyBatches.length === 0) return;
+    const savedBp = activeProject.blueprint && typeof activeProject.blueprint === 'object' ? activeProject.blueprint : blueprint;
+    const matched = findMatchingBatchForProject(activeProject, savedBp, historyBatches);
+    if (matched) {
+      setBatch(matched);
+    }
+  }, [activeProject, batch, historyBatches, blueprint]);
+
+  // Auto-persist project workspace (shots + uploaded packId/audio + brief + lastBatchId) to DB so NOTHING is ever lost!
   useEffect(() => {
     if (!activeProjectId) return;
-    if (!blueprint && !packId && !brief.trim()) return;
+    if (!blueprint && !packId && !brief.trim() && !batch?.id) return;
     const t = window.setTimeout(() => {
       const payload = {
         ...(blueprint || {
@@ -421,7 +452,8 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
           shots: []
         }),
         packId: packId || null,
-        brief: brief || ''
+        brief: brief || '',
+        lastBatchId: batch?.id || (blueprint as any)?.lastBatchId || null
       };
       updateCinaProject(activeProjectId, { blueprint: payload } as any)
         .then((updated) => {
@@ -430,7 +462,7 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
         .catch(() => {});
     }, 700);
     return () => window.clearTimeout(t);
-  }, [activeProjectId, blueprint, packId, brief]);
+  }, [activeProjectId, blueprint, packId, brief, batch?.id, batch?.masterVideoUrl]);
 
   const handleCreateProject = async () => {
     const clean = newProjectTitle.trim();
@@ -701,6 +733,12 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
             window.setTimeout(poll, 4000);
           } else if (pd.batch.status === 'completed') {
             setMsg(isAr ? 'أنجز المخرج سينا الفيديو النهائي بتزامن 100% بنجاح! ' : 'CINA Final HD Video rendered & stitched with 100% sync! ');
+            fetch(`${apiBase}/history`, { headers: authHeaders() })
+              .then((r) => r.json())
+              .then((hd) => {
+                if (hd?.ok && Array.isArray(hd.batches)) setHistoryBatches(hd.batches);
+              })
+              .catch(() => {});
           } else if (pd.batch.status === 'failed') {
             setErr(pd.batch.error || 'Batch failed');
           }
@@ -2770,29 +2808,52 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                     const dur = Number(sh.durationSec) || 6;
                     cursor += dur;
                     const liveShot = batch?.shots?.find((b: any) => b.shotNumber === sh.shotNumber);
+                    const isSelectedInTimeline = timelinePreviewShotNum === sh.shotNumber;
                     return (
                       <div
                         key={sh.shotNumber}
-                        className="min-w-[140px] max-w-[180px] shrink-0 rounded-xl bg-zinc-900 border border-zinc-800 p-2.5 flex flex-col justify-between gap-1.5"
+                        onClick={() => setTimelinePreviewShotNum((prev) => (prev === sh.shotNumber ? null : sh.shotNumber))}
+                        className={`min-w-[148px] max-w-[186px] shrink-0 rounded-xl bg-zinc-900 border p-2.5 flex flex-col justify-between gap-1.5 cursor-pointer transition ${
+                          isSelectedInTimeline
+                            ? 'border-violet-500 ring-1 ring-violet-500/60 bg-zinc-900/95'
+                            : 'border-zinc-800 hover:border-violet-500/50'
+                        }`}
+                        title={isAr ? 'اضغط لتشغيل ومعاينة المشهد' : 'Click to play & preview scene'}
                       >
                         <div className="flex items-center justify-between gap-1">
                           <span className="text-[11px] font-bold text-white truncate">#{sh.shotNumber} {sh.cameraLabelAr}</span>
                           <button
                             type="button"
-                            onClick={() => toggleApproveShot(sh.shotNumber)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleApproveShot(sh.shotNumber);
+                            }}
                             className="text-zinc-500 hover:text-rose-400 cursor-pointer shrink-0"
                             title={isAr ? 'استبعاد من التايم لاين' : 'Remove from timeline'}
                           >
                             <Trash2 className="w-3 h-3" />
                           </button>
                         </div>
-                        {sh.imageUrl && (
-                          <img src={sh.imageUrl} alt={`#${sh.shotNumber}`} className="w-full h-14 object-cover rounded-md bg-black" />
+                        {(sh.imageUrl || liveShot?.videoUrl) && (
+                          <div className="relative w-full h-14 rounded-md overflow-hidden bg-black">
+                            {sh.imageUrl ? (
+                              <img src={sh.imageUrl} alt={`#${sh.shotNumber}`} className="w-full h-full object-cover" />
+                            ) : (
+                              <video src={liveShot?.videoUrl} muted playsInline className="w-full h-full object-cover" />
+                            )}
+                            {liveShot?.videoUrl && (
+                              <span className="absolute inset-0 flex items-center justify-center bg-black/35">
+                                <span className="w-6 h-6 rounded-full bg-violet-600/90 text-white flex items-center justify-center shadow">
+                                  <Play className="w-3 h-3 fill-current" />
+                                </span>
+                              </span>
+                            )}
+                          </div>
                         )}
                         <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400">
                           <span>{formatTimeSec(start)} – {formatTimeSec(start + dur)}</span>
-                          <span className={liveShot?.videoUrl ? 'text-emerald-400' : sh.imageUrl ? 'text-violet-300' : 'text-zinc-500'}>
-                            {liveShot?.videoUrl ? '✓ HD' : sh.imageUrl ? '✓ Frame' : `${dur}s`}
+                          <span className={liveShot?.videoUrl ? 'text-emerald-400 font-bold' : sh.imageUrl ? 'text-violet-300' : 'text-zinc-500'}>
+                            {liveShot?.videoUrl ? (isAr ? '▶ تشغيل' : '▶ Play') : sh.imageUrl ? '✓ Frame' : `${dur}s`}
                           </span>
                         </div>
                       </div>
@@ -2801,6 +2862,53 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
                 })()}
               </div>
             )}
+
+            {/* Inline Shot Video / Frame Preview when user clicks any shot in the Timeline */}
+            {timelinePreviewShotNum !== null && (() => {
+              const selShot = approvedShots.find((s) => s.shotNumber === timelinePreviewShotNum);
+              const selLive = batch?.shots?.find((b: any) => b.shotNumber === timelinePreviewShotNum);
+              if (!selShot && !selLive) return null;
+              return (
+                <div className="rounded-xl bg-zinc-900 border border-violet-500/40 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-white flex items-center gap-2">
+                      <Play className="w-3.5 h-3.5 text-violet-400" />
+                      {isAr
+                        ? `معاينة المشهد #${timelinePreviewShotNum}${selShot?.cameraLabelAr ? ` — ${selShot.cameraLabelAr}` : ''}`
+                        : `Preview Shot #${timelinePreviewShotNum}${selShot?.cameraLabelAr ? ` — ${selShot.cameraLabelAr}` : ''}`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setTimelinePreviewShotNum(null)}
+                      className="text-zinc-400 hover:text-white text-xs px-2 py-0.5 rounded bg-zinc-800 cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  {selLive?.videoUrl ? (
+                    <video
+                      key={selLive.videoUrl}
+                      src={selLive.videoUrl}
+                      controls
+                      autoPlay
+                      playsInline
+                      className="w-full max-h-[340px] rounded-xl bg-black border border-zinc-800"
+                    />
+                  ) : selShot?.imageUrl ? (
+                    <div className="space-y-1.5">
+                      <img src={selShot.imageUrl} alt={`#${timelinePreviewShotNum}`} className="w-full max-h-[300px] object-contain rounded-xl bg-black border border-zinc-800" />
+                      <div className="text-[11px] text-zinc-400">
+                        {isAr ? 'هذا المشهد يحتوي على الصورة المرجعية فقط — اضغط «بدء التوليد» لتوليد الفيديو.' : 'Preview frame only — render to play video.'}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-zinc-400 py-2">
+                      {isAr ? 'لم يتم توليد فيديو لهذا المشهد بعد.' : 'No video generated for this shot yet.'}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -2836,8 +2944,15 @@ export const CinaDirector: React.FC<CinaDirectorProps> = ({
       )}
       {/* SAVED PRODUCTION HISTORY — SCOPED STRICTLY TO THIS PROJECT */}
       {(() => {
+        const lastSavedBatchId = (blueprint as any)?.lastBatchId || (activeProject?.blueprint as any)?.lastBatchId || null;
         const projectBatches = activeProject
-          ? historyBatches.filter((hb) => hb.titleAr === activeProject.title || hb.titleEn === activeProject.title)
+          ? historyBatches.filter(
+              (hb) =>
+                (lastSavedBatchId && hb.id === lastSavedBatchId) ||
+                (packId && hb.packId === packId) ||
+                hb.titleAr === activeProject.title ||
+                hb.titleEn === activeProject.title
+            )
           : historyBatches;
         if (projectBatches.length === 0) return null;
         return (

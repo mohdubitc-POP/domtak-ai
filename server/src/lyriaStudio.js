@@ -511,7 +511,7 @@ async function buildSmartCoverPrompt({
             thinkingConfig: { thinkingBudget: 0 }
           }
         }),
-        signal: AbortSignal.timeout(12000)
+        signal: AbortSignal.timeout(20000)
       }
     );
     if (gRes.ok) {
@@ -528,9 +528,9 @@ async function buildSmartCoverPrompt({
     console.warn('[LyriaStudio] Smart cover art director fallback:', err?.message);
   }
 
-  // Dynamic fallback derived from the actual song title/style/mood (NEVER hardcoded to an oud!)
-  const themeHint = String(stylePrompt || title || mood || genre || 'atmospheric midnight').slice(0, 140);
-  return `Gallery-worthy fine-art album cover artwork visually symbolizing "${themeHint}" with rich cinematic lighting, evocative atmospheric scenery, and bold artistic color palette. Clean iconic composition, strictly no text, no letters, no Arabic script, no watermarks, no humans.`;
+  // Dynamic fallback derived from custom vision or mood/genre (ZERO quotes & ZERO "album cover" so FLUX never renders garbled text!)
+  const rawHint = String(customCoverBrief || mood || genre || 'atmospheric midnight desert horizon').replace(/["'«»“”]/g, '').slice(0, 120);
+  return `Pure textless fine-art cinematic painting inspired by ${rawHint}, rich volumetric lighting, evocative atmospheric scenery, bold painterly color palette, gallery-grade square composition, completely blank of any letters, words, logos, or typography, no human faces.`;
 }
 
 async function generateAutoCoverArt({
