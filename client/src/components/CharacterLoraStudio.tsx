@@ -238,6 +238,7 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
 
   const [localAddedArtists, setLocalAddedArtists] = useState<Artist[]>([]);
   const [targetScope, setTargetScope] = useState<'studio_crew' | 'existing_artist'>(lockArtist ? 'existing_artist' : 'studio_crew');
+  const [showCreateForm, setShowCreateForm] = useState<boolean>(false);
   const [newCharOpen, setNewCharOpen] = useState(false);
   const [newCharName, setNewCharName] = useState('');
   const [newCharCategory, setNewCharCategory] = useState<'actor' | 'singer' | 'host'>('actor');
@@ -590,6 +591,7 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
         effectiveArtistId = createdChar.id;
         setLocalAddedArtists((prev) => [createdChar, ...prev]);
         setSelectedArtistId(createdChar.id);
+        setShowCreateForm(false);
         onArtistUpdated?.();
       }
 
@@ -1145,7 +1147,71 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
         </button>
       </div>
 
-      {/* Creation Form */}
+      {/* Studio Character Gallery FIRST: see all existing Studio/Artist characters cleanly, then click "+ New Character" */}
+      {!lockArtist && (
+        <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Fingerprint className="w-4 h-4 text-violet-400" />
+              <h3 className="text-sm font-extrabold text-white">
+                {ar ? 'شخصيات وفنانو الاستوديو' : 'Studio Characters & Cast Roster'}
+              </h3>
+              <span className="px-2 py-0.5 rounded-full bg-zinc-800 text-[10px] font-bold text-zinc-300">
+                {(selectableArtists.length ? [...localAddedArtists, ...selectableArtists.filter((a) => !localAddedArtists.some((l) => l.id === a.id))] : allArtists).length}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowCreateForm((v) => !v);
+                setTargetScope('studio_crew');
+                setTriggerToken('');
+              }}
+              className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              {showCreateForm
+                ? ar ? 'إخفاء نموذج الإنشاء' : 'Hide Create Form'
+                : ar ? '+ إنشاء شخصية جديدة' : '+ Create New Character'}
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+            {(selectableArtists.length ? [...localAddedArtists, ...selectableArtists.filter((a) => !localAddedArtists.some((l) => l.id === a.id))] : allArtists).map((a) => {
+              const isSel = a.id === selectedArtistId;
+              const isCrew = a.id.startsWith('char-') || a.genre === 'Studio Cast';
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedArtistId(a.id);
+                    setShowCreateForm(false);
+                  }}
+                  className={`text-start rounded-xl p-3 border transition cursor-pointer flex flex-col gap-1.5 ${
+                    isSel
+                      ? 'bg-violet-600/15 border-violet-500 ring-1 ring-violet-500/40'
+                      : 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-600'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-extrabold text-white truncate">{a.name}</span>
+                    {a.loraPath && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                  </div>
+                  <div className="flex items-center justify-between gap-1 text-[10px]">
+                    <span className={`px-1.5 py-0.5 rounded font-bold ${isCrew ? 'bg-violet-500/15 text-violet-300' : 'bg-zinc-800 text-zinc-400'}`}>
+                      {isCrew ? (ar ? 'طاقم الاستوديو' : 'Studio Crew') : (ar ? 'فنان' : 'Artist')}
+                    </span>
+                    <span className="text-zinc-500 truncate">{a.loraPath ? (ar ? 'مثبّت' : 'Locked') : (ar ? 'مسودة' : 'Draft')}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Creation Form (Collapsible when browsing existing characters so the workspace stays crystal-clean!) */}
+      {(showCreateForm || lockArtist || jobs.length === 0) && (
       <form onSubmit={handleCreateJob} className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-6 space-y-5">
         {/* Ownership Scope Toggle: Independent Studio Crew Character vs Link to Existing Singer */}
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-800/80">
@@ -1410,6 +1476,7 @@ export const CharacterLoraStudio: React.FC<CharacterLoraStudioProps> = ({
           </div>
         </div>
       </form>
+      )}
       </>
       )}
 

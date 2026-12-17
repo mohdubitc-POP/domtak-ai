@@ -5772,6 +5772,15 @@ function mapLoraJobRow(r) {
   try { sourcePhotos = JSON.parse(r.source_photos_json || '[]'); } catch {}
   try { angleSheet = JSON.parse(r.angle_sheet_json || '[]'); } catch {}
   try { motionClips = JSON.parse(r.motion_clips_json || '[]'); } catch {}
+  // Always serve via persistent `/api/modal/files/...` whenever `modalPath` exists so Cloud Run restarts NEVER cause 404 broken images/videos!
+  const withPersistentUrl = (item) => {
+    if (!item || typeof item !== 'object') return item;
+    const mp = String(item.modalPath || '').trim();
+    if (mp.startsWith('/domtak_out/')) {
+      return { ...item, url: `/api/modal/files/${mp.replace(/^\/domtak_out\//, '')}` };
+    }
+    return item;
+  };
   return {
     id: r.id,
     artistId: r.artist_id,
@@ -5779,9 +5788,9 @@ function mapLoraJobRow(r) {
     mode: r.mode,
     status: r.status,
     prompt: r.prompt || '',
-    sourcePhotos,
-    angleSheet,
-    motionClips,
+    sourcePhotos: Array.isArray(sourcePhotos) ? sourcePhotos.map(withPersistentUrl) : [],
+    angleSheet: Array.isArray(angleSheet) ? angleSheet.map(withPersistentUrl) : [],
+    motionClips: Array.isArray(motionClips) ? motionClips.map(withPersistentUrl) : [],
     loraPath: r.lora_path || null,
     identifaiAssetId: r.identifai_asset_id || null,
     trainCallId: r.train_call_id || null,
